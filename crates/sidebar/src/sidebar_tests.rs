@@ -5035,6 +5035,14 @@ async fn test_a_plan_is_listed_as_its_branches(cx: &mut TestAppContext) {
         ],
         "who is in the plan or on the page of a branch is not listed again"
     );
+
+    assert!(cx.debug_bounds("outdated-banner").is_none());
+    cx.update(|_, cx| {
+        let error = agent_hub_client::Rejected::HubIsNewer.into();
+        agent_hub_store::AgentHubStore::fail_test(error, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("outdated-banner").is_some());
 }
 
 #[gpui::test]

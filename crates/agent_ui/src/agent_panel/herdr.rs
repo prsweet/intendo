@@ -27,7 +27,7 @@ mod tiles;
 
 use agent_changes::ChangeTracker;
 use agent_hub_client::{BranchId, PlanId, ProjectState};
-use agent_hub_store::{AgentHubStore, ProjectAgents, ProjectAgentsEvent};
+use agent_hub_store::{AgentHubStore, Problem, ProjectAgents, ProjectAgentsEvent};
 use gpui::{CursorStyle, Stateful};
 use hc_terminal::HcTerminals;
 use intendo_modes::Mode;
@@ -558,26 +558,51 @@ impl AgentPanel {
 
     /// What is shown while nothing is known about the project.
     fn render_waking(&self, cx: &mut Context<Self>) -> Div {
-        let content = v_flex().size_full().items_center().justify_center().gap_2();
-        match &self.herdr.waking {
-            Waking::NotYet | Waking::Asked(_) => {
-                content.child(Label::new("Starting…").color(Color::Muted))
+        let error = match (agent_hub_store::problem(cx), &self.herdr.waking) {
+            (Some(Problem::Outdated), _) => return Self::render_outdated(),
+            (Some(Problem::Unreachable(error)), _) => error,
+            (None, Waking::Failed(error)) => error.clone(),
+            (None, Waking::NotYet | Waking::Asked(_)) => {
+                return Self::centered().child(Label::new("Starting…").color(Color::Muted));
             }
-            Waking::Failed(error) => content
-                .p_4()
-                .child(Label::new("Your agents can't be reached"))
-                .child(
-                    Label::new(error.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Error),
-                )
-                .child(
-                    Button::new("wake-again", "Try again")
+        };
+        Self::centered()
+            .child(Label::new("Your agents can't be reached"))
+            .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+            .child(
+                Button::new("wake-again", "Try again")
+                    .style(ButtonStyle::Filled)
+                    .tab_index(0_isize)
+                    .on_click(cx.listener(|this, _, window, cx| this.wake_agents(window, cx))),
+            )
+    }
+
+    fn render_outdated() -> Div {
+        let advice = "Reopen it to see your agents and plans again. They go on meanwhile.";
+        Self::centered()
+            .child(Label::new("Intendo was updated"))
+            .child(
+                Label::new(advice)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                div().debug_selector(|| "reopen".into()).child(
+                    Button::new("reopen", "Reopen Intendo")
                         .style(ButtonStyle::Filled)
                         .tab_index(0_isize)
-                        .on_click(cx.listener(|this, _, window, cx| this.wake_agents(window, cx))),
+                        .on_click(|_, _, cx| workspace::reload(cx)),
                 ),
-        }
+            )
+    }
+
+    fn centered() -> Div {
+        v_flex()
+            .size_full()
+            .p_4()
+            .items_center()
+            .justify_center()
+            .gap_2()
     }
 
     fn handle_plan_event(

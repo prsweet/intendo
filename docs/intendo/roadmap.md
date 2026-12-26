@@ -37,9 +37,12 @@ As of 26 December 2026.
 - OpenCode in plans, with all of its models, also the free ones. Intendo puts a lock of its own around agents
   whose CLI has none, so that a manager can't change your files and nobody writes outside their folder. The lock is the
   same for every CLI, so the next ones need only a way to get Intendo's tools.
-- **Newest:** Work that has begun can go to another agent, when the first one hangs at a question, waits for a limit or
+- Work that has begun can go to another agent, when the first one hangs at a question, waits for a limit or
   has failed. Nothing is lost by it: the next one goes on in the same folder. The same when a manager only changes who
   does a step, which began it from the start before.
+- **Newest:** A window that an update has left behind says so, with a button that reopens Intendo. Before, its agents
+  and plans were just gone from the screen, though they went on. If agents can't be reached for another reason,
+  that is said too.
 
 ## Next, in this order
 

@@ -149,6 +149,8 @@ computer to communicate with Zotero" ticked in its advanced settings.
 | A step **failed** | Its branch manager was told, or you were. Send the branch back with a note, hand the step over to another agent, or ask the project manager for another plan |
 | A subscription is used up | Nothing: the work goes on by itself when it is new. If you don't want to wait, hand the step over to another agent |
 | An agent is stuck, or not up to its step | Click the agent in the step's card, choose another one and press **Hand over**. The work so far stays |
+| "Intendo was updated" in place of your agents | Press **Reopen Intendo**. The agents and plans go on meanwhile |
+| "Your agents can't be reached" | The reason is below it. Intendo keeps trying by itself, or press **Try again** |
 | The plan has used its tokens | What has begun is finished. Press **+** beside the tokens below the chart to let it go on |
 | The project manager works on the wrong thing | Say so in its terminal, or **…** → **Start another project manager…** |
 | You want everything to end | **Stop plan** below the chart. Closing the window does not stop any agent |

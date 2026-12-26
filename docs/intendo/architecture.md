@@ -13,7 +13,9 @@ is ever guessed from a folder, a name or who started which terminal.
 
 **An update reaches those who already run.** A new hub takes the place of the old one, and the tools
 of an agent become their new version as soon as no call is open (`agent_tools/src/input.rs`): the same
-process and connection, as a CLI starts its tools only once.
+process and connection, as a CLI starts its tools only once. The editor can't do that. If the new hub speaks
+another `PROTOCOL`, an open window has to be reopened. `agent_hub_store::problem` knows that, and everything that
+shows agents asks it.
 
 | Part | Crate | Owns | Must not |
 | --- | --- | --- | --- |

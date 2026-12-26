@@ -504,6 +504,21 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn a_window_that_an_update_left_behind_offers_to_reopen(cx: &mut TestAppContext) {
+        let (test, mut cx) = TestPanel::open(cx).await;
+        test.set(project_with_branches(&["api"]), &mut cx);
+        assert!(cx.debug_bounds("reopen").is_none());
+        cx.update(|_, cx| {
+            AgentHubStore::fail_test(agent_hub_client::Rejected::HubIsNewer.into(), cx)
+        });
+        cx.run_until_parked();
+        let restarted = cx.expect_restart();
+        click("reopen", &mut cx);
+        cx.run_until_parked();
+        assert!(restarted.now_or_never().is_some_and(|it| it.is_ok()));
+    }
+
     /// The chart is as wide as the user drags it, and stays so.
     #[gpui::test]
     async fn the_chart_is_as_wide_as_the_user_drags_it(cx: &mut TestAppContext) {

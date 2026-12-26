@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agent_hub_client::{
-    Call, ClientKind, HubClient, HubEvent, HubEvents, HubLocation, WatchProject,
+    Call, ClientKind, HubClient, HubEvent, HubEvents, HubLocation, Rejected, WatchProject,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -66,10 +66,22 @@ enum Connection {
         watches: mpsc::UnboundedSender<WeakEntity<ProjectAgents>>,
         _task: Task<()>,
     },
-    /// It did not work, and is tried again.
+    /// It is tried again.
     Paused {
+        /// Why it did not work, if it was tried.
+        reason: Option<SharedString>,
         _task: Task<()>,
     },
+    /// No hub will ever speak with this program again.
+    Outdated,
+}
+
+/// Why nothing is known about any project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// An update has replaced this program while it was open. Agents use the new one already.
+    Outdated,
+    Unreachable(SharedString),
 }
 
 /// Call after `hc_terminal::init`.
@@ -106,6 +118,15 @@ where
 pub fn wake(cx: &mut App) -> Task<Result<()>> {
     let client = client(cx);
     cx.background_spawn(async move { client.await.map(drop) })
+}
+
+/// Whoever shows a project is notified when this changes.
+pub fn problem(cx: &App) -> Option<Problem> {
+    match &AgentHubStore::try_global(cx)?.read(cx).connection {
+        Connection::Outdated => Some(Problem::Outdated),
+        Connection::Paused { reason, .. } => reason.clone().map(Problem::Unreachable),
+        Connection::Closed | Connection::Opening { .. } | Connection::Open { .. } => None,
+    }
 }
 
 fn client(cx: &mut App) -> Task<Result<HubClient>> {
@@ -172,6 +193,9 @@ impl AgentHubStore {
                     async move { client.await?.map_err(|error| anyhow!("{error}")) },
                 )
             }
+            Connection::Outdated => {
+                Task::ready(Err(anyhow!("Intendo was updated. Reopen it to go on")))
+            }
             // Connecting was just asked for, so there is nothing to connect to.
             Connection::Closed | Connection::Paused { .. } => {
                 let reason = self.hub.as_ref().err().cloned();
@@ -236,7 +260,7 @@ impl AgentHubStore {
             let client = client.clone();
             async move |this, cx| {
                 Self::follow(&this, client, events, new_watches, cx).await;
-                this.update(cx, |this, cx| this.pause(RECONNECT_DELAY, cx))
+                this.update(cx, |this, cx| this.pause(RECONNECT_DELAY, None, cx))
                     .log_err();
             }
         });
@@ -253,20 +277,28 @@ impl AgentHubStore {
 
     fn not_connected(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         log::error!("the agents' hub can't be reached: {error:#}");
+        let reason = SharedString::from(format!("{error:#}"));
         let previous = std::mem::replace(&mut self.connection, Connection::Closed);
-        previous.tell_waiting(Err(format!("{error:#}").into()));
-        for project in self.projects.values().filter_map(WeakEntity::upgrade) {
-            project.update(cx, |project, cx| project.set_state(None, cx));
+        previous.tell_waiting(Err(reason.clone()));
+        match error.downcast_ref() {
+            Some(Rejected::HubIsNewer) => self.connection = Connection::Outdated,
+            Some(Rejected::HubIsReplaced) | None => self.pause(RETRY_DELAY, Some(reason), cx),
         }
-        self.pause(RETRY_DELAY, cx);
+        for project in self.projects.values().filter_map(WeakEntity::upgrade) {
+            project.update(cx, |project, cx| {
+                project.set_state(None, cx);
+                cx.notify();
+            });
+        }
     }
 
-    fn pause(&mut self, delay: Duration, cx: &mut Context<Self>) {
+    fn pause(&mut self, delay: Duration, reason: Option<SharedString>, cx: &mut Context<Self>) {
         if !self.is_watched() {
             self.connection = Connection::Closed;
             return;
         }
         self.connection = Connection::Paused {
+            reason,
             _task: cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 this.update(cx, |this, cx| this.connect(cx)).log_err();
@@ -346,5 +378,49 @@ impl AgentHubStore {
             _terminals_subscription: None,
         });
         cx.set_global(GlobalAgentHubStore(store));
+    }
+
+    /// As if this had come of connecting.
+    pub fn fail_test(error: anyhow::Error, cx: &mut App) {
+        if let Some(store) = Self::try_global(cx) {
+            store.update(cx, |store, cx| store.not_connected(error, cx));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt as _;
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn an_outdated_program_says_so_and_does_not_try_again(cx: &mut TestAppContext) {
+        let shown = cx.update(|cx| {
+            AgentHubStore::init_test(cx);
+            let store = AgentHubStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| store.project(Path::new("/shop"), cx))
+        });
+        let mut notified = cx.notifications(&shown);
+
+        cx.update(|cx| AgentHubStore::fail_test(anyhow!("no hub"), cx));
+        let problem = |cx: &mut TestAppContext| cx.update(|cx| super::problem(cx));
+        assert_eq!(problem(cx), Some(Problem::Unreachable("no hub".into())));
+        assert!(notified.next().now_or_never().is_some());
+
+        cx.update(|cx| AgentHubStore::fail_test(Rejected::HubIsNewer.into(), cx));
+        cx.executor().advance_clock(RETRY_DELAY * 2);
+        cx.run_until_parked();
+        assert_eq!(problem(cx), Some(Problem::Outdated));
+        let wanted = cx.update(|cx| {
+            let store = AgentHubStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| store.client(cx))
+        });
+        let refused = wanted.now_or_never().expect("at once").err().unwrap();
+        assert_eq!(
+            refused.to_string(),
+            "Intendo was updated. Reopen it to go on"
+        );
     }
 }

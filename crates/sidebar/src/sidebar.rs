@@ -2764,7 +2764,9 @@ impl Sidebar {
             )
             .block_mouse_except_scroll();
 
-        if !is_collapsed && !has_threads {
+        // INTENDO: while the hub can't be reached, nobody knows whether there are any.
+        let is_empty = !has_threads && agent_hub_store::problem(cx).is_none();
+        if !is_collapsed && is_empty {
             v_flex()
                 .w_full()
                 .child(header)
@@ -8550,7 +8552,7 @@ impl Render for Sidebar {
                     this.child(self.render_cross_channel_import_onboarding(verbose, cx))
                 })
             })
-            .children(self.render_outdated_server_banner(cx)) // INTENDO
+            .children(self.render_outdated_banner(cx)) // INTENDO
             .child(self.render_sidebar_bottom_bar(cx))
     }
 }

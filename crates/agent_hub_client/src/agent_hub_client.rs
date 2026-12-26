@@ -17,7 +17,7 @@ mod spent;
 mod try_out;
 
 pub use budget::{Budget, SetBudget};
-pub use client::{HubClient, HubEvent, HubEvents};
+pub use client::{HubClient, HubEvent, HubEvents, Rejected};
 pub use estimate::{Basis, Estimate, Known, Share, Typical, tokens_in_words};
 pub use location::HubLocation;
 pub use plan::*;
