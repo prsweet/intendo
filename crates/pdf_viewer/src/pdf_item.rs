@@ -484,7 +484,9 @@ mod remote_tests {
             .expect("a .pdf path must be claimed by the PDF item")
     }
 
-    fn scratch_copies() -> Vec<PathBuf> {
+    /// Those of this file, as other tests download theirs at the same time.
+    fn scratch_copies(file_name: &str) -> Vec<PathBuf> {
+        let process = std::process::id().to_string();
         std::fs::read_dir(remote_pdf_scratch_dir())
             .map(|entries| {
                 entries
@@ -493,7 +495,9 @@ mod remote_tests {
                     .filter(|path| {
                         path.file_name()
                             .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.starts_with(&std::process::id().to_string()))
+                            .is_some_and(|name| {
+                                name.starts_with(&process) && name.ends_with(file_name)
+                            })
                     })
                     .collect()
             })
@@ -530,9 +534,9 @@ mod remote_tests {
             assert_eq!(item.file_name(), "report.pdf");
         });
         assert!(
-            scratch_copies().is_empty(),
+            scratch_copies("report.pdf").is_empty(),
             "the downloaded copy must be removed once the bytes are in memory: {:?}",
-            scratch_copies()
+            scratch_copies("report.pdf")
         );
     }
 
@@ -548,14 +552,17 @@ mod remote_tests {
             .insert_tree(path!("/code/project"), serde_json::json!({ "docs": {} }))
             .await;
         server_fs
-            .insert_file(path!("/code/project/docs/report.pdf"), pdf_with_body("v1"))
+            .insert_file(
+                path!("/code/project/docs/rewritten.pdf"),
+                pdf_with_body("v1"),
+            )
             .await;
 
         let (project, _headless) = remote_project(&server_fs, cx, server_cx).await;
         let worktree_id = open_remote_worktree(&project, cx).await;
         let project_path = ProjectPath {
             worktree_id,
-            path: rel_path("docs/report.pdf").into(),
+            path: rel_path("docs/rewritten.pdf").into(),
         };
         let item = open_pdf(&project, &project_path, cx)
             .await
@@ -575,7 +582,10 @@ mod remote_tests {
         });
 
         server_fs
-            .insert_file(path!("/code/project/docs/report.pdf"), pdf_with_body("v2"))
+            .insert_file(
+                path!("/code/project/docs/rewritten.pdf"),
+                pdf_with_body("v2"),
+            )
             .await;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
         // Awaiting a timer parks the scheduler, which is what lets real time
@@ -590,7 +600,7 @@ mod remote_tests {
             assert_eq!(item.pdf_bytes().as_ref(), pdf_with_body("v2").as_slice());
         });
         assert_eq!(reloads.load(Ordering::SeqCst), 1);
-        assert!(scratch_copies().is_empty());
+        assert!(scratch_copies("rewritten.pdf").is_empty());
     }
 
     #[gpui::test]
@@ -617,7 +627,7 @@ mod remote_tests {
             format!("{error:#}").contains("missing.pdf"),
             "the error should name the file: {error:#}"
         );
-        assert!(scratch_copies().is_empty());
+        assert!(scratch_copies("missing.pdf").is_empty());
     }
 }
 
