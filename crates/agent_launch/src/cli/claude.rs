@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{AgentCli, Recipe, ends_with_hint};
+use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent};
 use crate::shell::command_line;
 use crate::spent::{Conversation, conversations_path, time_ms};
@@ -61,8 +61,8 @@ const NOT_FOR_A_STEP: [&str; 6] = [
 struct Claude;
 
 impl Recipe for Claude {
-    fn is_suited(&self, _role: Role) -> bool {
-        true
+    fn guard(&self) -> Guard {
+        Guard::ItsCli
     }
 
     // Some of its questions, such as "Teach auto mode about your environment?",

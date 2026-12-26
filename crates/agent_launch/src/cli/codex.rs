@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use util::command::new_command;
 
-use super::{AgentCli, Recipe, ends_with_hint};
+use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent, span_in_words};
 use crate::shell::command_line;
 use crate::spent::{Conversation, time_ms};
@@ -30,8 +30,8 @@ pub(super) const CLI: AgentCli = AgentCli {
 struct Codex;
 
 impl Recipe for Codex {
-    fn is_suited(&self, _role: Role) -> bool {
-        true
+    fn guard(&self) -> Guard {
+        Guard::ItsCli
     }
 
     // Its trust screen, its offer to update and popups such as the yearly recap

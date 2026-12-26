@@ -308,8 +308,16 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
 
 - Everything is for that session: nothing is written to the user's settings.
 - Managers and readers can't change files, and what reviewers, testers and runners change is thrown away with their
-  copy. The first is enforced by the CLI's own permissions or sandbox, not asked of the model. A CLI that can't do it is not offered for the role. A list of allowed
+  copy. The first is enforced, not asked of the model (`Guard`): by the CLI's own permissions or sandbox if it
+  has them, otherwise by a lock of Intendo's. A CLI that nothing holds is not offered for the role. A list of allowed
   commands is not enough: `git diff --output` writes.
+- The lock (`agent_launch/src/lock.rs`) is the same for every CLI that needs it. macOS holds the program and
+  everything it starts to it: nothing in the user's home folder can be written except the folder the agent works in, hidden folders,
+  `Library` and `go`, where programs keep their own things. The project, Git's own files and the folders of other
+  agents are always closed. There can't be a lock inside a lock, so a CLI with a sandbox keeps its own. The hub is never started from
+  inside of one, as it would be locked too.
+- OpenCode runs with a server of its own (`--standalone`), as the shared one would be outside the lock. Intendo
+  chooses the id of its conversation, and asks OpenCode by that id what was used.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
   agents. What a CLI has built in and can't be turned off is fine if it does neither.
 - Everybody in a plan has our tools and none of the user's own: no plugins, connectors or browser. Those

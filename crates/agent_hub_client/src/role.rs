@@ -15,6 +15,9 @@ pub const TOOL_SERVER: &str = "intendo";
 /// Tells the tools of an agent what it was started for, as [`Role::id`]. An agent
 /// without it is the user's own and not a saved one.
 pub const ROLE_VARIABLE: &str = "INTENDO_AGENTS_ROLE";
+/// Tells our tools that they run inside the lock of an agent. A hub that they started
+/// would be held to the same.
+pub const LOCK_VARIABLE: &str = "INTENDO_AGENTS_LOCKED";
 /// Tells our tools the folder of the agent's start, where they note which
 /// conversation calls them. Only for a CLI that tells them, and nobody else.
 pub const SESSION_VARIABLE: &str = "INTENDO_AGENTS_SESSION";

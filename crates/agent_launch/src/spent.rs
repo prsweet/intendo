@@ -30,17 +30,22 @@ pub(crate) fn conversations_path(session: &Path) -> PathBuf {
 /// For a CLI that tells our tools which conversation calls them.
 pub fn note_conversation(session: &Path, id: &str) -> Result<()> {
     let path = conversations_path(session);
-    let conversation = Conversation {
-        id: id.to_owned(),
-        record: None,
-    };
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    writeln!(file, "{}", serde_json::to_string(&conversation)?)?;
+    file.write_all(entry(id)?.as_bytes())?;
     Ok(())
+}
+
+/// What is noted of a conversation that is known by its id alone.
+pub(crate) fn entry(id: &str) -> Result<String> {
+    let conversation = Conversation {
+        id: id.to_owned(),
+        record: None,
+    };
+    Ok(format!("{}\n", serde_json::to_string(&conversation)?))
 }
 
 /// The conversations of an agent so far, each once. `session` is the folder of its

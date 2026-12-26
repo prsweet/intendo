@@ -8,7 +8,7 @@ pub(crate) mod codex;
 mod cursor;
 mod gemini;
 pub(crate) mod grok;
-mod opencode;
+pub(crate) mod opencode;
 pub(crate) mod pi;
 
 use std::ffi::OsStr;
@@ -69,11 +69,21 @@ impl PartialEq for AgentCli {
 
 impl Eq for AgentCli {}
 
+/// What keeps an agent from doing more than its role allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Guard {
+    /// Its CLI, with permissions and a sandbox of its own.
+    ItsCli,
+    /// Intendo, with a [`crate::lock`] around whatever CLI it is.
+    Lock,
+    /// Nothing yet, as its CLI can't be given our tools for one start.
+    Nothing,
+}
+
 /// How one CLI is started and spoken with. What it does not say, it can't do.
 pub(crate) trait Recipe: Debug + Sync {
-    /// Whether it can be kept from doing more than `role` allows.
-    fn is_suited(&self, _role: Role) -> bool {
-        false
+    fn guard(&self) -> Guard {
+        Guard::Nothing
     }
 
     fn start(&self, assignment: &Assignment) -> Result<Start>;

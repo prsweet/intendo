@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{OWN_TOOLS, ROLE_VARIABLE, Role};
+use agent_hub_client::{LOCK_VARIABLE, OWN_TOOLS, ROLE_VARIABLE, Role};
 use anyhow::{Context as _, Result, bail};
 
-use crate::AgentCli;
+use crate::cli::Guard;
 use crate::shell::command_line;
+use crate::{AgentCli, lock};
 
 #[derive(Clone, Debug)]
 pub struct Assignment<'a> {
@@ -34,6 +35,14 @@ pub struct Assignment<'a> {
     /// A folder of its own for the files that the CLI is pointed to. It exists
     /// for as long as the agent runs.
     pub session: &'a Path,
+    /// 32 letters and digits that no other start has, for a CLI that lets others name its
+    /// conversation.
+    pub conversation: &'a str,
+    /// The home folder of the user.
+    pub home: &'a Path,
+    /// The folders that belong to Intendo. Agents change nothing there but what is in
+    /// their own folder.
+    pub kept: &'a [PathBuf],
     pub tools: &'a ToolServer,
 }
 
@@ -58,7 +67,16 @@ pub struct Start {
 /// Whether this CLI can be kept from doing more than `role` allows. One that can't
 /// is not offered for it.
 pub fn is_suited(cli: &AgentCli, role: Role) -> bool {
-    cli.recipe.is_suited(role)
+    match cli.recipe.guard() {
+        Guard::ItsCli => true,
+        Guard::Lock => lock::is_available() || !role.is_in_a_plan(),
+        Guard::Nothing => false,
+    }
+}
+
+/// Whoever is in no plan works for the user directly, and wherever they are asked to.
+fn is_locked(assignment: &Assignment) -> bool {
+    assignment.cli.recipe.guard() == Guard::Lock && assignment.role.is_some_and(Role::is_in_a_plan)
 }
 
 pub fn start(assignment: &Assignment) -> Result<Start> {
@@ -80,6 +98,9 @@ pub fn start(assignment: &Assignment) -> Result<Start> {
     if !rules.is_empty() {
         start.files.push((rules_path(assignment.session), rules));
     }
+    if is_locked(assignment) {
+        lock::put_on(&mut start, assignment)?;
+    }
     Ok(start)
 }
 
@@ -99,12 +120,25 @@ pub(crate) fn branch_folders(assignment: &Assignment) -> Option<PathBuf> {
         Role::BranchManager => assignment.folder.parent()?,
         _ => return None,
     };
-    // The CLIs compare real paths. Before the first branch there is no folder.
-    let real = folders.ancestors().find_map(|ancestor| {
-        let rest = folders.strip_prefix(ancestor).ok()?;
-        Some(ancestor.canonicalize().ok()?.join(rest))
+    Some(real(folders))
+}
+
+/// The path without links, which is what CLIs and the system compare. The last parts of
+/// it may not exist yet.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let real = path.ancestors().find_map(|ancestor| {
+        let rest = path.strip_prefix(ancestor).ok()?;
+        // Not `join`, which ends in a slash if there is no rest.
+        Some(
+            ancestor
+                .canonicalize()
+                .ok()?
+                .components()
+                .chain(rest.components())
+                .collect(),
+        )
     });
-    Some(real.unwrap_or_else(|| folders.to_owned()))
+    real.unwrap_or_else(|| path.to_owned())
 }
 
 /// The instructions of the role, and where the folders are that it may read. They are
@@ -133,6 +167,9 @@ pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
     let mut environment = assignment.tools.environment.clone();
     if let Some(role) = assignment.role {
         environment.insert(ROLE_VARIABLE.to_owned(), role.id().to_owned());
+    }
+    if is_locked(assignment) {
+        environment.insert(LOCK_VARIABLE.to_owned(), "1".to_owned());
     }
     environment
 }
@@ -214,10 +251,6 @@ pub(crate) fn plain_start(
             words.push(text);
             true
         }
-        (PlainMessage::After(flag), Some(text)) => {
-            words.extend([flag, text]);
-            true
-        }
         _ => false,
     };
     Start {
@@ -232,6 +265,5 @@ pub(crate) enum PlainMessage {
     Last,
     /// Last, by a CLI that knows no `--`.
     Bare,
-    After(&'static str),
     Nowhere,
 }

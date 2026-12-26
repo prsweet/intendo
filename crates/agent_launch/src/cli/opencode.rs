@@ -1,9 +1,17 @@
-//! OpenCode.
+//! OpenCode. All that a start needs goes into one variable, which it reads after the
+//! settings of the user and of the project.
 
-use anyhow::Result;
+use agent_hub_client::{Model, Role, Spent, TOOL_SERVER};
+use anyhow::{Context as _, Result, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use util::command::new_command;
 
-use super::{AgentCli, Recipe};
-use crate::start::{PlainMessage, plain_start};
+use super::{AgentCli, Guard, Recipe};
+use crate::models::{Offer, Question};
+use crate::shell::command_line;
+use crate::spent::{Conversation, conversations_path, entry};
+use crate::start::{environment, instructions, path_text, rules_path};
 use crate::{Assignment, Start};
 
 pub(super) const CLI: AgentCli = AgentCli {
@@ -15,16 +23,262 @@ pub(super) const CLI: AgentCli = AgentCli {
     recipe: &OpenCode,
 };
 
+const SETTINGS_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// What it calls the things that whoever plans may do.
+const TO_READ: [&str; 5] = ["read", "grep", "glob", "list", "external_directory"];
+/// And what everybody who works may do too.
+const TO_WORK: [&str; 6] = [
+    "edit",
+    "shell",
+    "webfetch",
+    "websearch",
+    "todowrite",
+    "skill",
+];
+
 #[derive(Debug)]
 struct OpenCode;
 
 impl Recipe for OpenCode {
+    fn guard(&self) -> Guard {
+        Guard::Lock
+    }
+
+    // A dialog of it stands in the middle of the screen, with this key at the end of its
+    // title. Enter would press one of its buttons, such as "subscribe". The line that
+    // says how to stop a turn goes on after it.
+    fn shows_question(&self, screen: &str) -> bool {
+        let is_title = |line: &str| {
+            let mut parts = line.split("  esc").skip(1);
+            parts.any(|after| after.trim_end().is_empty() || after.starts_with("  "))
+        };
+        screen.lines().any(is_title)
+    }
+
     fn start(&self, assignment: &Assignment) -> Result<Start> {
-        Ok(plain_start(
-            assignment,
-            None,
-            None,
-            PlainMessage::After("--prompt"),
-        ))
+        let role = assignment.role;
+        let mut settings = json!({
+            "mcp": { "servers": { TOOL_SERVER: {
+                "type": "local",
+                "command": [path_text(&assignment.tools.program)?],
+                "environment": environment(assignment),
+                // It would show the tools of a server only to code that a model writes.
+                "codemode": false,
+            } } },
+        });
+        if !instructions(assignment).is_empty() {
+            let rules = path_text(&rules_path(assignment.session))?;
+            settings["instructions"] = json!([rules]);
+        }
+        if let Some(model) = assignment.model {
+            settings["model"] = chosen_model(model, assignment.effort)?;
+        }
+        if let Some(role) = role.filter(|role| role.is_in_a_plan()) {
+            settings["permissions"] = permissions(role);
+            settings["share"] = json!("disabled");
+        }
+
+        // As long as its own are.
+        let id = assignment.conversation.get(..26);
+        let conversation = format!("ses_{}", id.context("the id of its conversation")?);
+        let variable = format!("{SETTINGS_VARIABLE}={settings}");
+        // One server runs for all of its windows otherwise, outside of the lock and
+        // without what this start says.
+        let mut words = vec!["env", &variable, CLI.program, "--standalone"];
+        words.extend(["--session", &conversation]);
+        if role.is_some_and(Role::is_in_a_plan) {
+            // What is not denied is allowed: nobody sits there to be asked.
+            words.push("--auto");
+        }
+        if let Some(message) = assignment.message {
+            words.extend(["--prompt", message]);
+        }
+        Ok(Start {
+            line: command_line(words),
+            files: vec![(
+                conversations_path(assignment.session),
+                entry(&conversation)?,
+            )],
+            has_message: assignment.message.is_some(),
+        })
+    }
+
+    fn questions(&self) -> &'static [Question] {
+        &[Question {
+            arguments: &["models", "--standalone"],
+            input: None,
+            read: read_models,
+        }]
+    }
+
+    fn spent(&self, conversations: &[Conversation], since_ms: u64) -> Result<Option<Spent>> {
+        let mut all = Spent::default();
+        for conversation in conversations {
+            let mut page = answers(&conversation.id, None)?;
+            loop {
+                let (spent, is_last) = spent_in(&page, since_ms);
+                all += spent;
+                let next = page.cursor.next.filter(|_| !is_last);
+                let Some(next) = next else {
+                    break;
+                };
+                page = answers(&conversation.id, Some(&next))?;
+            }
+        }
+        Ok(Some(all))
+    }
+}
+
+/// Some of the answers in a conversation, the newest first.
+#[derive(Deserialize)]
+struct Answers {
+    data: Vec<Answer>,
+    cursor: Cursor,
+}
+
+#[derive(Deserialize)]
+struct Cursor {
+    next: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    time: Time,
+    /// Not before it is complete.
+    tokens: Option<Tokens>,
+}
+
+#[derive(Deserialize)]
+struct Time {
+    created: u64,
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    input: u64,
+    output: u64,
+    cache: Cache,
+}
+
+#[derive(Deserialize)]
+struct Cache {
+    read: u64,
+    write: u64,
+}
+
+/// A server of its own answers this, and ends. Nothing goes to a model.
+fn answers(conversation: &str, cursor: Option<&str>) -> Result<Answers> {
+    let mut path = format!("/api/session/{conversation}/message?type=assistant");
+    if let Some(cursor) = cursor {
+        path.push_str(&format!("&cursor={cursor}"));
+    }
+    let mut command = new_command(CLI.program);
+    command.args(["api", "--standalone", "GET", &path]);
+    let output = smol::block_on(command.output()).context("asking what was used")?;
+    if !output.status.success() {
+        bail!(
+            "it did not say what was used: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    serde_json::from_slice(&output.stdout).context("reading what was used")
+}
+
+/// What was used since then, and whether there is nothing else to look at.
+fn spent_in(page: &Answers, since_ms: u64) -> (Spent, bool) {
+    let answers = page.data.iter();
+    let spent = answers
+        .take_while(|answer| answer.time.created >= since_ms)
+        .filter_map(|answer| answer.tokens.as_ref())
+        .map(|tokens| Spent {
+            input: tokens.input,
+            kept: tokens.cache.write,
+            again: tokens.cache.read,
+            output: tokens.output,
+        })
+        .sum();
+    let oldest = page.data.last();
+    let is_last = oldest.is_none_or(|answer| answer.time.created < since_ms);
+    (spent, is_last)
+}
+
+/// The last rule that fits counts. Whatever is not named here is not even shown to the
+/// model, like the servers and plugins of the user.
+fn permissions(role: Role) -> Value {
+    let rule =
+        |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
+    let mut rules = vec![rule("*", "deny")];
+    rules.extend(TO_READ.map(|action| rule(action, "allow")));
+    if !role.is_manager() {
+        rules.extend(TO_WORK.map(|action| rule(action, "allow")));
+    }
+    rules.push(rule(&format!("{TOOL_SERVER}_*"), "allow"));
+    Value::Array(rules)
+}
+
+/// The effort is one of the variants of a model, so there is none without a model.
+fn chosen_model(model: &str, effort: Option<&str>) -> Result<Value> {
+    let Some((provider, model)) = model.split_once('/') else {
+        bail!("its models are called provider/model, unlike {model}");
+    };
+    let mut chosen = json!({ "providerID": provider, "model": model });
+    if let Some(effort) = effort {
+        chosen["variant"] = json!(effort);
+    }
+    Ok(chosen)
+}
+
+/// One on each line, as provider/model.
+pub(crate) fn read_models(output: &str, offer: &mut Offer) -> Result<()> {
+    offer.models = output
+        .lines()
+        .map(str::trim)
+        .filter_map(|id| Some((id, id.split_once('/')?.1)))
+        .map(|(id, name)| Model::new(id, name))
+        .collect();
+    if offer.models.is_empty() {
+        bail!("there are no models in the list");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_dialogs_are_told_from_its_composer() {
+        let limit = "┃  Fix it\n\n        Free limit reached              esc\n        You've used today's free messages.\n        don't show again       dismiss     subscribe\n\n┃  Build auto · Big Pickle\n";
+        let beside_its_sidebar = "    Select model            esc    Context\n    big-pickle                     6% used\n";
+        for asks in [limit, beside_its_sidebar] {
+            assert!(CLI.shows_question(asks), "{asks}");
+        }
+        assert!(!CLI.shows_question(
+            "┃  Build auto · Big Pickle\n ⬝⬝■■ esc interrupt     11.6K (6%)  ctrl+p commands\n"
+        ));
+    }
+
+    #[test]
+    fn what_was_used_is_counted_since_a_time() {
+        let page = serde_json::from_str::<Answers>(
+            r#"{"data":[
+                {"id":"msg_3","type":"assistant","time":{"created":30}},
+                {"id":"msg_2","type":"assistant","time":{"created":20,"completed":25},"cost":0,
+                 "tokens":{"input":375,"output":3,"reasoning":1,"cache":{"read":23040,"write":7}}},
+                {"id":"msg_1","type":"assistant","time":{"created":10,"completed":15},
+                 "tokens":{"input":100,"output":10,"reasoning":0,"cache":{"read":0,"write":0}}}
+            ],"cursor":{"previous":"a","next":"b"}}"#,
+        )
+        .expect("a page");
+        let last = Spent {
+            input: 375,
+            kept: 7,
+            again: 23_040,
+            output: 3,
+        };
+        assert_eq!(spent_in(&page, 20), (last, true));
+        let (all, is_last) = spent_in(&page, 0);
+        assert_eq!((all.input, all.output, is_last), (475, 13, false));
     }
 }

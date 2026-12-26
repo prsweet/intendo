@@ -1,6 +1,7 @@
 //! Plans from the first sentence to the merge, with everything real except the AI:
 //! Herdr, the hub, the tools, git and the files. `claude.py` stands in for the AI and
-//! does what the tests write into its messages, word for word.
+//! does what the tests write into its messages, word for word. `opencode.py` is the same
+//! one, started as OpenCode is.
 //!
 //! They need `hc` and take a while, so they only run when they are asked for:
 //!
@@ -18,6 +19,7 @@ mod mcp_client;
 mod approval;
 mod changes;
 mod deaths;
+mod locked;
 mod many;
 mod merging;
 mod orders;

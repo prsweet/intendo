@@ -17,13 +17,13 @@ pub fn install(core: &IsolatedCore) -> PathBuf {
     for agent in agent_launch::known_agents() {
         put(core, agent.program, "#!/bin/sh\nexit 1\n");
     }
-    let stand_in = include_str!("claude.py");
     let interpreter = format!("#!{}", python());
-    put(
-        core,
-        "claude",
-        &stand_in.replacen("#!/usr/bin/env python3", &interpreter, 1),
-    )
+    let put_script = |name, script: &str| {
+        let script = script.replacen("#!/usr/bin/env python3", &interpreter, 1);
+        put(core, name, &script)
+    };
+    put_script("opencode", include_str!("opencode.py"));
+    put_script("claude", include_str!("claude.py"))
 }
 
 /// The Python behind `python3`, looked up once. The one of macOS asks Xcode about
@@ -51,7 +51,7 @@ fn put(core: &IsolatedCore, name: &str, content: &str) -> PathBuf {
 
 /// What the one in this terminal wrote down, one entry after the other.
 pub fn journal(core: &IsolatedCore, address: &str) -> Vec<Value> {
-    let path = core.root.join("heard").join(format!("{address}.jsonl"));
+    let path = core.root.join(".heard").join(format!("{address}.jsonl"));
     let journal = std::fs::read_to_string(path).unwrap_or_default();
     // The last line may not be complete yet.
     let lines = journal.split_inclusive('\n');
@@ -258,9 +258,6 @@ fn it_obeys_only_what_is_for_its_role() {
     agent.wait_until("idle", 1);
     agent.tell("> writer: write fourth.txt: 4\nThat was wrong, do it again.");
     agent.wait_until("idle", 2);
-    for entry in journal(&agent.core, &agent.address) {
-        eprintln!("DBG {entry}");
-    }
     assert_eq!(
         agent.done(),
         [

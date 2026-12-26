@@ -251,24 +251,148 @@ Follow the rules.
 --- /tmp/session/antigravity.json
 {"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/my_work)","mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/ask_agent)","mcp(intendo_intendo/check_request)","mcp(intendo_intendo/reply)","mcp(intendo_intendo/start_agent)","mcp(intendo_intendo/stop_agent)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)","mcp(intendo_intendo/remember)"],"deny":[]}}
 === opencode as no role
-opencode --prompt 'Fix it'
+env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"model":{"providerID":"tiny","model":"small","variant":"low"}}' opencode --standalone --session ses_0123456789abcdef0123456789 --prompt 'Fix it'
 says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
 === opencode as project-manager
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"project-manager","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+
+The folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.
+
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
 === opencode as branch-manager
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"branch-manager","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+
+The folder of a step is beside yours, so that of `api` is `../api`. You may read the files there, and never change them.
+
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
 === opencode as writer
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"writer","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"allow"},{"action":"shell","resource":"*","effect":"allow"},{"action":"webfetch","resource":"*","effect":"allow"},{"action":"websearch","resource":"*","effect":"allow"},{"action":"todowrite","resource":"*","effect":"allow"},{"action":"skill","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
+(allow file-write* (subpath "/trees/shop/writer"))
 === opencode as reviewer
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"reviewer","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"allow"},{"action":"shell","resource":"*","effect":"allow"},{"action":"webfetch","resource":"*","effect":"allow"},{"action":"websearch","resource":"*","effect":"allow"},{"action":"todowrite","resource":"*","effect":"allow"},{"action":"skill","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
+(allow file-write* (subpath "/trees/shop/writer"))
 === opencode as tester
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"tester","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"allow"},{"action":"shell","resource":"*","effect":"allow"},{"action":"webfetch","resource":"*","effect":"allow"},{"action":"websearch","resource":"*","effect":"allow"},{"action":"todowrite","resource":"*","effect":"allow"},{"action":"skill","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
+(allow file-write* (subpath "/trees/shop/writer"))
 === opencode as runner
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"runner","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"allow"},{"action":"shell","resource":"*","effect":"allow"},{"action":"webfetch","resource":"*","effect":"allow"},{"action":"websearch","resource":"*","effect":"allow"},{"action":"todowrite","resource":"*","effect":"allow"},{"action":"skill","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
+(allow file-write* (subpath "/trees/shop/writer"))
 === opencode as reader
-not offered
+/usr/bin/sandbox-exec -f /tmp/session/lock.sb env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_LOCKED":"1","INTENDO_AGENTS_ROLE":"reader","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"},"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"list","resource":"*","effect":"allow"},{"action":"external_directory","resource":"*","effect":"allow"},{"action":"edit","resource":"*","effect":"allow"},{"action":"shell","resource":"*","effect":"allow"},{"action":"webfetch","resource":"*","effect":"allow"},{"action":"websearch","resource":"*","effect":"allow"},{"action":"todowrite","resource":"*","effect":"allow"},{"action":"skill","resource":"*","effect":"allow"},{"action":"intendo_*","resource":"*","effect":"allow"}],"share":"disabled"}' opencode --standalone --session ses_0123456789abcdef0123456789 --auto --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/lock.sb
+(version 1)
+(allow default)
+(deny file-write* (subpath "/people/me"))
+(allow file-write* (regex #"^/people/me/\.")
+  (subpath "/people/me/Library")
+  (subpath "/people/me/go")
+)
+(deny file-write* (subpath "/code/shop"))
 === opencode as solo
-not offered
+env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_ROLE":"solo","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"instructions":["/tmp/session/instructions.md"],"model":{"providerID":"tiny","model":"small","variant":"low"}}' opencode --standalone --session ses_0123456789abcdef0123456789 --prompt 'Fix it'
+says what it begins with: true
+--- /tmp/session/conversations.jsonl
+{"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}
+
+--- /tmp/session/instructions.md
+Follow the rules.
 === grok as no role
 grok --model small --reasoning-effort low -- 'Fix it'
 says what it begins with: true

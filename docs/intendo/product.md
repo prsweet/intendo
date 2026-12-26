@@ -4,8 +4,8 @@
 
 Intendo is for people who let agents write code and still read, change and debug it
 themselves. They bring one thing: the command line agent that they already pay for.
-Claude Code, Codex and Antigravity can work in plans; Grok, OpenCode and pi run as agents of the user's own
-until Intendo can hold them to a role. Everything else is inside.
+Claude Code, Codex, Antigravity and OpenCode can work in plans; Grok, pi and others run as agents of the user's own
+until Intendo can give them its tools. Everything else is inside.
 
 ## Nothing to set up
 

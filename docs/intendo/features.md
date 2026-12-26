@@ -115,6 +115,7 @@ remote projects. On top of that, for writing:
 | --- | --- | --- |
 | Claude Code | Yes, tried for real many times | Yes |
 | Codex, Antigravity | Yes. Tried outside the app, not yet in a plan inside it | Yes |
-| OpenCode, Grok, pi | No: Intendo can't yet keep them to what a role allows | Yes |
+| OpenCode | Yes, on macOS. A whole plan was done with a free model | Yes |
+| Grok, pi and others | Not yet: Intendo can't give them its tools for one start | Yes |
 
 What doesn't work yet is in [roadmap.md](./roadmap.md#known-limits).

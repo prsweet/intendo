@@ -40,9 +40,10 @@ impl World {
     pub fn new() -> Self {
         let core = IsolatedCore::start();
         stand_in::install(&core);
-        for name in ["manager", "lead", "writer", "checker", "looker"] {
+        let saved = ["manager", "lead", "writer", "checker", "looker"].map(|name| (name, "claude"));
+        for (name, cli) in saved.into_iter().chain([("locked", "opencode")]) {
             let folder = core.folder(&format!("home/agents/{name}"));
-            let content = "---\ndescription: Does what it is told\ncli: claude\n---\n";
+            let content = format!("---\ndescription: Does what it is told\ncli: {cli}\n---\n");
             std::fs::write(folder.join("agent.md"), content).expect("write the agent");
         }
         let project = core.folder("shop");
@@ -181,7 +182,7 @@ impl World {
 
     /// Every agent that there ever was, with what it wrote down.
     pub fn journals(&self) -> Vec<(String, Vec<Value>)> {
-        let Ok(folder) = std::fs::read_dir(self.core.root.join("heard")) else {
+        let Ok(folder) = std::fs::read_dir(self.core.root.join(".heard")) else {
             return Vec::new();
         };
         let mut journals = folder

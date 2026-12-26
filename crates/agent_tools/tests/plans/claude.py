@@ -19,7 +19,7 @@ before. Such lines also count in the standing instructions. Text in lines that b
 with `> ` themselves is an order, so nothing waits for it.
 
 What it was started with, what it was told and what came of each order goes into
-`heard/<terminal>.jsonl`, next to the folder that this program is in.
+`.heard/<terminal>.jsonl`, next to the folder that this program is in.
 """
 
 import argparse
@@ -103,7 +103,7 @@ class Agent:
         self.messages = queue.Queue()
         self.rules = []
         address = os.environ.get("HC_TERMINAL_ID", "outside")
-        heard = Path(__file__).resolve().parent.parent / "heard"
+        heard = Path(__file__).resolve().parent.parent / ".heard"
         heard.mkdir(exist_ok=True)
         self.journal = (heard / f"{address}.jsonl").open("a")
 

@@ -31,16 +31,19 @@ As of 26 December 2026.
 - Many branches at once. A step goes on in the folder of the one before it, with everything that is
   built there. With twelve branches in a large project all next steps begin after 2.5 seconds instead of 18, and
   looking for files that two branches change takes 0.6 seconds instead of 34.
-- **Newest:** a smaller repository. What only Zed's company needs is gone, about 111,000 lines, and later merges
+- A smaller repository. What only Zed's company needs is gone, about 111,000 lines, and later merges
   don't bring it back. Tests on GitHub are written. An agent that waits for your limit says so, and doesn't look
   like a failure any more.
+- **Newest:** OpenCode in plans, with all of its models, also the free ones. Intendo puts a lock of its own around agents
+  whose CLI has none, so that a manager can't change your files and nobody writes outside their folder. The lock is the
+  same for every CLI, so the next ones need only a way to get Intendo's tools.
 
 ## Next, in this order
 
 Proposed, not promised. Each one is discussed before it is built.
 
-1. **Any CLI in real plans.** First Codex and Antigravity. Then the role of an agent comes from Intendo through
-   its tools, so that a CLI needs little of its own to take part.
+1. **Any CLI in real plans.** OpenCode is done. Next Codex and Antigravity in whole plans, then Copilot,
+   which takes tools for one start, and Grok if it does too.
 2. **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large
    ones.
 3. **Tidying up the repository.** The points under "Before it is given to others", and what the app still
@@ -50,7 +53,12 @@ Proposed, not promised. Each one is discussed before it is built.
 
 - **Only macOS on Apple silicon is tried out.** Windows and Linux are not, and plans need Unix. For Linux it is
   only checked that our parts without a window compile.
-- **Only Claude Code has run whole plans inside the app.** Codex and Antigravity were tried outside it.
+- **Only Claude Code has run whole plans inside the app.** OpenCode has done one without the window, and part of one
+  inside it. Codex and Antigravity were tried outside it.
+- **The lock for agents without a sandbox needs macOS.** Elsewhere OpenCode is not offered for plans. Inside of the lock, programs
+  that bring a sandbox themselves don't start, for example the builds of Swift packages.
+- **OpenCode doesn't say what is left of your limits.** If one is used up it opens a dialog. The app then says that the
+  agent asks something, and you decide there.
 - **A plan needs a Git repository.**
 - **An old conversation in Codex.** If you open one from before in an agent of a plan, Codex doesn't get the rules
   of that agent, and may not ask for them. What it may do is held to all the same. How Antigravity takes it is

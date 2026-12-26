@@ -6,8 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use agent_hub_client::{
-    Agent, Call, ClientKind, HubClient, HubEvent, HubEvents, HubLocation, ProjectState,
-    WatchProject,
+    Agent, Call, ClientKind, HubClient, HubEvent, HubEvents, HubLocation, LOCK_VARIABLE,
+    ProjectState, WatchProject,
 };
 use anyhow::{Context as _, Result, anyhow};
 use futures::StreamExt as _;
@@ -47,7 +47,10 @@ impl Hub {
     }
 
     pub fn connect(&self, caller: &ClientKind) -> Result<(HubClient, HubEvents)> {
-        self.location.connect_or_start(&self.program, caller)
+        match variable(LOCK_VARIABLE) {
+            Some(_) => HubClient::connect(&self.location.socket(), caller),
+            None => self.location.connect_or_start(&self.program, caller),
+        }
     }
 }
 

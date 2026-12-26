@@ -7,7 +7,7 @@ use agent_hub_client::{Account, Limit, Model, Role, TOOL_SERVER};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-use super::{AgentCli, Recipe, ends_with_hint};
+use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Offer, Question, percent};
 use crate::shell::command_line;
 use crate::spent::time_ms;
@@ -36,8 +36,8 @@ const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh",
 struct Antigravity;
 
 impl Recipe for Antigravity {
-    fn is_suited(&self, _role: Role) -> bool {
-        true
+    fn guard(&self) -> Guard {
+        Guard::ItsCli
     }
 
     // Its trust, quota and permission dialogs all take keys, so typed text

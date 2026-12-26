@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use agent_hub_client::{Limit, Model, Role, Spent};
 use serde_json::{Value, json};
 
-use crate::cli::{antigravity, codex, grok, pi};
+use crate::cli::{antigravity, codex, grok, opencode, pi};
 use crate::shell::command_line;
 use crate::start::git_directories;
 use crate::{
@@ -33,7 +33,10 @@ fn assignment<'a>(
 ) -> Assignment<'a> {
     Assignment {
         cli,
-        model: Some("small"),
+        model: Some(match cli.id {
+            "opencode" => "tiny/small",
+            _ => "small",
+        }),
         effort: Some("low"),
         role,
         instructions: if role.is_some() {
@@ -46,6 +49,9 @@ fn assignment<'a>(
         project: Path::new("/code/shop"),
         worktrees: Some(Path::new("/trees")),
         session: Path::new("/tmp/session"),
+        conversation: "0123456789abcdef0123456789abcdef",
+        home: Path::new("/people/me"),
+        kept: &[],
         tools,
     }
 }
@@ -134,6 +140,11 @@ fn whoever_may_not_change_files_gets_no_way_to_write() {
                         "{settings}"
                     );
                 }
+                "opencode" => {
+                    assert!(line.starts_with("/usr/bin/sandbox-exec -f "), "{line}");
+                    let (_, rules) = start.files.last().expect("its lock");
+                    assert!(!rules.contains("/trees/shop/writer"), "{rules}");
+                }
                 other => panic!("say here what keeps {other} from writing"),
             }
         }
@@ -144,7 +155,7 @@ fn whoever_may_not_change_files_gets_no_way_to_write() {
 fn a_role_that_a_cli_cannot_keep_is_refused() {
     let tools = tools();
     let error = start(&assignment(cli("pi"), Some(Role::ProjectManager), &tools))
-        .expect_err("pi has no sandbox");
+        .expect_err("pi can't be given our tools");
     assert_eq!(
         error.to_string(),
         "pi can't be held to what a project manager may do"
@@ -242,8 +253,17 @@ fn antigravity_is_held_back_by_its_hook() {
 }
 
 #[test]
-fn grok_and_pi_list_their_models() {
+fn grok_pi_and_opencode_list_their_models() {
     let mut offer = Offer::default();
+    opencode::read_models("opencode/big-pickle\ntiny/a/b:free\n", &mut offer).expect("a list");
+    assert_eq!(
+        offer.models,
+        [
+            Model::new("opencode/big-pickle", "big-pickle"),
+            Model::new("tiny/a/b:free", "a/b:free")
+        ]
+    );
+
     grok::read_models(
         "You are logged in.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n",
         &mut offer,

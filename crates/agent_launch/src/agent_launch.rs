@@ -3,6 +3,7 @@
 
 mod cli;
 mod hook;
+mod lock;
 mod models;
 #[cfg(test)]
 mod recipe_tests;

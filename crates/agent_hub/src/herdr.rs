@@ -51,8 +51,8 @@ async fn follow_once(socket: &Path, send: &impl Fn(HerdrEvent) -> bool) -> Resul
     Ok(())
 }
 
-/// Enough to hold the question that could stand at the end of a screen.
-const QUESTION_SCREEN_LINES: usize = 20;
+/// Enough for the whole of a tall screen, as some show their questions in the middle.
+const QUESTION_SCREEN_LINES: usize = 120;
 
 pub async fn send(
     client: &HcClient,

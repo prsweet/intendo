@@ -90,11 +90,17 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         environment,
     };
     let project = Project::of(directory);
+    let files = files::project(project.root())?;
+    let all_worktrees = files.worktrees()?;
+    let kept = [
+        files.home().folder().to_owned(),
+        // The user can have them elsewhere.
+        all_worktrees.clone(),
+        location.directory().to_owned(),
+    ];
     // Whoever leads reads what the others write, which is not in its own folder.
     let worktrees = match role {
-        Some(Role::ProjectManager | Role::BranchManager) => {
-            Some(files::project(project.root())?.worktrees()?)
-        }
+        Some(Role::ProjectManager | Role::BranchManager) => Some(all_worktrees),
         _ => None,
     };
     let start = agent_launch::start(&Assignment {
@@ -107,6 +113,9 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         folder: directory,
         project: project.root(),
         session: &session,
+        conversation: &uuid::Uuid::new_v4().simple().to_string(),
+        home: &std::env::home_dir().context("it is not known where your home folder is")?,
+        kept: &kept,
         tools: &tools,
         worktrees: worktrees.as_deref(),
     })?;

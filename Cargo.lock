@@ -448,6 +448,7 @@ dependencies = [
  "sqlez",
  "tempfile",
  "util",
+ "uuid",
 ]
 
 [[package]]
