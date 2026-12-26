@@ -34,8 +34,8 @@ Project manager            one per project, plans everything
 
 - **Managers plan, they never write code.** That is not a request to them: they can't.
 - **Nothing starts before the user approved the plan**, which is shown as a chart. In it the
-  user can give any place to another agent, on another model or effort, and also later as long as
-  that one has not started.
+  user can give any place to another agent, on another model or effort. Later too: whoever comes next
+  goes on with the work that is there.
 - **A small job is one employee and a check.** A branch manager and a review have to be worth what
   they use: everybody more reads the project once more.
 - A branch manager may change its own branch without asking, with as many employees at once as

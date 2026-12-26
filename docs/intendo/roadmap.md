@@ -34,9 +34,12 @@ As of 26 December 2026.
 - A smaller repository. What only Zed's company needs is gone, about 111,000 lines, and later merges
   don't bring it back. Tests on GitHub are written. An agent that waits for your limit says so, and doesn't look
   like a failure any more.
-- **Newest:** OpenCode in plans, with all of its models, also the free ones. Intendo puts a lock of its own around agents
+- OpenCode in plans, with all of its models, also the free ones. Intendo puts a lock of its own around agents
   whose CLI has none, so that a manager can't change your files and nobody writes outside their folder. The lock is the
   same for every CLI, so the next ones need only a way to get Intendo's tools.
+- **Newest:** Work that has begun can go to another agent, when the first one hangs at a question, waits for a limit or
+  has failed. Nothing is lost by it: the next one goes on in the same folder. The same when a manager only changes who
+  does a step, which began it from the start before.
 
 ## Next, in this order
 
@@ -56,7 +59,7 @@ Proposed, not promised. Each one is discussed before it is built.
 - **Only Claude Code has run whole plans inside the app.** Codex and OpenCode have each done one without the window, and
   OpenCode a part of one inside it.
 - **Antigravity asks whether you trust each folder**, and every step of a plan can have a new one. Its agent waits for
-  you until you answer. You can't give its step to another agent before it has ended.
+  you until you answer, or hand its step over to another agent.
 - **The lock for agents without a sandbox needs macOS.** Elsewhere OpenCode is not offered for plans. Inside of the lock, programs
   that bring a sandbox themselves don't start, for example the builds of Swift packages.
 - **OpenCode doesn't say what is left of your limits.** If one is used up it opens a dialog. The app then says that the
@@ -70,7 +73,7 @@ Proposed, not promised. Each one is discussed before it is built.
 - **Your CLI may cost money beyond your subscription**, if you allowed that there. Intendo starts nobody then,
   but whoever is at work goes on as their CLI does.
 - **Nobody changes to another model by themselves.** If you don't want to wait for a subscription, you or the
-  project manager give the work to another agent.
+  project manager hand the work over to another agent.
 - **Tests that an agent runs itself are not counted**, only the checks that Intendo runs.
 - **Testers and runners work with commands.** They can start a program or fetch a page, and can't click in a window or a browser.
 

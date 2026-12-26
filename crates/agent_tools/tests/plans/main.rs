@@ -19,6 +19,7 @@ mod mcp_client;
 mod approval;
 mod changes;
 mod deaths;
+mod handing_over;
 mod locked;
 mod many;
 mod merging;

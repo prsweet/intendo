@@ -309,6 +309,9 @@ impl Core {
         );
         launch.message = (!first.is_empty()).then(|| first.parts.join("\n\n"));
         launch.labels = self.seat_labels(&seat);
+        if let Some(model) = self.runs_on(&project, &choice).model {
+            launch.labels.insert(seats::MODEL_LABEL.into(), model);
+        }
         launch.after_a_crash = AfterACrash::HubStartsIt;
         let mut starting = Starting::new(now_ms);
         starting.seat = Some(seat);

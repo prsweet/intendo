@@ -7,7 +7,7 @@ use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Spent, Typical, Used};
 use agent_launch::{AgentCli, known_agents};
 
 use super::records::{SavedPlan, plan_of};
-use super::seats::session_of;
+use super::seats::{MODEL_LABEL, session_of};
 use super::terminals::Activity;
 use super::{Caller, Core, Effect, Ticket};
 
@@ -19,6 +19,8 @@ pub struct SeatStart {
     /// Names the folder with its files too.
     pub start: Ticket,
     pub cli: &'static AgentCli,
+    /// As it was chosen in the plan.
+    pub model: Option<String>,
 }
 
 /// How large a project is and how heavy its rules are has much to do with what agents use.
@@ -53,12 +55,15 @@ impl Core {
             return;
         };
         // Whoever is done at once has not shown its program yet.
-        let planned = || {
-            let planned = self.planned(plan_of(&seat)?, &seat)?.cli?;
-            known_agents().iter().find(|cli| cli.id == planned)
-        };
-        let Some(cli) = terminal.last_cli.or_else(planned) else {
+        let planned = plan_of(&seat).and_then(|plan| self.planned(plan, &seat));
+        let (planned_cli, model) = planned.map_or((None, None), |it| (it.cli, it.model));
+        let find_cli = |id: String| known_agents().iter().find(|cli| cli.id == id);
+        let Some(cli) = terminal.last_cli.or_else(|| planned_cli.and_then(find_cli)) else {
             return;
+        };
+        let model = match &seat {
+            Seat::ProjectManager => None,
+            _ => terminal.record.labels.get(MODEL_LABEL).cloned().or(model),
         };
         let plans = match plan_of(&seat) {
             Some(plan) => vec![plan],
@@ -85,6 +90,7 @@ impl Core {
                     seat: seat.clone(),
                     start,
                     cli,
+                    model: model.clone(),
                 },
                 since_ms,
             });
@@ -100,18 +106,18 @@ impl Core {
             seat,
             start,
             cli,
+            model,
         } = start;
-        let runs_on = self.plans.get(&plan).and_then(|saved| {
-            let (role, choice) = who_sits(saved, &seat)?;
-            let model = choice.and_then(|choice| self.runs_on(&saved.plan.project, choice).model);
-            Some((role, model))
+        let role = self.plans.get(&plan).and_then(|saved| {
+            let (role, _) = who_sits(saved, &seat)?;
+            Some(role)
         });
         self.change_plan_of(plan, |_, saved| {
             let mut known = saved.plan.used.iter_mut();
             let known = known.find(|used| used.start == start.0 && used.seat == seat);
-            match (known, runs_on) {
+            match (known, role) {
                 (Some(known), _) => known.spent = spent,
-                (None, Some((role, model))) => saved.plan.used.push(Used {
+                (None, Some(role)) => saved.plan.used.push(Used {
                     seat,
                     start: start.0,
                     role,

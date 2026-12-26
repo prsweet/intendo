@@ -105,12 +105,16 @@ one test, so the seat, the copy, the limits, what it used and going on after a r
 step. Nobody else sees a plan in it: the app gets it in `ProjectState::try_outs`. There is one at a time in a
 project, and another one takes its place.
 
-**The user chooses another agent** for a step or a branch that has not started
-(`plan.choose_agent`). It counts from its next start, and a branch manager who changes its steps later
-keeps to it.
+**The user chooses another agent** for a step or for the lead of a branch (`plan.choose_agent`), and a branch
+manager who changes its steps later keeps to it. That is possible until the work is handed in, also when
+whoever has it hangs at a question, waits for a limit or has failed. The next one starts once the one before
+is gone, as two must not write in one folder. It gets the same folder and what the one before was told, just
+as after a crash. The chart gives work that has begun away only with a button, as a choice alone would end
+somebody.
 
 **A change to a running plan** leaves alone what is the same, starts again what is different and ends who
-is no longer needed. If the project manager leaves out the steps of a branch that has a manager, they stay:
+is no longer needed. `Step::follow` decides which it is, for the chart and for the hub. The same work for
+somebody else goes on. If the project manager leaves out the steps of a branch that has a manager, they stay:
 they are that manager's. Another goal makes such a branch work again.
 
 **A branch is ready** when its manager calls `finish`, which is refused before all steps are done.

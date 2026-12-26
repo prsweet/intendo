@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use agent_hub_client::{
-    AgentChoice, NewAgent, PlanState, Role, Standing, StepKind, StepState, now_ms,
+    AgentChoice, BranchState, NewAgent, PlanState, Role, Standing, StepKind, StepState, now_ms,
 };
 use agent_picker::{AgentOptions, AgentPicker};
 use gpui::{AnyElement, ClickEvent, Div, MouseButton, MouseDownEvent, Stateful};
@@ -21,9 +21,18 @@ pub(crate) struct CardStyle {
     unsaved: Vec<NewAgent>,
     options: Rc<AgentOptions>,
     awaits_decision: bool,
-    /// Whether the user can still say who does what has not begun.
+    /// Whether the user can still say who does what.
     can_choose: bool,
     overview_text: Option<Rems>,
+}
+
+/// What the user can do about who does something.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Changing {
+    Nothing,
+    Chooses,
+    /// It has begun, and somebody else goes on with it at once.
+    HandsOver,
 }
 
 /// The first line of a card.
@@ -49,6 +58,16 @@ impl CardStyle {
             can_choose: plan
                 .is_some_and(|plan| matches!(plan.state, PlanState::Proposed | PlanState::Running)),
             overview_text: view.chart.overview_text(),
+        }
+    }
+
+    fn changing(&self, can_choose: bool, has_begun: bool) -> Changing {
+        if !self.can_choose || !can_choose {
+            Changing::Nothing
+        } else if has_begun && !self.awaits_decision {
+            Changing::HandsOver
+        } else {
+            Changing::Chooses
         }
     }
 }
@@ -192,14 +211,17 @@ impl PlanView {
             None => String::new(),
         };
         let manager = branch.branch.manager.as_ref().map(|manager| {
-            let can_choose = style.can_choose && branch.can_choose_manager();
+            let changing = style.changing(
+                branch.can_choose(),
+                branch.branch.state != BranchState::Waiting,
+            );
             let role = Role::BranchManager;
             h_flex()
                 .h_5()
                 .min_w_0()
                 .gap_1p5()
                 .child(div().flex_shrink_0().child(small("Led by")))
-                .child(self.render_agent(place, &manager.choice, role, can_choose, style, cx))
+                .child(self.render_agent(place, &manager.choice, role, changing, style, cx))
         });
         let spot = Spot::At(place.clone());
         let top = Top {
@@ -250,7 +272,7 @@ impl PlanView {
             place,
             &draft.who,
             draft.kind.role(),
-            style.can_choose && step.can_choose(),
+            style.changing(step.can_choose(), has_begun),
             style,
             cx,
         );
@@ -328,10 +350,11 @@ impl PlanView {
         place: &Place,
         proposed: &AgentChoice,
         role: Role,
-        can_choose: bool,
+        changing: Changing,
         style: &CardStyle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let can_choose = changing != Changing::Nothing;
         let chosen = self.edits().agent(place, proposed).clone();
         let why = match &chosen {
             AgentChoice::New(agent) => Some(agent.why.clone()),
@@ -349,6 +372,7 @@ impl PlanView {
         let picker = AgentPicker::new(id.clone(), role, chosen, style.options.clone(), on_choose)
             .with_unsaved(style.unsaved.clone())
             .disabled(!can_choose)
+            .hands_over(changing == Changing::HandsOver)
             .when(is_selected, |this| this.tab_index(0));
         h_flex()
             .min_w_0()

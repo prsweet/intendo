@@ -26,6 +26,9 @@ pub(crate) struct AgentMenu {
     focus_handle: FocusHandle,
     columns: [Column; 3],
     active: Aspect,
+    /// Who gets it once the button is pressed.
+    next: Option<AgentChoice>,
+    hand_over: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -79,6 +82,8 @@ impl AgentMenu {
             focus_handle,
             columns: Default::default(),
             active: Aspect::Agent,
+            next: None,
+            hand_over: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.add_searches(window, cx);
@@ -111,14 +116,26 @@ impl AgentMenu {
         search.map_or(String::new(), |search| search.field.read(cx).text(cx))
     }
 
+    /// With what is chosen in this menu so far.
+    fn question(&self, cx: &App) -> Question {
+        let question = self.question.read(cx).clone();
+        match &self.next {
+            Some(next) => Question {
+                chosen: next.clone(),
+                ..question
+            },
+            None => question,
+        }
+    }
+
     fn entries(&self, aspect: Aspect, cx: &App) -> Vec<Entry> {
         let query = self.query(aspect, cx);
-        self.question.read(cx).entries(aspect, &query)
+        self.question(cx).entries(aspect, &query)
     }
 
     fn add_searches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for aspect in Aspect::ALL {
-            let has_many = self.question.read(cx).entries(aspect, "").len() > MAX_WITHOUT_SEARCH;
+            let has_many = self.question(cx).entries(aspect, "").len() > MAX_WITHOUT_SEARCH;
             if has_many && self.column(aspect).search.is_none() {
                 self.add_search(aspect, window, cx);
             }
@@ -167,13 +184,19 @@ impl AgentMenu {
         cx.notify();
     }
 
-    fn move_by(&mut self, step: isize, cx: &mut Context<Self>) {
+    fn move_by(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.entries(self.active, cx).len();
         if count > 0 {
             let highlighted = self.column(self.active).highlighted.min(count - 1);
             let next = (highlighted as isize + step).rem_euclid(count as isize);
-            self.highlight(self.active, next as usize, cx);
+            self.move_to(next as usize, window, cx);
         }
+    }
+
+    fn move_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter is for this one again, and not for the button.
+        self.activate(self.active, window, cx);
+        self.highlight(self.active, index, cx);
     }
 
     /// Goes to the next column that has something in it, if there is one.
@@ -201,6 +224,9 @@ impl AgentMenu {
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hand_over.is_focused(window) {
+            return self.hand_over(window, cx);
+        }
         self.confirm_entry(
             self.active,
             self.column(self.active).highlighted,
@@ -232,19 +258,74 @@ impl AgentMenu {
             }
             Does::Choose(choice) => {
                 self.highlight(aspect, index, cx);
-                self.question.update(cx, |question, cx| {
-                    question.chosen = choice.clone();
-                    cx.notify();
-                });
-                (self.on_choose)(choice, window, cx);
+                let hands_over = self.question.read(cx).hands_over;
+                if hands_over {
+                    self.next = Some(choice);
+                } else {
+                    self.question.update(cx, |question, cx| {
+                        question.chosen = choice.clone();
+                        cx.notify();
+                    });
+                    (self.on_choose)(choice, window, cx);
+                }
                 for later in Aspect::ALL.into_iter().skip(aspect as usize + 1) {
                     self.highlight_chosen(later, cx);
                 }
                 if !self.go(Side::Right, window, cx) {
-                    cx.emit(DismissEvent);
+                    match hands_over {
+                        true => window.focus(&self.hand_over, cx),
+                        false => cx.emit(DismissEvent),
+                    }
                 }
             }
         }
+    }
+
+    fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.somebody_else(cx) {
+            (self.on_choose)(next, window, cx);
+            cx.emit(DismissEvent);
+        }
+    }
+
+    fn somebody_else(&self, cx: &App) -> Option<AgentChoice> {
+        let chosen = &self.question.read(cx).chosen;
+        self.next.clone().filter(|next| next != chosen)
+    }
+
+    fn render_hand_over(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let next = self.somebody_else(cx);
+        let label = match &next {
+            Some(next) => format!("Hand over to {}", next.name()),
+            None => "Hand over".to_owned(),
+        };
+        h_flex()
+            .p_2()
+            .pl_2p5()
+            .gap_2()
+            .justify_between()
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                Label::new("The work so far stays. Whoever does it now is ended.")
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(|| "hand-over".into())
+                    .child(
+                        Button::new("hand-over", label)
+                            .style(ButtonStyle::Filled)
+                            .label_size(LabelSize::Small)
+                            .track_focus(&self.hand_over)
+                            .disabled(next.is_none())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.hand_over(window, cx)),
+                            ),
+                    ),
+            )
     }
 
     fn moves_in_search(&self, cx: &App) -> bool {
@@ -372,7 +453,7 @@ impl AgentMenu {
 
     /// What the choice means for the agent as it is saved.
     fn note(&self, cx: &App) -> Option<String> {
-        let question = self.question.read(cx);
+        let question = self.question(cx);
         if !question.offers_saved {
             return None;
         }
@@ -402,16 +483,16 @@ impl Render for AgentMenu {
             .occlude()
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(DismissEvent)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_by(1, cx)))
-            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_by(1, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.move_by(-1, cx)))
-            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.move_by(1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_by(1, window, cx)))
             .on_action(
-                cx.listener(|this, _: &SelectFirst, _, cx| this.highlight(this.active, 0, cx)),
+                cx.listener(|this, _: &SelectPrevious, window, cx| this.move_by(-1, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_by(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.move_to(0, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
                 let count = this.entries(this.active, cx).len();
-                this.highlight(this.active, count.saturating_sub(1), cx)
+                this.move_to(count.saturating_sub(1), window, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectChild, window, cx| {
                 this.go(Side::Right, window, cx);
@@ -449,7 +530,10 @@ impl Render for AgentMenu {
                     .border_t_1()
                     .border_color(border)
                     .child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted))
-            }));
+            }))
+            .when(self.question.read(cx).hands_over, |this| {
+                this.child(self.render_hand_over(cx))
+            });
         // A menu is as large as any other, also when its button is zoomed out.
         WithRemSize::new(theme::theme_settings(cx).ui_font_size(cx)).child(menu)
     }

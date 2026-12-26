@@ -271,7 +271,7 @@ impl PlanView {
         let limit = self.edits().limit(&branch.branch.id, branch.branch.limit);
         let row = h_flex().gap_1p5();
         let text = |text: String| Label::new(text).size(LabelSize::Small).color(Color::Muted);
-        if self.proposal().is_none() || !branch.can_choose_limit() {
+        if self.proposal().is_none() || !branch.can_choose() {
             return row.child(text(format!("Up to {} at once", agents(limit))));
         }
         let button = |id: &'static str, icon, label, chosen: u32| {

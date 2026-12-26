@@ -25,8 +25,8 @@ and debug the code yourself.
 - Every job becomes a chart: the branches, who leads them, their steps, what has to come first, and who
   does each step on which model and effort.
 - Nothing starts before you press **Approve plan**. **Ask for changes** gets you another plan.
-- You can give any place to another agent, model or effort right in the chart, also later, as long as
-  that step has not started.
+- You can give any place to another agent, model or effort right in the chart. Also a step that has begun,
+  for example when its agent is stuck: press **Hand over**, and the next one goes on in the same folder.
 - The chart says how many tokens the plan will probably use, and later what each agent did use. It
   also shows how much of your limits is used. If your project's `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` is so
   long that it makes every agent expensive, it says that too.

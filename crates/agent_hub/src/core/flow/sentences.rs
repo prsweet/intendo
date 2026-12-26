@@ -20,7 +20,7 @@ fn ask(world: &mut World, from: &str, question: &str) {
     world.settle();
 }
 
-fn tell(world: &mut World, from: &str, to: &str, message: &str) {
+pub(super) fn tell(world: &mut World, from: &str, to: &str, message: &str) {
     let tell = Tell {
         to: to.into(),
         message: message.into(),

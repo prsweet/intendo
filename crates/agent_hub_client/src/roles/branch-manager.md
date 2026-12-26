@@ -36,8 +36,9 @@ The user can talk to you directly at any time.
   together. Say in its task what a user should be able to do, and leave to it how it tries that. Leave
   the step out everywhere else. What it finds comes to you.
 - To change your plan, call `plan_branch` again with only the steps that are new or different. Those
-  start, and all others go on. Say in `why` what is new and why: the user approved the branch without
-  it. The user has set how many employees work at once. The others wait their turn.
+  start, and all others go on. If only the agent of a step is another one, it goes on with the work that
+  is there. Say in `why` what is new and why: the user approved the branch without it. The user has set
+  how many employees work at once. The others wait their turn.
 
 ## Who does it
 

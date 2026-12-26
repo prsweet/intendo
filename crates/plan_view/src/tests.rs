@@ -249,11 +249,20 @@ fn approving_sends_what_the_user_changed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn whoever_has_not_started_can_be_changed_in_a_running_plan(cx: &mut TestAppContext) {
+fn who_does_what_can_be_changed_in_a_running_plan(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Running, cx);
     test.click("agent of cart/cart");
-    test.press("home enter escape");
-    assert_eq!(test.hub.take_calls(), [], "it is at work");
+    assert!(!test.is_shown("agent-menu"), "its work is being looked at");
+    // It is at work, so the choice alone ends nobody.
+    test.click("agent of sessions/docs");
+    test.press("home down enter");
+    assert_eq!(test.hub.take_calls(), []);
+    test.click("hand-over");
+    let calls = test.hub.take_calls();
+    let (method, call) = calls.first().unwrap();
+    assert_eq!(*method, "plan.choose_agent");
+    assert_eq!(call["chosen"]["step"], "docs");
+
     test.click("agent of cart/address");
     // From "form-expert", which is new, to the first of those that are saved.
     test.press("home enter escape");

@@ -451,6 +451,11 @@ pub enum StepState {
 }
 
 impl StepState {
+    /// Whether it can be given to somebody else, who goes on with what is there.
+    pub fn can_change_hands(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Working | Self::Failed { .. })
+    }
+
     /// Without a verdict.
     pub fn done(answer: impl Into<String>) -> Self {
         Self::Done {
@@ -658,14 +663,12 @@ impl Branch {
         }
     }
 
-    /// A step that is the same goes on as it is, one that is different starts
-    /// again, and what is done stays done.
+    /// What is done stays done, also when it is left out.
     pub fn follow_steps(&self, drafts: Vec<StepDraft>) -> Vec<Step> {
         let mut steps = drafts
             .into_iter()
             .map(|draft| match self.step(&draft.id) {
-                Some(step) if step.draft == draft => step.clone(),
-                Some(step) => step.anew(draft),
+                Some(step) => step.follow(draft),
                 None => Step::new(draft),
             })
             .collect::<Vec<_>>();
@@ -692,6 +695,46 @@ impl Step {
             is_users_choice: false,
             why_later: None,
         }
+    }
+
+    /// The same work goes on, also when somebody else is to do it. Other work starts
+    /// again.
+    pub fn follow(&self, draft: StepDraft) -> Self {
+        if self.draft == draft {
+            self.clone()
+        } else if self.goes_on_with(&draft) {
+            let mut step = Self {
+                draft,
+                agent: None,
+                is_users_choice: false,
+                ..self.clone()
+            };
+            if let StepState::Failed { .. } = step.state {
+                step.begin_again();
+            }
+            step
+        } else {
+            self.anew(draft)
+        }
+    }
+
+    /// Whether what is there is of use for `draft`.
+    pub fn goes_on_with(&self, draft: &StepDraft) -> bool {
+        let by_another = StepDraft {
+            who: draft.who.clone(),
+            ..self.draft.clone()
+        };
+        self.draft == *draft || (self.state.can_change_hands() && by_another == *draft)
+    }
+
+    /// Work goes on after it has failed.
+    pub fn begin_again(&mut self) {
+        self.returned = 0;
+        let writes = matches!(self.draft.kind, StepKind::Write { .. });
+        self.state = match writes && self.folder.is_none() {
+            true => StepState::Waiting,
+            false => StepState::Working,
+        };
     }
 
     /// To be done from the start, as `draft` says now.

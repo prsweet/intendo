@@ -11,9 +11,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use agent_hub_client::{
-    AgentChoice, AnswerPermission, Branch, BranchDecision, BranchId, BranchState, Call, ClientKind,
-    DecideBranch, DecidePlan, DecideStep, Decision, HubClient, HubEvent, Merging, Need, Plan,
-    PlanState, ProjectState, Refusal, Seat, StartManager, Step, StepDecision, StepId, WatchProject,
+    AgentChoice, AnswerPermission, Branch, BranchDecision, BranchId, BranchState, Call,
+    ChooseAgent, ChosenAgent, ClientKind, DecideBranch, DecidePlan, DecideStep, Decision,
+    HubClient, HubEvent, Merging, Need, Plan, PlanState, ProjectState, Refusal, Seat, StartManager,
+    Step, StepDecision, StepId, WatchProject,
 };
 use futures::StreamExt as _;
 use futures::executor::block_on;
@@ -303,6 +304,23 @@ impl World {
             decision,
         })
         .expect("decide about the step");
+    }
+
+    /// Gives a step of a running plan to a saved agent.
+    pub fn hand_over(&self, plan: &Plan, branch: &str, step: &str, to: &str) {
+        self.call(ChooseAgent {
+            plan: plan.id,
+            chosen: ChosenAgent {
+                branch: BranchId(branch.into()),
+                step: Some(StepId(step.into())),
+                who: AgentChoice::Saved {
+                    name: to.into(),
+                    model: None,
+                    effort: None,
+                },
+            },
+        })
+        .expect("give the step to somebody else");
     }
 
     /// The address of the agent that does this step now.

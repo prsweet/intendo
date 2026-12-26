@@ -35,6 +35,7 @@ struct Question {
     options: Rc<AgentOptions>,
     unsaved: Vec<NewAgent>,
     offers_saved: bool,
+    hands_over: bool,
 }
 
 impl AgentPicker {
@@ -54,6 +55,7 @@ impl AgentPicker {
                 options,
                 unsaved: Vec::new(),
                 offers_saved: true,
+                hands_over: false,
             },
             is_disabled: false,
             tab_index: None,
@@ -70,6 +72,13 @@ impl AgentPicker {
     /// Offers these too, which somebody proposed and nobody has saved yet.
     pub fn with_unsaved(mut self, unsaved: Vec<NewAgent>) -> Self {
         self.question.unsaved = unsaved;
+        self
+    }
+
+    /// Somebody may be at work on it already, whom a choice ends. So it only counts once
+    /// it is complete and a button is pressed.
+    pub fn hands_over(mut self, hands_over: bool) -> Self {
+        self.question.hands_over = hands_over;
         self
     }
 

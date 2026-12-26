@@ -5,13 +5,14 @@ use std::path::PathBuf;
 
 use agent_files::AgentFile;
 use agent_hub_client::{
-    Branch, BranchId, BranchManager, BranchState, ChangeBranch, ChangePlan, ChooseAgent,
-    ChosenAgent, Decision, Plan, PlanChange, PlanId, PlanState, Seat, Step, StepId, StepState,
-    Tool,
+    AgentChoice, Branch, BranchId, BranchManager, BranchState, ChangeBranch, ChangePlan,
+    ChooseAgent, ChosenAgent, Decision, Plan, PlanChange, PlanId, PlanState, Seat, Step, StepId,
+    StepState, Tool,
 };
 use anyhow::{Context as _, Result, bail};
 
 use super::records::{Leftover, LeftoverStep, SavedPlan, is_done, reviewed_by};
+use super::terminals::End;
 use super::tree::chosen;
 use super::{Caller, Core};
 
@@ -124,8 +125,8 @@ impl Core {
         self.new_among(project, std::iter::once(&choose.chosen.who))
     }
 
-    /// The user gives a step or a branch that has not begun to somebody else, while the
-    /// plan runs. A new agent is saved by now.
+    /// The user gives a step or the lead of a branch to somebody else, while the plan runs.
+    /// A new agent is saved by now.
     pub fn choose_agent(
         &mut self,
         caller: &Caller,
@@ -140,14 +141,15 @@ impl Core {
         let name = chosen.who.name().to_owned();
         self.change_plan_of(id, |core, saved| {
             let branch_id = &chosen.branch;
-            let seat = match &chosen.step {
-                Some(step) => saved.employee_seat(branch_id, step),
-                None => saved.manager_seat(branch_id),
+            let Some(branch) = branches.into_iter().find(|it| it.id == *branch_id) else {
+                return;
             };
-            core.call_off(&seat);
-            saved.plan.branches = branches;
-            if let Some(step) = &chosen.step
-                && let Some((branch, record)) = saved.branch_mut(branch_id)
+            let Some(step) = &chosen.step else {
+                let choice = branch.manager.map(|manager| manager.choice);
+                return core.give_lead(saved, branch_id, choice);
+            };
+            core.replace_steps(saved, branch_id, branch.steps);
+            if let Some((branch, record)) = saved.branch_mut(branch_id)
                 && branch.manager.is_some()
                 && branch.state != BranchState::Waiting
             {
@@ -180,22 +182,42 @@ impl Core {
         let ChosenAgent { branch, step, .. } = &choose.chosen;
         let found = plan.branch(branch);
         let found = found.with_context(|| format!("there is no branch {branch}"))?;
-        let has_begun = match step {
-            Some(step) => {
-                let step = found.step(step);
-                let step = step.with_context(|| format!("there is no such step in {branch}"))?;
-                step.state != StepState::Waiting
+        if found.state.is_over() {
+            bail!("{branch} is over");
+        }
+        if let Some(step) = step {
+            let state = found.step(step).map(|step| &step.state);
+            let state = state.with_context(|| format!("there is no such step in {branch}"))?;
+            if let StepState::Done { .. } = state {
+                bail!("{step} is done");
             }
-            None => {
-                let manager = found.manager.as_ref();
-                let manager = manager.with_context(|| format!("{branch} has no manager"))?;
-                manager.agent.is_some()
+            if !state.can_change_hands() {
+                bail!("what {step} handed in is being looked at, so wait for that first");
             }
-        };
-        if has_begun || found.state.is_over() {
-            bail!("somebody works on it already");
         }
         chosen(&plan.branches, std::slice::from_ref(&choose.chosen))
+    }
+
+    /// Whoever comes next goes on with what is there, once the one in this seat is gone.
+    fn pass_on(&mut self, saved: &mut SavedPlan, seat: &Seat) {
+        self.call_off(seat);
+        saved.has_left(seat, End::Lost);
+    }
+
+    /// Somebody else leads the branch from now on, or nobody.
+    fn give_lead(&mut self, saved: &mut SavedPlan, id: &BranchId, choice: Option<AgentChoice>) {
+        self.pass_on(saved, &saved.manager_seat(id));
+        let Some((branch, record)) = saved.branch_mut(id) else {
+            return;
+        };
+        branch.manager = choice.map(|choice| BranchManager {
+            choice,
+            agent: None,
+        });
+        if let BranchState::Failed { .. } = branch.state {
+            branch.state = BranchState::Working;
+            record.is_told = false;
+        }
     }
 
     /// Makes the plan into `branches`, which is what it follows the change to.
@@ -222,10 +244,10 @@ impl Core {
     fn replace_branch(&mut self, saved: &mut SavedPlan, old: &Branch, new: &Branch) {
         let id = &old.id;
         self.replace_steps(saved, id, new.steps.clone());
-        let is_led_anew =
-            old.manager.as_ref().map(|it| &it.choice) != new.manager.as_ref().map(|it| &it.choice);
+        let leader = new.manager.as_ref().map(|it| &it.choice);
+        let is_led_anew = old.manager.as_ref().map(|it| &it.choice) != leader;
         if is_led_anew {
-            self.call_off(&saved.manager_seat(id));
+            self.give_lead(saved, id, leader.cloned());
         }
         let Some((branch, record)) = saved.branch_mut(id) else {
             return;
@@ -249,13 +271,8 @@ impl Core {
         {
             altered.push(steps_in_words(&branch.steps));
         }
-        if is_led_anew {
-            record.talk = Default::default();
-            branch.manager = new.manager.as_ref().map(|manager| BranchManager {
-                choice: manager.choice.clone(),
-                agent: None,
-            });
-        } else if branch.manager.is_some()
+        if !is_led_anew
+            && branch.manager.is_some()
             && branch.state != BranchState::Waiting
             && !altered.is_empty()
         {
@@ -287,9 +304,13 @@ impl Core {
         if drafts.eq(branch.steps.iter().map(|it| &it.draft)) {
             return;
         }
+        let goes_on = |new: &Step| {
+            let old = branch.step(&new.draft.id);
+            old.is_some_and(|old| old.goes_on_with(&new.draft))
+        };
         let mut changed = steps
             .iter()
-            .filter(|new| !branch.steps.iter().any(|old| old.draft == new.draft))
+            .filter(|new| !goes_on(new))
             .map(|new| new.draft.id.clone())
             .collect::<BTreeSet<StepId>>();
         // Its reviews have to look at what comes of it now.
@@ -321,10 +342,13 @@ impl Core {
         let steps = steps
             .into_iter()
             .map(|new| match branch.step(&new.draft.id) {
-                Some(old) if !changed.contains(&new.draft.id) => old.clone(),
                 Some(old) => Step {
+                    is_users_choice: new.is_users_choice,
                     why_later: new.why_later,
-                    ..old.anew(new.draft)
+                    ..match changed.contains(&new.draft.id) {
+                        true => old.anew(new.draft),
+                        false => old.follow(new.draft),
+                    }
                 },
                 None => new,
             })
@@ -337,6 +361,21 @@ impl Core {
             }
         }
         saved.match_records();
+        for old in &branch.steps {
+            let step_id = &old.draft.id;
+            let Some((step, record)) = saved.step_mut(id, step_id) else {
+                continue;
+            };
+            if changed.contains(step_id) || step.draft.who == old.draft.who {
+                continue;
+            }
+            if let StepState::Failed { reason } = &old.state {
+                let letter = format!("The step has failed before: {reason}");
+                record.talk.letters.push(letter);
+                record.is_told = false;
+            }
+            self.pass_on(saved, &saved.employee_seat(id, step_id));
+        }
     }
 
     /// The new agents that a branch manager's steps need, and the project's folder.

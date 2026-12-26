@@ -14,6 +14,8 @@ use super::{Caller, Core, Effect, Ticket, directory};
 pub(super) const SEAT_LABEL: &str = "intendo.seat";
 /// Which hub gave it that seat. Another one can run on the same Herdr.
 pub(super) const HUB_LABEL: &str = "intendo.hub";
+/// The model that was chosen for it, as its seat can be given to somebody else.
+pub(super) const MODEL_LABEL: &str = "intendo.model";
 /// Which folder holds the files that it was started with.
 pub(super) const SESSION_LABEL: &str = "intendo.session";
 
@@ -246,18 +248,23 @@ impl Core {
         branch: &agent_hub_client::BranchId,
     ) -> bool {
         let plan = saved.plan.id;
-        let is_unwanted = self.starting.values().any(|starting| {
-            !starting.is_wanted
-                && starting
-                    .seat
-                    .as_ref()
-                    .is_some_and(|seat| seat.is_in(plan, branch))
-        });
+        self.is_anybody_leaving(saved, |seat| seat.is_in(plan, branch))
+    }
+
+    /// Whether somebody is still there who had such a seat.
+    pub(super) fn is_anybody_leaving(
+        &self,
+        saved: &SavedPlan,
+        is_such: impl Fn(&Seat) -> bool,
+    ) -> bool {
+        let is_unwanted = self
+            .starting
+            .values()
+            .any(|starting| !starting.is_wanted && starting.seat.as_ref().is_some_and(&is_such));
         is_unwanted
             || self.terminals.iter().any(|(address, terminal)| {
-                self.labelled_seat(terminal).is_some_and(|seat| {
-                    seat.is_in(plan, branch) && saved.address_in(&seat) != Some(address)
-                })
+                self.labelled_seat(terminal)
+                    .is_some_and(|seat| is_such(&seat) && saved.address_in(&seat) != Some(address))
             })
     }
 

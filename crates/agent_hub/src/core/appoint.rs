@@ -24,7 +24,7 @@ impl Core {
         let is_wanted = branch.state == BranchState::Working || has_letters;
         if manager.agent.is_some()
             || !is_wanted
-            || !self.may_appoint(&seat, now_ms)
+            || !self.may_appoint(saved, &seat, now_ms)
             || !self.has_limits_left(&saved.plan.project, &manager.choice, now_ms)
         {
             return;
@@ -42,8 +42,9 @@ impl Core {
         self.appoint(appointment, now_ms);
     }
 
-    fn may_appoint(&mut self, seat: &Seat, now_ms: u64) -> bool {
-        if self.is_starting(seat) {
+    fn may_appoint(&mut self, saved: &SavedPlan, seat: &Seat, now_ms: u64) -> bool {
+        // Two of them would work in one folder.
+        if self.is_starting(seat) || self.is_anybody_leaving(saved, |it| it == seat) {
             return false;
         }
         if now_ms < self.start_from_ms {
@@ -83,7 +84,7 @@ impl Core {
         let Some(folder) = folder else {
             return;
         };
-        if !self.may_appoint(&seat, now_ms)
+        if !self.may_appoint(saved, &seat, now_ms)
             || !self.has_limits_left(&saved.plan.project, &step.draft.who, now_ms)
         {
             return;

@@ -241,13 +241,8 @@ impl TreeBranch {
         self.branch.state == BranchState::Working
     }
 
-    /// Whether its manager can still be given to somebody else.
-    pub(crate) fn can_choose_manager(&self) -> bool {
-        let manager = self.branch.manager.as_ref();
-        self.can_choose_limit() && manager.is_some_and(|manager| manager.agent.is_none())
-    }
-
-    pub(crate) fn can_choose_limit(&self) -> bool {
+    /// Whether the user can still decide who leads it and how many work at once.
+    pub(crate) fn can_choose(&self) -> bool {
         self.mark != Mark::Gone && !self.branch.state.is_over()
     }
 }
@@ -255,7 +250,7 @@ impl TreeBranch {
 impl TreeStep {
     /// Whether it can still be given to somebody else.
     pub(crate) fn can_choose(&self) -> bool {
-        self.mark != Mark::Gone && self.step.state == StepState::Waiting
+        self.mark != Mark::Gone && self.step.state.can_change_hands()
     }
 
     /// Whether it has begun and goes on by itself when the user's limit is new.

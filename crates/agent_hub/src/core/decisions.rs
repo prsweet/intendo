@@ -168,7 +168,6 @@ fn send_step_back(
         bail!("there is no step {step_id}");
     };
     let mut letter = format!("Your step is sent back by {who}:\n{note}");
-    let writes = matches!(step.draft.kind, StepKind::Write { .. });
     match &step.state {
         StepState::Waiting => bail!("{step_id} has not started. It can be changed in the plan"),
         StepState::Working | StepState::Checking | StepState::InReview { .. } => {
@@ -178,13 +177,7 @@ fn send_step_back(
             letter.push_str(&format!("\n\nWhat was said last time:\n{answer}"));
             step.state = StepState::Waiting;
         }
-        StepState::Failed { .. } => {
-            step.returned = 0;
-            step.state = match writes && step.folder.is_none() {
-                true => StepState::Waiting,
-                false => StepState::Working,
-            };
-        }
+        StepState::Failed { .. } => step.begin_again(),
     }
     record.handover = None;
     record.is_told = false;

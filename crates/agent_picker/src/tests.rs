@@ -78,6 +78,7 @@ fn question(role: Role, chosen: AgentChoice) -> Question {
         options: Rc::new(options()),
         unsaved: Vec::new(),
         offers_saved: true,
+        hands_over: false,
     }
 }
 
@@ -250,28 +251,36 @@ fn choose_typed(question: &mut Question, name: &str) {
 struct Host {
     chosen: AgentChoice,
     options: Rc<AgentOptions>,
+    hands_over: bool,
 }
 
 impl Render for Host {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
-        div().size_full().child(AgentPicker::new(
-            "picker",
-            Role::Reviewer,
-            self.chosen.clone(),
-            self.options.clone(),
-            move |choice, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.chosen = choice;
-                    cx.notify();
-                })
-                .unwrap();
-            },
-        ))
+        let on_choose = move |choice, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.chosen = choice;
+                cx.notify();
+            })
+            .unwrap();
+        };
+        let (chosen, options) = (self.chosen.clone(), self.options.clone());
+        div().size_full().child(
+            AgentPicker::new("picker", Role::Reviewer, chosen, options, on_choose)
+                .hands_over(self.hands_over),
+        )
     }
 }
 
 fn open(options: AgentOptions, cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+    open_for(options, false, cx)
+}
+
+fn open_for(
+    options: AgentOptions,
+    hands_over: bool,
+    cx: &mut TestAppContext,
+) -> (Entity<Host>, &mut VisualTestContext) {
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
@@ -292,6 +301,7 @@ fn open(options: AgentOptions, cx: &mut TestAppContext) -> (Entity<Host>, &mut V
     let (host, cx) = cx.add_window_view(|_, _| Host {
         chosen: saved("reviewer", None, None),
         options: Rc::new(options),
+        hands_over,
     });
     cx.run_until_parked();
     cx.simulate_click(gpui::point(px(20.), px(8.)), gpui::Modifiers::none());
@@ -316,6 +326,32 @@ fn everything_can_be_chosen_with_the_keyboard(cx: &mut TestAppContext) {
     // That was the last thing to choose, so the menu is gone.
     cx.simulate_keystrokes("up enter");
     assert_eq!(chosen(cx), saved("reviewer", Some("haiku"), Some("low")));
+}
+
+#[gpui::test]
+fn work_that_has_begun_is_handed_over_only_with_the_button(cx: &mut TestAppContext) {
+    let (host, cx) = open_for(options(), true, cx);
+    let chosen = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.chosen.clone());
+    let before = saved("reviewer", None, None);
+
+    cx.simulate_keystrokes("right down enter up enter");
+    assert_eq!(chosen(cx), before);
+    // What comes in meanwhile does not take the choice back.
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    // It is not too late for another effort.
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(chosen(cx), before);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(chosen(cx), saved("reviewer", Some("haiku"), Some("high")));
+}
+
+#[gpui::test]
+fn the_same_one_gets_nothing_handed_over(cx: &mut TestAppContext) {
+    let (host, cx) = open_for(options(), true, cx);
+    cx.simulate_keystrokes("enter enter enter enter");
+    let chosen = host.read_with(cx, |host, _| host.chosen.clone());
+    assert_eq!(chosen, saved("reviewer", None, None));
 }
 
 #[gpui::test]

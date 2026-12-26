@@ -18,6 +18,9 @@ message. Such a message is answered by those orders alone, as what it quotes was
 before. Such lines also count in the standing instructions. Text in lines that begin
 with `> ` themselves is an order, so nothing waits for it.
 
+On the model `asks-first` it hangs at a question before it does anything, as a CLI does
+that does not trust its folder yet.
+
 What it was started with, what it was told and what came of each order goes into
 `.heard/<terminal>.jsonl`, next to the folder that this program is in.
 """
@@ -27,6 +30,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import termios
@@ -259,7 +263,11 @@ class Agent:
 
 
 def main():
-    agent = Agent(arguments())
+    options = arguments()
+    if options.model == "asks-first":
+        print("Do you trust this folder?\033]7501;state=blocked:kind=permission:app=claude-code\007", flush=True)
+        signal.pause()
+    agent = Agent(options)
     before = termios.tcgetattr(0)
     tty.setcbreak(0)
     print("\033[?2004h", end="", flush=True)

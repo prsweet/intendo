@@ -1,5 +1,8 @@
 //! Who does a step, what that used, and what came to a branch later.
 
+use agent_hub_client::{Seat, Step};
+
+use super::sentences::tell;
 use super::*;
 
 fn choose(plan: PlanId, step: Option<&str>, who: AgentChoice) -> ChooseAgent {
@@ -30,19 +33,12 @@ fn the_user_gives_a_step_that_waits_to_somebody_else() {
     let mut world = World::new();
     let plan = running(&mut world);
     let manager = Caller::Agent(world.address_of("pr-1"));
-    let on_opus = AgentChoice::Saved {
-        name: "worker".into(),
-        model: Some("opus".into()),
-        effort: None,
-    };
 
     let mut choice = |caller: &Caller, step| {
-        let choice = choose(plan, step, on_opus.clone());
+        let choice = choose(plan, step, on_opus());
         world.core.choose_agent(caller, choice, world.now_ms)
     };
     assert_refused(choice(&manager, Some("docs")), "only the user");
-    assert_refused(choice(&Caller::Editor, Some("api")), "works on it already");
-    assert_refused(choice(&Caller::Editor, None), "works on it already");
     choice(&Caller::Editor, Some("docs")).expect("choose");
     world.settle();
 
@@ -58,7 +54,7 @@ fn the_user_gives_a_step_that_waits_to_somebody_else() {
     let plan_now = plan_now.expect("change");
     let docs = plan_now.branches[0].step(&StepId("docs".into()));
     let docs = docs.expect("docs");
-    assert_eq!(docs.draft.who, on_opus);
+    assert_eq!(docs.draft.who, on_opus());
     assert!(docs.is_users_choice);
     assert_eq!(docs.why_later.as_deref(), Some("Less is enough"));
 
@@ -72,6 +68,146 @@ fn the_user_gives_a_step_that_waits_to_somebody_else() {
         &docs.program,
         Program::Agent { model: Some(model), .. } if model == "opus"
     ));
+}
+
+fn on_opus() -> AgentChoice {
+    AgentChoice::Saved {
+        name: "worker".into(),
+        model: Some("opus".into()),
+        effort: None,
+    }
+}
+
+fn api(world: &World, plan: PlanId) -> Step {
+    let plan = world.core.plan(plan).expect("plan");
+    let step = plan.branches[0].step(&StepId("api".into()));
+    step.expect("api").clone()
+}
+
+#[test]
+fn whoever_gets_a_step_that_has_begun_goes_on_with_what_is_there() {
+    let mut world = World::new();
+    world.uses.output = 2_000;
+    let plan = running(&mut world);
+    let first = world.address_of("pr-1-api");
+    let folder = api(&world, plan).folder;
+    assert!(folder.is_some());
+    tell(&mut world, "pr-1", "api", "Leave the cache files alone");
+
+    let given = choose(plan, Some("api"), on_opus());
+    let given = world
+        .core
+        .choose_agent(&Caller::Editor, given, world.now_ms);
+    given.expect("choose");
+    let seat = Seat::Employee {
+        plan,
+        branch: BranchId("pr-1".into()),
+        step: StepId("api".into()),
+    };
+    assert!(!world.core.is_starting(&seat), "{first} is still there");
+    world.settle();
+
+    assert_ne!(world.address_of("pr-1-api"), first);
+    assert_eq!(api(&world, plan).folder, folder);
+    let told = world.message_of("pr-1-api");
+    assert!(told.contains("Somebody began this before you"), "{told}");
+    assert!(told.contains("Leave the cache files alone"), "{told}");
+    let state = world.core.project_state(Path::new(ROOT));
+    let used = state.plans[0].used.iter();
+    let used = used.filter(|used| used.role == Role::Writer);
+    let models = used.map(|used| used.model.as_deref()).collect::<Vec<_>>();
+    assert_eq!(models, [None, Some("opus")], "each with its own");
+
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let again = choose(plan, Some("api"), on_opus());
+    let again = world
+        .core
+        .choose_agent(&Caller::Editor, again, world.now_ms);
+    assert_refused(again, "api is done");
+}
+
+#[test]
+fn what_failed_goes_on_when_somebody_else_gets_it() {
+    let mut world = World::new();
+    let plan = running(&mut world);
+    for name in ["pr-1-api", "pr-1"] {
+        let address = world.address_of(name);
+        world
+            .core
+            .terminal_ended(&address, End::Finished, world.now_ms);
+        world.settle();
+    }
+    let branch = &world.core.plan(plan).expect("plan").branches[0];
+    assert!(matches!(branch.state, BranchState::Failed { .. }));
+    assert!(matches!(branch.steps[0].state, StepState::Failed { .. }));
+
+    // Its manager is needed for that too, so another one comes as well.
+    let given = choose(plan, Some("api"), on_opus());
+    let given = world
+        .core
+        .choose_agent(&Caller::Editor, given, world.now_ms);
+    given.expect("choose");
+    world.settle();
+    let branch = &world.core.plan(plan).expect("plan").branches[0];
+    assert_eq!(branch.state, BranchState::Working);
+    assert_eq!(branch.steps[0].state, StepState::Working);
+    let told = world.message_of("pr-1-api");
+    assert!(told.contains("The step has failed before"), "{told}");
+    let lead = world.message_of("pr-1").to_owned();
+    assert!(lead.contains("Somebody began this before you"), "{lead}");
+    world.finish("pr-1-api", "done", None).expect("finish");
+}
+
+#[test]
+fn the_lead_of_a_branch_that_has_begun_goes_to_somebody_else() {
+    let mut world = World::new();
+    let plan = running(&mut world);
+    let (first, writer) = (world.address_of("pr-1"), world.address_of("pr-1-api"));
+    let given = choose(plan, None, on_opus());
+    let given = world
+        .core
+        .choose_agent(&Caller::Editor, given, world.now_ms);
+    given.expect("choose");
+    world.settle();
+    assert_ne!(world.address_of("pr-1"), first);
+    let told = world.message_of("pr-1");
+    assert!(told.contains("Somebody began this before you"), "{told}");
+    assert_eq!(world.address_of("pr-1-api"), writer, "it works on");
+}
+
+#[test]
+fn a_manager_who_only_wants_somebody_else_loses_no_work_either() {
+    let mut world = World::new();
+    let plan = running(&mut world);
+    let folder = api(&world, plan).folder;
+    let mut docs = writes("docs", None);
+    docs.after = vec![StepId("api".into())];
+    let mut change = ChangeBranch {
+        steps: vec![writes("api", None), docs],
+        why: "It is too hard for the first one".into(),
+    };
+    change.steps[0].who = on_opus();
+    let manager = Caller::Agent(world.address_of("pr-1"));
+    let changed = world
+        .core
+        .change_branch(&manager, change.clone(), world.now_ms);
+    changed.expect("change");
+    world.settle();
+    let step = api(&world, plan);
+    assert_eq!((step.folder, step.draft.who), (folder, on_opus()));
+    assert!(
+        world
+            .message_of("pr-1-api")
+            .contains("Somebody began this before you")
+    );
+
+    // Other work begins anew.
+    change.steps[0].task = "Do something else".into();
+    let changed = world.core.change_branch(&manager, change, world.now_ms);
+    changed.expect("change");
+    world.settle();
+    let told = world.message_of("pr-1-api");
+    assert!(!told.contains("Somebody began this"), "{told}");
 }
 
 #[test]
