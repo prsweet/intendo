@@ -35,7 +35,8 @@ struct Question {
     options: Rc<AgentOptions>,
     unsaved: Vec<NewAgent>,
     offers_saved: bool,
-    hands_over: bool,
+    /// What becomes of whoever does it now, if somebody may be at work already.
+    hands_over: Option<&'static str>,
 }
 
 impl AgentPicker {
@@ -55,7 +56,7 @@ impl AgentPicker {
                 options,
                 unsaved: Vec::new(),
                 offers_saved: true,
-                hands_over: false,
+                hands_over: None,
             },
             is_disabled: false,
             tab_index: None,
@@ -76,9 +77,9 @@ impl AgentPicker {
     }
 
     /// Somebody may be at work on it already, whom a choice ends. So it only counts once
-    /// it is complete and a button is pressed.
-    pub fn hands_over(mut self, hands_over: bool) -> Self {
-        self.question.hands_over = hands_over;
+    /// it is complete and a button is pressed. `what_follows` is said beside that.
+    pub fn hands_over(mut self, what_follows: Option<&'static str>) -> Self {
+        self.question.hands_over = what_follows;
         self
     }
 

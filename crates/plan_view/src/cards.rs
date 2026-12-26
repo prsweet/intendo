@@ -11,7 +11,8 @@ use crate::layout::Spot;
 use crate::tree::{Mark, Place, TreeBranch, TreeStep};
 use crate::usage::Tokens;
 use crate::words::{
-    NOT_ITS_OWN, branch_line, branch_name, starts_from, step_line, step_name, waits_for,
+    GOES_ON_NOW, LED_LATER, NOT_ITS_OWN, branch_line, branch_name, starts_from, step_line,
+    step_name, waits_for,
 };
 use crate::{PlanView, PlanViewEvent, StandingIcon, standing_label_color};
 
@@ -33,8 +34,8 @@ pub(crate) struct CardStyle {
 enum Changing {
     Nothing,
     Chooses,
-    /// It has begun, and somebody else goes on with it at once.
-    HandsOver,
+    /// It has begun, and somebody else goes on with it, as this says.
+    HandsOver(&'static str),
 }
 
 /// The first line of a card.
@@ -63,13 +64,12 @@ impl CardStyle {
         }
     }
 
-    fn changing(&self, can_choose: bool, has_begun: bool) -> Changing {
-        if !self.can_choose || !can_choose {
-            Changing::Nothing
-        } else if has_begun && !self.awaits_decision {
-            Changing::HandsOver
-        } else {
-            Changing::Chooses
+    /// `goes_on`: what it means for whoever does it now, if it has begun.
+    fn changing(&self, can_choose: bool, goes_on: Option<&'static str>) -> Changing {
+        match goes_on {
+            _ if !self.can_choose || !can_choose => Changing::Nothing,
+            Some(goes_on) if !self.awaits_decision => Changing::HandsOver(goes_on),
+            _ => Changing::Chooses,
         }
     }
 }
@@ -213,10 +213,12 @@ impl PlanView {
             None => String::new(),
         };
         let manager = branch.branch.manager.as_ref().map(|manager| {
-            let changing = style.changing(
-                branch.can_choose(),
-                branch.branch.state != BranchState::Waiting,
-            );
+            let goes_on = match branch.branch.state {
+                BranchState::Waiting => None,
+                BranchState::Ready { .. } => Some(LED_LATER),
+                _ => Some(GOES_ON_NOW),
+            };
+            let changing = style.changing(branch.can_choose(), goes_on);
             let role = Role::BranchManager;
             h_flex()
                 .h_5()
@@ -274,7 +276,7 @@ impl PlanView {
             place,
             &draft.who,
             draft.kind.role(),
-            style.changing(step.can_choose(), has_begun),
+            style.changing(step.can_choose(), has_begun.then_some(GOES_ON_NOW)),
             style,
             cx,
         );
@@ -374,7 +376,10 @@ impl PlanView {
         let picker = AgentPicker::new(id.clone(), role, chosen, style.options.clone(), on_choose)
             .with_unsaved(style.unsaved.clone())
             .disabled(!can_choose)
-            .hands_over(changing == Changing::HandsOver)
+            .hands_over(match changing {
+                Changing::HandsOver(goes_on) => Some(goes_on),
+                Changing::Nothing | Changing::Chooses => None,
+            })
             .when(is_selected, |this| this.tab_index(0));
         h_flex()
             .min_w_0()

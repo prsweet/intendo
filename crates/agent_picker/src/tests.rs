@@ -79,7 +79,7 @@ fn question(role: Role, chosen: AgentChoice) -> Question {
         options: Rc::new(options()),
         unsaved: Vec::new(),
         offers_saved: true,
-        hands_over: false,
+        hands_over: None,
     }
 }
 
@@ -268,7 +268,7 @@ impl Render for Host {
         let (chosen, options) = (self.chosen.clone(), self.options.clone());
         div().size_full().child(
             AgentPicker::new("picker", Role::Reviewer, chosen, options, on_choose)
-                .hands_over(self.hands_over),
+                .hands_over(self.hands_over.then_some("The first one is ended.")),
         )
     }
 }

@@ -258,7 +258,7 @@ impl AgentMenu {
             }
             Does::Choose(choice) => {
                 self.highlight(aspect, index, cx);
-                let hands_over = self.question.read(cx).hands_over;
+                let hands_over = self.question.read(cx).hands_over.is_some();
                 if hands_over {
                     self.next = Some(choice);
                 } else {
@@ -290,10 +290,14 @@ impl AgentMenu {
 
     fn somebody_else(&self, cx: &App) -> Option<AgentChoice> {
         let chosen = &self.question.read(cx).chosen;
-        self.next.clone().filter(|next| next != chosen)
+        self.next.clone().filter(|next| !next.runs_like(chosen))
     }
 
-    fn render_hand_over(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_hand_over(
+        &self,
+        what_follows: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let next = self.somebody_else(cx);
         let label = match &next {
             Some(next) => format!("Hand over to {}", next.name()),
@@ -307,7 +311,7 @@ impl AgentMenu {
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
-                Label::new("The work so far stays. Whoever does it now is ended.")
+                Label::new(what_follows)
                     .size(LabelSize::XSmall)
                     .color(Color::Muted),
             )
@@ -531,8 +535,8 @@ impl Render for AgentMenu {
                     .border_color(border)
                     .child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted))
             }))
-            .when(self.question.read(cx).hands_over, |this| {
-                this.child(self.render_hand_over(cx))
+            .when_some(self.question.read(cx).hands_over, |this, what_follows| {
+                this.child(self.render_hand_over(what_follows, cx))
             });
         // A menu is as large as any other, also when its button is zoomed out.
         WithRemSize::new(theme::theme_settings(cx).ui_font_size(cx)).child(menu)

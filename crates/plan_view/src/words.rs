@@ -6,6 +6,12 @@ use crate::tree::{Mark, Tree, TreeBranch, TreeStep};
 /// Before the reason that a manager gives for it.
 pub(crate) const NOT_ITS_OWN: &str = "Not on its usual model and effort";
 
+/// What happens when somebody else gets a step or a branch that has begun.
+pub(crate) const GOES_ON_NOW: &str = "The work so far stays. Whoever does it now is ended.";
+/// There is nothing to lead in a branch that is ready.
+pub(crate) const LED_LATER: &str =
+    "Whoever leads it now is ended. The next one starts when you send the branch back.";
+
 /// What a step does, or how it goes: the line at the bottom of its card.
 pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
     let draft = &step.step.draft;
