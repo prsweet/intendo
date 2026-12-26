@@ -398,8 +398,14 @@ impl AgentPanel {
         if let Some(project) = &self.herdr.project
             && let Some(state) = project.agents.read(cx).state()
         {
-            self.herdr.swarm.forget_closed(state);
+            let is_page_closed = self.herdr.swarm.forget_closed(state);
             self.herdr.attention.forget_answered(state);
+            // The project manager says how the plan ended, and is whom the user talks to next.
+            if is_page_closed && self.herdr.view == View::Swarm {
+                self.herdr.view = View::Manager;
+                self.serialize(cx);
+                cx.emit(AgentPanelEvent::ActiveViewChanged);
+            }
         }
         self.show_what_runs(window, cx);
         cx.notify();

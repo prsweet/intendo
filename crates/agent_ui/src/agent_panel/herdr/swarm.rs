@@ -171,9 +171,11 @@ impl Swarm {
     }
 
     /// Forgets the layout of branches whose plan is over.
-    pub(super) fn forget_closed(&mut self, project: &ProjectState) {
+    /// Says whether the page last shown is among them.
+    pub(super) fn forget_closed(&mut self, project: &ProjectState) -> bool {
         let pages = pages(project);
         self.tiles.retain(|page, _| pages.contains(page));
+        self.page.take_if(|page| !pages.contains(page)).is_some()
     }
 }
 
@@ -443,6 +445,28 @@ mod tests {
 
         project.plans[0].state = PlanState::Cancelled;
         assert_eq!(restored.shown_page(Some(&project)), Page::Own);
+    }
+
+    #[gpui::test]
+    async fn whoever_watched_a_plan_to_its_end_sees_how_it_ended(cx: &mut TestAppContext) {
+        let (test, mut cx) = TestPanel::open(cx).await;
+        let mut state = project_with_branches(&["api"]);
+        test.set(state.clone(), &mut cx);
+        let api = Page::Branch(state.plans[0].id, BranchId("api".into()));
+        test.show(api.clone(), &mut cx);
+        assert_eq!(test.place(&cx), Place::Page(api));
+
+        state.plans[0].state = PlanState::Done;
+        test.set(state.clone(), &mut cx);
+        assert_eq!(test.place(&cx), Place::Manager);
+
+        // Nobody is taken away from their own agents.
+        state.plans[0].state = PlanState::Running;
+        test.set(state.clone(), &mut cx);
+        test.show(Page::Own, &mut cx);
+        state.plans[0].state = PlanState::Done;
+        test.set(state, &mut cx);
+        assert_eq!(test.place(&cx), Place::Page(Page::Own));
     }
 
     /// Swarm shows what runs and never starts a terminal.
