@@ -1,7 +1,9 @@
 //! Steps that judge what others made: the copy of the work that they do it in, and what
 //! they are told about it.
 
-use agent_hub_client::{Branch, BranchId, BranchPlace, BranchState, Step, StepId, StepKind};
+use agent_hub_client::{
+    Branch, BranchId, BranchPlace, BranchState, Step, StepDraft, StepId, StepKind,
+};
 use agent_hub_client::{StepState, Verdict};
 use agent_worktrees::Changed;
 
@@ -184,6 +186,18 @@ pub(super) fn outdated_tests(branch: &Branch, step: &StepId) -> Vec<StepId> {
             && (test.state.found().is_some() || comes_after(branch, id, step))
     });
     tests.map(|test| test.draft.id.clone()).collect()
+}
+
+/// The test that `new` would only repeat: it found something, so the same agent does it
+/// again by itself once anything has changed.
+pub(super) fn repeated_by<'a>(branch: &'a Branch, new: &StepDraft) -> Option<&'a StepId> {
+    let mut tests = branch.steps.iter().filter(|test| {
+        test.draft.kind == StepKind::Test
+            && test.state.found().is_some()
+            && test.draft.who.name() == new.who.name()
+    });
+    let repeated = tests.next().filter(|_| new.kind == StepKind::Test)?;
+    Some(&repeated.draft.id)
 }
 
 /// What a step says, for others. `name`: what they know it by.

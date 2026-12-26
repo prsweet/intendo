@@ -373,6 +373,7 @@ impl World {
             Job::Accept { message, .. } => Done::Accepted {
                 commit: Some("cab".into()),
                 changed: vec![changed(message)],
+                in_branch: vec![changed("whole branch")],
                 started_from: "abc".into(),
             },
             Job::TryMerge { .. } => Done::Tried(self.trials.pop_front().unwrap_or(Trial::Passed {

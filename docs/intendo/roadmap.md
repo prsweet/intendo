@@ -40,9 +40,13 @@ As of 26 December 2026.
 - Work that has begun can go to another agent, when the first one hangs at a question, waits for a limit or
   has failed. Nothing is lost by it: the next one goes on in the same folder. The same when a manager only changes who
   does a step, which began it from the start before.
-- **Newest:** A window that an update has left behind says so, with a button that reopens Intendo. Before, its agents
+- A window that an update has left behind says so, with a button that reopens Intendo. Before, its agents
   and plans were just gone from the screen, though they went on. If agents can't be reached for another reason,
   that is said too.
+- **Newest:** What a test found is tested once after it was repaired, and not twice. An agent can take back what it
+  remembered when that is not true any more. The project manager sees a branch as it is when it is ready, and who
+  tried it out, in place of every step from the first one on. The chart makes room for new steps while the
+  pointer is on **Approve plan**. The project memory and the planning notes say what belongs into them.
 
 ## Next, in this order
 

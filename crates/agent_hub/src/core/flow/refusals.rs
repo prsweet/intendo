@@ -405,6 +405,7 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
     let fact = |fact: &str| Remember {
         fact: fact.into(),
         about: About::Branch,
+        ..Remember::default()
     };
     assert_refused(
         world.core.remember(&writer, &fact(" ")),
@@ -428,6 +429,14 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
     assert_refused(
         world.core.remember(&writer, &fact("One more")),
         "this branch has 30 notes already",
+    );
+    let take_back = Remember {
+        instead_of: Some("Fact 7".into()),
+        ..fact("")
+    };
+    assert_refused(
+        world.core.remember(&writer, &take_back),
+        "only whoever leads the branch takes back",
     );
     let start = StartManager {
         directory: ROOT.into(),

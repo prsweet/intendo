@@ -232,12 +232,18 @@ fn has_handled(
         Ok(Done::Accepted {
             commit,
             changed,
+            in_branch,
             started_from,
         }) => {
+            let is_new = commit.is_some();
             accepted(saved, id, step_id, handover, commit, changed);
-            let branch = saved.branch_mut(id);
-            if let Some(place) = branch.and_then(|(branch, _)| branch.place.as_mut()) {
-                place.started_from = started_from;
+            if let Some((branch, record)) = saved.branch_mut(id) {
+                if is_new {
+                    record.changed = in_branch;
+                }
+                if let Some(place) = &mut branch.place {
+                    place.started_from = started_from;
+                }
             }
         }
         Err(error) if stage == Stage::Check => check_failed(saved, id, step_id, &error),

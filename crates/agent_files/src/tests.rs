@@ -462,8 +462,37 @@ fn what_is_learned_about_the_project_is_not_one_agents_own() {
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
     files.remove_agent("reviewer").unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
-    let path = files.project_memory_path().unwrap();
+}
+
+#[test]
+fn what_explains_an_empty_file_is_only_for_the_user() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let path = files.project_memory_to_edit().unwrap();
     assert_eq!(path, files.folder().join("memory.md"));
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("one fact on a line")
+    );
+    assert_eq!(files.memory(Memory::Project).unwrap(), "");
+
+    files.remember(Memory::Project, "Tests are slow").unwrap();
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
+
+    files.remember(Memory::Project, "Mail is off").unwrap();
+    files.take_back(Memory::Project, "Tests are").unwrap();
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- Mail is off");
+    assert!(files.take_back(Memory::Project, "Tests are").is_err());
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("one fact on a line")
+    );
+
+    fs::write(&path, "- Mine\n").unwrap();
+    files.project_memory_to_edit().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "- Mine\n");
 }
 
 #[test]
@@ -639,7 +668,7 @@ fn two_projects_of_one_name_have_their_own_notes() {
     let place = Place::new();
     let roots = ["one/shop", "two/shop"].map(|name| place.plain_project(name));
     for root in &roots {
-        let path = place.files(root).manager_notes_path().unwrap();
+        let path = place.files(root).manager_notes_to_edit().unwrap();
         fs::write(path, root.to_str().unwrap()).unwrap();
     }
     for root in &roots {

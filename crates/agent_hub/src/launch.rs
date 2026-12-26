@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agent_files::{Memory, ProjectFiles};
-use agent_hub_client::{HubLocation, Project, ROLE_VARIABLE, Role};
+use agent_hub_client::{HubLocation, Project, ROLE_VARIABLE, Role, Tool};
 use agent_launch::{Assignment, ToolServer};
 use anyhow::{Context as _, Result, bail};
 
@@ -15,6 +15,8 @@ use crate::files;
 const SESSIONS_FOLDER: &str = "sessions";
 /// The facts that an agent was started with, to tell which came later.
 const KNOWN_FACTS: &str = "memory.md";
+const CORRECT_IT: &str = "If one of these is not true, or your work ends that, take it back with \
+                          `remember` and `instead_of`.";
 
 pub struct Prepared {
     /// For the user's shell.
@@ -164,8 +166,10 @@ fn saved_agent(
         bail!("{name} runs a command of its own, so it can't be set up for a role");
     };
     let facts = facts_of(&files, name)?;
+    let corrects = role.tools().contains(&Tool::Remember) && !facts.is_empty();
     let mut parts = vec![role.instructions().to_owned(), agent.instructions];
     parts.push(facts.clone());
+    parts.extend(corrects.then(|| CORRECT_IT.to_owned()));
     if role == Role::ProjectManager {
         parts.push(files.manager_notes()?);
     }

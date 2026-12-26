@@ -217,10 +217,21 @@ impl Tools {
         )
     }
 
-    pub(super) fn remember(&self, fact: String, about: Option<About>) -> Result<String> {
+    pub(super) fn remember(
+        &self,
+        fact: String,
+        instead_of: Option<String>,
+        about: Option<About>,
+    ) -> Result<String> {
         let about = about.unwrap_or_default();
-        self.hub.call(Remember { fact, about })?;
+        let is_only_taken_back = fact.trim().is_empty();
+        self.hub.call(Remember {
+            fact,
+            instead_of,
+            about,
+        })?;
         Ok(match about {
+            _ if is_only_taken_back => "Nobody who starts from now on is told that any more.",
             About::Project => "Everybody who starts in this project from now on is told this.",
             About::Branch => "Everybody who starts on this branch from now on is told this.",
             About::Yourself => "You are told this whenever you start in this project.",

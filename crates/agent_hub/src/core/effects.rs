@@ -124,7 +124,10 @@ pub enum Done {
     Accepted {
         /// The one in the branch, if the step changed anything.
         commit: Option<String>,
+        /// By this step.
         changed: Vec<Changed>,
+        /// By everybody, as the branch is now.
+        in_branch: Vec<Changed>,
         /// See [`BranchPlace::started_from`].
         started_from: String,
     },

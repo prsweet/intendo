@@ -48,7 +48,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
-pub use changed::SHOWN_AT_MOST;
+pub use changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT};
 pub use directory::Worker;
 pub use effects::{Answer, Done, Effect, Job, Merge, Sent, Trial};
 pub use merging::StepCheck;

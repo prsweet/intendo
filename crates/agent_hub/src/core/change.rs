@@ -11,6 +11,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
+use super::judging::repeated_by;
 use super::records::{Leftover, LeftoverStep, SavedPlan, is_done, reviewed_by};
 use super::terminals::End;
 use super::tree::chosen;
@@ -447,6 +448,17 @@ impl Core {
                 bail!(
                     "the branch has steps already, so say in `why` what is new or different \
                      and why. The user reads it"
+                );
+            }
+            if known.is_none()
+                && let Some(repeated) = repeated_by(branch, &step.draft)
+            {
+                bail!(
+                    "`{}` would only repeat `{repeated}`, which `{}` does again by itself as soon \
+                     as something has changed. So leave it out. If more has to be tried, change \
+                     the task of `{repeated}` and name the new steps in its `after`",
+                    step.draft.id,
+                    step.draft.who.name()
                 );
             }
             step.why_later = Some(why.to_owned());

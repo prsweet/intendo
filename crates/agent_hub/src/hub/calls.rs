@@ -167,7 +167,13 @@ impl Hub {
                     About::Yourself => Some(Memory::Agent(&memories.name)),
                 };
                 if let Some(memory) = memory {
-                    files::project(&memories.root)?.remember(memory, &remember.fact)?;
+                    let files = files::project(&memories.root)?;
+                    if let Some(quoted) = &remember.instead_of {
+                        files.take_back(memory, quoted)?;
+                    }
+                    if !remember.fact.trim().is_empty() {
+                        files.remember(memory, &remember.fact)?;
+                    }
                 }
                 now::<Remember>(())
             }

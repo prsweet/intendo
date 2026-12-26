@@ -310,8 +310,12 @@ enum VerdictChoice {
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
 pub struct Remember {
-    /// One fact in one sentence that makes sense without this conversation.
+    /// One fact in one sentence that makes sense without this conversation. Empty if you
+    /// only take another one back.
     pub fact: String,
+    /// The fact that is not true any more, as you were told it. Never a decision of the
+    /// user, unless they have decided otherwise.
+    pub instead_of: Option<String>,
     /// Who has to know it: `project` for everybody who works in this project from now on,
     /// such as a trap in it; `yourself` for you alone, such as how you work here.
     #[schemars(with = "WhoKnows")]
@@ -323,8 +327,12 @@ pub struct Remember {
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
 pub struct RememberOnBranch {
-    /// One fact in one sentence that makes sense without this conversation.
+    /// One fact in one sentence that makes sense without this conversation. Empty if you
+    /// only take another one back.
     pub fact: String,
+    /// The fact that is not true any more, as you were told it. Never a decision of the
+    /// user, unless they have decided otherwise.
+    pub instead_of: Option<String>,
     /// Who has to know it: `branch` for everybody on this branch until it is merged, such
     /// as a decision of the user, or what was tried and does not work; `project` for
     /// everybody who works in this project from now on, such as a trap in it; `yourself`

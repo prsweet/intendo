@@ -94,6 +94,7 @@ instructions. The project manager will use it where it fits.
 by Codex to changes in `billing/`."
 
 **See what agents learned about the project:** **…** → **Project memory**. Edit or delete lines as you like.
+Comments in both files, `<!-- like this -->` on lines of their own, are for you: agents don't get them.
 What you decide about one branch is kept with the branch: tell its manager.
 
 All of it is plain text in your home folder:

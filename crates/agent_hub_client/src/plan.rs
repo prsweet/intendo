@@ -966,9 +966,13 @@ pub struct Tell {
 }
 
 /// From a saved agent: something to know later as well.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remember {
+    /// Empty if one is only taken back.
     pub fact: String,
+    /// A fact, or a part of it, that is not true any more.
+    #[serde(default)]
+    pub instead_of: Option<String>,
     #[serde(default)]
     pub about: About,
 }

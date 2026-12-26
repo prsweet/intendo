@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use agent_files::Home;
 use agent_hub_client::BranchPlace;
-use agent_worktrees::{BroughtIn, Joint, Merged, Outcome, Repository};
+use agent_worktrees::{BroughtIn, Changed, Joint, Merged, Outcome, Repository};
 use anyhow::{Context as _, Result};
 
 use crate::checks::Checks;
-use crate::core::{Done, Job, Merge, SHOWN_AT_MOST, StepCheck, Trial};
+use crate::core::{Done, Job, Merge, SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, StepCheck, Trial};
 
 #[derive(Clone)]
 pub struct Repositories {
@@ -132,19 +132,26 @@ impl Repositories {
             {
                 BroughtIn::NothingNew => {
                     let commit = repository.accept(&branch, &step, &message).await?;
+                    let started_from = repository.starting_point(&branch).await?;
                     // The work is in the branch, so it can only be looked up there now.
-                    let changed = match &commit {
-                        Some(commit) => repository.changes_of(commit, SHOWN_AT_MOST).await,
-                        None => Ok(Vec::new()),
+                    let or_nothing = |changed: Result<Vec<Changed>>| {
+                        changed.unwrap_or_else(|error| {
+                            log::error!("reading what `{message}` changed: {error:#}");
+                            Vec::new()
+                        })
                     };
-                    let changed = changed.unwrap_or_else(|error| {
-                        log::error!("reading what `{message}` changed: {error:#}");
-                        Vec::new()
-                    });
+                    let (mut changed, mut in_branch) = (Vec::new(), Vec::new());
+                    if let Some(commit) = &commit {
+                        changed = or_nothing(repository.changes_of(commit, SHOWN_AT_MOST).await);
+                        let all =
+                            repository.changes_since(&started_from, commit, SHOWN_IN_THE_CHAT);
+                        in_branch = or_nothing(all.await);
+                    }
                     Done::Accepted {
                         commit,
                         changed,
-                        started_from: repository.starting_point(&branch).await?,
+                        in_branch,
+                        started_from,
                     }
                 }
                 moved => Done::Moved(moved),

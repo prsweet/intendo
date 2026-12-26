@@ -49,6 +49,9 @@ pub(super) struct BranchRecord {
     /// The check that passed on exactly what is in the branch now.
     #[serde(default)]
     pub(super) passed: Option<String>,
+    /// All that is new in it, until whoever proposed the plan has been told.
+    #[serde(default)]
+    pub(super) changed: Vec<Changed>,
     /// With its manager.
     pub(super) talk: Talk,
     /// Whether the one who proposed the plan knows how it ended.
@@ -74,7 +77,7 @@ pub(super) struct StepRecord {
     /// What the manager told whoever did the step, which its reviewer goes by too.
     #[serde(default)]
     pub(super) heard: Vec<String>,
-    /// What it changed in the branch, until whoever proposed the plan has been told.
+    /// What it changed in the branch, until whoever leads that has been told.
     #[serde(default)]
     pub(super) changed: Vec<Changed>,
     /// What the check printed each time that it did not pass.
@@ -214,6 +217,7 @@ impl BranchRecord {
 
     /// Whoever proposed the plan knows them now, or does not need them any more.
     pub(super) fn forget_changes(&mut self) {
+        self.changed.clear();
         for step in self.steps.values_mut() {
             step.changed.clear();
         }

@@ -8,7 +8,7 @@ use super::records::StepRecord;
 /// How long all patches in one message may be. Those of one step are kept up to that.
 pub const SHOWN_AT_MOST: usize = 8_000;
 /// The same for whoever talks with the user, who would have to scroll past it.
-pub(super) const SHOWN_IN_THE_CHAT: usize = 2_000;
+pub const SHOWN_IN_THE_CHAT: usize = 2_000;
 const NAMED_AT_MOST: usize = 40;
 
 /// `room`: how long all patches together may be. Files that don't fit are named.

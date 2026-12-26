@@ -200,7 +200,7 @@ impl AgentPanel {
         let Some(files) = self.project_files(cx) else {
             return;
         };
-        let path = cx.background_spawn(async move { files.await?.manager_notes_path() });
+        let path = cx.background_spawn(async move { files.await?.manager_notes_to_edit() });
         self.open_file_at(path, window, cx);
     }
 
@@ -208,7 +208,7 @@ impl AgentPanel {
         let Some(files) = self.project_files(cx) else {
             return;
         };
-        let path = cx.background_spawn(async move { files.await?.project_memory_path() });
+        let path = cx.background_spawn(async move { files.await?.project_memory_to_edit() });
         self.open_file_at(path, window, cx);
     }
 

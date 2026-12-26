@@ -182,14 +182,20 @@ fn a_manager_decides_what_to_do_about_what_a_test_found_and_the_test_is_done_aga
     );
 
     let caller = Caller::Agent(manager.clone());
-    let another = ChangeBranch {
+    let mut another = ChangeBranch {
         steps: vec![
             writes("api", None),
             tests("try", &["api"]),
             writes("fix", None),
+            tests("try-again", &["fix"]),
         ],
         why: "The test found something".into(),
     };
+    let twice = world
+        .core
+        .change_branch(&caller, another.clone(), world.now_ms);
+    assert_refused(twice, "`try-again` would only repeat `try`");
+    another.steps.pop();
     world
         .core
         .change_branch(&caller, another, world.now_ms)

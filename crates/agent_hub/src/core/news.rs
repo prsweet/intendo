@@ -2,12 +2,12 @@
 //! typed, so nobody hears of something that is no longer true.
 
 use agent_hub_client::{
-    Branch, BranchId, BranchState, PlanId, Seat, StepId, StepKind, StepState, Tool,
+    Branch, BranchId, BranchState, PlanId, Seat, StepId, StepKind, StepState, Tool, Verdict,
 };
 
 use anyhow::Result;
 
-use super::changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, what_steps_changed};
+use super::changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, what_changed, what_steps_changed};
 use super::effects::Effect;
 use super::judging::{said_by, what_is_judged};
 use super::recall::notes_of;
@@ -21,7 +21,7 @@ const READY_NEXT: &str = "Compare this with what the user asked for. You don't h
 
 const SORT_OUT: &str = "Sort out first what the test found: send the step back that it is about \
                         with `send_back`, or plan another one with `plan_branch`. The test is \
-                        done again afterwards by itself. If it is no problem, call `finish` and \
+                        done again afterwards by itself, so don't plan another one. If it is no problem, call `finish` and \
                         say why.";
 
 #[derive(Debug, Default)]
@@ -190,6 +190,7 @@ impl Core {
                 Told::StepEnd(_, branch, step) => {
                     if let Some((_, record)) = saved.step_mut(branch, step) {
                         record.is_told = true;
+                        record.changed.clear();
                     }
                 }
                 Told::BranchEnd(_, branch) => {
@@ -375,6 +376,26 @@ pub(super) fn what_intendo_did(record: &BranchRecord) -> Option<String> {
     })
 }
 
+/// The manager of a branch may sum it up as if nobody had.
+fn who_tried(branch: &Branch) -> Option<String> {
+    let good = branch.steps.iter().filter(|step| {
+        let verdict = match &step.state {
+            StepState::Done { verdict, .. } => *verdict,
+            _ => None,
+        };
+        step.draft.kind == StepKind::Test && verdict == Some(Verdict::Good)
+    });
+    let good = good.map(|step| {
+        let who = step.draft.who.name();
+        format!(
+            "`{who}` used it as a user would in step `{}`, which came out good.",
+            step.draft.id
+        )
+    });
+    let good = good.collect::<Vec<_>>();
+    (!good.is_empty()).then(|| good.join("\n"))
+}
+
 /// For whoever proposed the plan.
 fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
     if !saved.letters.is_empty() {
@@ -410,10 +431,13 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
                     format!("Branch `{name}` of plan {id} is ready for the user:\n{summary}");
                 news.parts.push(ready);
                 news.parts.extend(what_intendo_did(record));
+                news.parts.extend(who_tried(branch));
                 news.parts.extend(notes_of(branch));
-                let records = record.steps.values();
-                news.parts
-                    .extend(what_steps_changed(records, SHOWN_IN_THE_CHAT));
+                news.parts.extend(what_changed(
+                    "What the branch changes, as it is now:",
+                    record.changed.iter(),
+                    SHOWN_IN_THE_CHAT,
+                ));
                 news.parts.extend(place);
                 news.parts.push(READY_NEXT.to_owned());
                 news.told.push(Told::BranchEnd(id, name.clone()));

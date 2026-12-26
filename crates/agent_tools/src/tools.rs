@@ -183,12 +183,20 @@ impl Tools {
                 self.finish(answer, None)?
             }
             Tool::Remember if self.role.is_some_and(Role::is_on_a_branch) => {
-                let input::RememberOnBranch { fact, about } = read(arguments, project)?;
-                self.remember(fact, about)?
+                let input::RememberOnBranch {
+                    fact,
+                    instead_of,
+                    about,
+                } = read(arguments, project)?;
+                self.remember(fact, instead_of, about)?
             }
             Tool::Remember => {
-                let input::Remember { fact, about } = read(arguments, project)?;
-                self.remember(fact, about)?
+                let input::Remember {
+                    fact,
+                    instead_of,
+                    about,
+                } = read(arguments, project)?;
+                self.remember(fact, instead_of, about)?
             }
             Tool::AskAgent => return self.ask_agent(read(arguments, project)?, call),
             Tool::CheckRequest => {

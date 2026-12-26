@@ -98,7 +98,8 @@ copy goes when the step under review is accepted, or with the folder of the bran
 **What a test finds** is for the branch manager, who sends a step back or plans another one. Without a
 manager it goes back to whoever wrote last, at most three times, and after that the branch is ready and
 its report says what was found. A test is done again by itself when a step that it tried is done again, or
-when it had found something and the branch got anything new.
+when it had found something and the branch got anything new. So another test by the same agent is refused until
+then (`core/judging.rs`, `repeated_by`).
 
 **Something is tried out** for the project manager (`project.try_out`, `core/try_out.rs`), outside of any plan:
 whether one sentence is so in the project as it is now. The `Runner` gets a copy of the project with what is not
@@ -165,7 +166,11 @@ or open an old one in the same agent, such as with `/resume`. The hub keeps this
 | What one saved agent keeps in mind | Its own `memory.md` | That agent |
 
 **Two tools do all of it, the same in every CLI.** `remember` writes the last three; the agent says what the fact
-is about. If two facts differ, the later one counts. `my_work` gives everything in the table back, as it is now.
+is about, and takes back one that is not true any more with `instead_of`. Whoever is told facts is told that too,
+as a fault that a tester notes is often repaired minutes later. On a branch only its manager takes one back, as
+what the user decided is among them. If two facts differ, the later one counts. `my_work` gives everything in the
+table back, as it is now. What the user writes between `<!--` and `-->` in these files is left out
+(`agent_files::notes`).
 
 An agent can't tell that its conversation was shortened. It can see whether its task is there. So the rules of
 its role name the words that the task begins with, and say to call `my_work` if they are not in the
@@ -184,7 +189,7 @@ user wants.
 
 | To | About |
 | --- | --- |
-| Whoever proposed the plan | The user wants changes, with the note. A branch is ready, with its notes, the check that passed on it and what was changed, or has failed. A branch manager asks something |
+| Whoever proposed the plan | The user wants changes, with the note. A branch is ready, with its notes, the check that passed on it, who tried it out and what it changes as it is now, or has failed. A branch manager asks something |
 | Project manager, with the user's next message or its next call about the plan | What the user did since: merged, discarded or stopped a branch. Nothing is typed only for this |
 | Branch manager | All steps are done, with their answers and what was changed. A step has failed. An employee asks something. The user or the project manager sends the branch back |
 | Employee | An answer to its question. What a check or a review found. Its step is sent back, with the note. Which files are in conflict |

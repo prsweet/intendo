@@ -31,4 +31,5 @@ task and what was decided, and counts more than a summary.
 
 Call `remember` for one fact that others would get wrong or find out again: about the `project`, such as
 a trap in it, or about the `branch`, such as a decision of the user or a way that does not work. Leave
-out what the code or git already says.
+out what the code or git already says, and faults: those belong in your answer, as somebody will repair
+them.

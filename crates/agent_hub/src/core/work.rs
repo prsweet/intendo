@@ -170,13 +170,13 @@ impl Core {
         below
     }
 
-    /// Keeps a fact about a branch. Any other one is only looked at: the caller keeps
-    /// it in a file.
+    /// Keeps a fact about a branch, or takes one back. Any other one is only looked at:
+    /// the caller keeps it in a file.
     pub fn remember(&mut self, caller: &Caller, remember: &Remember) -> Result<()> {
         self.allow(caller, Tool::Remember)?;
         let fact = remember.fact.split_whitespace().collect::<Vec<_>>();
         let fact = fact.join(" ");
-        if fact.is_empty() {
+        if fact.is_empty() && remember.instead_of.is_none() {
             bail!("there is nothing to remember");
         }
         let length = fact.chars().count();
@@ -193,6 +193,7 @@ impl Core {
             Caller::Agent(address) => self.plan_of_seat(address),
             Caller::Editor | Caller::Assistant(..) => None,
         };
+        let leads = matches!(seat, Some((_, Seat::BranchManager { .. })));
         let Some((plan, Seat::BranchManager { branch, .. } | Seat::Employee { branch, .. })) = seat
         else {
             bail!(
@@ -200,9 +201,21 @@ impl Core {
                  or tell it to whoever leads the branch"
             );
         };
+        // What the user decided is among them.
+        if remember.instead_of.is_some() && !leads {
+            bail!(
+                "only whoever leads the branch takes back what holds on it. Say in your answer \
+                 what is not true any more"
+            );
+        }
         self.change_plan_of(plan, |_, saved| {
             let (branch, _) = saved.branch_mut(&branch).context("your branch is gone")?;
-            if branch.notes.contains(&fact) {
+            if let Some(quoted) = &remember.instead_of {
+                let notes = branch.notes.iter().map(String::as_str);
+                let former = agent_files::meant_by(quoted, notes)?.to_owned();
+                branch.notes.retain(|note| *note != former);
+            }
+            if fact.is_empty() || branch.notes.contains(&fact) {
                 return Ok(());
             }
             if branch.notes.len() >= NOTES_KEPT {

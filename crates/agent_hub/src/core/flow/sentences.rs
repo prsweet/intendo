@@ -257,7 +257,7 @@ fn a_branch_that_was_not_refused_goes_back_to_its_manager() {
 }
 
 #[test]
-fn managers_are_shown_what_was_changed_and_each_change_once() {
+fn a_manager_is_shown_each_change_once_and_whoever_proposed_the_whole_branch() {
     let (mut world, plan) = approved(true, vec![writes("api", None)]);
     world.finish("pr-1-api", "done", None).expect("finish");
     let manager = world.address_of("pr-1");
@@ -267,9 +267,10 @@ fn managers_are_shown_what_was_changed_and_each_change_once() {
         "{}",
         world.typed_to(&manager)
     );
-    assert!(!world.typed_to(USER_AGENT).contains(shown));
+    let whole = "What the branch changes, as it is now:\n\n```diff\nwhole branch.rs";
+    assert!(!world.typed_to(USER_AGENT).contains(whole));
     world.finish("pr-1", "all there", None).expect("finish");
-    assert!(world.typed_to(USER_AGENT).contains(shown));
+    assert!(world.typed_to(USER_AGENT).contains(whole));
 
     let more = ChangeBranch {
         steps: vec![writes("api", None), writes("docs", None)],
@@ -287,11 +288,12 @@ fn managers_are_shown_what_was_changed_and_each_change_once() {
         world.state(plan, "pr-1"),
         BranchState::Ready { .. }
     ));
-    for address in [manager.as_str(), USER_AGENT] {
-        let told = world.typed_to(address);
-        assert_eq!(told.matches(shown).count(), 1, "{told}");
-        assert_eq!(told.matches("// Do docs").count(), 1, "{told}");
-    }
+    let told = world.typed_to(&manager);
+    assert_eq!(told.matches(shown).count(), 1, "{told}");
+    assert_eq!(told.matches("// Do docs").count(), 1, "{told}");
+    let told = world.typed_to(USER_AGENT);
+    assert_eq!(told.matches(whole).count(), 2, "{told}");
+    assert!(!told.contains(shown), "{told}");
 }
 
 #[test]
@@ -462,8 +464,13 @@ fn a_reviewer_hears_what_the_manager_told_the_writer() {
 }
 
 fn remember(world: &mut World, who: &str, fact: &str) {
+    remember_instead(world, who, fact, None);
+}
+
+fn remember_instead(world: &mut World, who: &str, fact: &str, former: Option<&str>) {
     let remember = Remember {
         fact: fact.into(),
+        instead_of: former.map(str::to_owned),
         about: About::Branch,
     };
     let caller = Caller::Agent(world.address_of(who));
@@ -494,8 +501,33 @@ fn whoever_starts_on_a_branch_is_told_its_notes() {
 
     // A change of the plan is about something else.
     world.change(plan, vec![branch("pr-1", true, vec![])]);
-    let branch = &world.core.plan(plan).expect("plan").branches[0];
-    assert_eq!(branch.notes.len(), 2);
+    let notes = |world: &World| {
+        let plan = world.core.plan(plan).expect("plan");
+        plan.branches[0].notes.clone()
+    };
+    assert_eq!(notes(&world).len(), 2);
+
+    let former = Some("The user wants no new packages");
+    remember_instead(&mut world, "pr-1", "The user allows new packages", former);
+    remember_instead(&mut world, "pr-1", "", Some("old parser"));
+    assert_eq!(notes(&world), ["The user allows new packages"]);
+}
+
+/// The one who leads the branch may sum it up wrongly.
+#[test]
+fn whoever_proposed_hears_who_tried_a_branch() {
+    let steps = vec![writes("api", None), tests("try", &["api"])];
+    let (mut world, _) = approved(true, steps);
+    world.finish("pr-1-api", "written", None).expect("finish");
+    world
+        .finish("pr-1-try", "it opens", Some(Verdict::Good))
+        .expect("test");
+    world
+        .finish("pr-1", "nobody tried it", None)
+        .expect("finish");
+    let above = world.typed_to(USER_AGENT);
+    let needed = "`worker` used it as a user would in step `try`, which came out good.";
+    assert!(above.contains(needed), "{above}");
 }
 
 #[test]

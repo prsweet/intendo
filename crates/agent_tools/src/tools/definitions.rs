@@ -128,8 +128,8 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         Tool::Finish => "Hands in your work once it is complete. End your turn after this.",
         Tool::Remember => {
             "Keeps one fact that others would otherwise get wrong or find out again. Whoever has to \
-             know it is told when they start, and `my_work` gives it back to you. If something has \
-             changed, keep what is true now: the later one counts."
+             know it is told when they start, and `my_work` gives it back to you. If one that you \
+             were told is not true any more, name it in `instead_of`."
         }
         Tool::AskAgent => {
             let who = who_can_be_asked(project);

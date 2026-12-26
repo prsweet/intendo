@@ -23,6 +23,7 @@ mod agent;
 mod disk;
 mod document;
 mod herdr_templates;
+mod notes;
 mod project;
 mod rules;
 mod run;
@@ -42,6 +43,7 @@ use serde::Deserialize;
 use crate::disk::file_name;
 
 pub use crate::herdr_templates::herdr_templates;
+pub use crate::notes::meant_by;
 
 /// Moves the whole folder, for tests and for running a second set of agents.
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
@@ -281,25 +283,21 @@ impl ProjectFiles {
 
     /// The end of it, [`MEMORY_LINES`] at most.
     pub fn memory(&self, of: Memory) -> Result<String> {
-        let memory = disk::read_if_there(&self.memory_path(of)?)?.unwrap_or_default();
+        let memory = notes::read(&self.memory_path(of)?)?;
         let lines = memory.lines().collect::<Vec<_>>();
         Ok(lines[lines.len().saturating_sub(MEMORY_LINES)..].join("\n"))
     }
 
     /// One fact on one line. A fact that is there already is not added again.
     pub fn remember(&self, of: Memory, fact: &str) -> Result<()> {
-        let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
-        let fact = fact.strip_prefix("- ").unwrap_or(&fact);
+        let fact = notes::one_line(fact);
         if fact.is_empty() {
             bail!("there is nothing to remember in it");
         }
         let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
         let mut memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let is_known = memory
-            .lines()
-            .any(|line| line.trim().strip_prefix("- ").unwrap_or(line).trim() == fact);
-        if is_known {
+        if memory.lines().any(|line| notes::fact_on(line) == fact) {
             return Ok(());
         }
         if !memory.is_empty() && !memory.ends_with('\n') {
@@ -307,6 +305,17 @@ impl ProjectFiles {
         }
         memory.push_str(&format!("- {fact}\n"));
         disk::write(&path, &memory)
+    }
+
+    /// Takes out the fact that `quoted` is of, as it is not true any more.
+    pub fn take_back(&self, of: Memory, quoted: &str) -> Result<()> {
+        let path = self.memory_path(of)?;
+        let facts = notes::read(&path)?;
+        let former = notes::meant_by(quoted, facts.lines().map(notes::fact_on))?;
+        let memory = disk::read_if_there(&path)?.unwrap_or_default();
+        let kept = memory.split_inclusive('\n');
+        let kept = kept.filter(|line| notes::fact_on(line) != former);
+        disk::write(&path, &kept.collect::<String>())
     }
 
     pub fn memory_path(&self, of: Memory) -> Result<PathBuf> {
@@ -321,9 +330,9 @@ impl ProjectFiles {
 
     /// Where the user reads and changes what agents learned about the project. From now
     /// on the project keeps this place.
-    pub fn project_memory_path(&self) -> Result<PathBuf> {
+    pub fn project_memory_to_edit(&self) -> Result<PathBuf> {
         project::claim(&self.folder, &self.root)?;
-        self.memory_path(Memory::Project)
+        notes::to_edit(self.memory_path(Memory::Project)?, notes::ABOUT_MEMORY)
     }
 
     /// The teams for this project and for all, as with [`ProjectFiles::agents`].
@@ -374,13 +383,13 @@ impl ProjectFiles {
 
     /// What the user wrote in `manager.md`. Empty if nothing.
     pub fn manager_notes(&self) -> Result<String> {
-        Ok(disk::read_if_there(&self.folder.join(MANAGER_NOTES))?.unwrap_or_default())
+        notes::read(&self.folder.join(MANAGER_NOTES))
     }
 
     /// Where the user writes them. From now on the project keeps this place.
-    pub fn manager_notes_path(&self) -> Result<PathBuf> {
+    pub fn manager_notes_to_edit(&self) -> Result<PathBuf> {
         project::claim(&self.folder, &self.root)?;
-        Ok(self.folder.join(MANAGER_NOTES))
+        notes::to_edit(self.folder.join(MANAGER_NOTES), notes::ABOUT_PLANNING)
     }
 
     /// A command that every new folder of the project needs, such as `npm ci`: the
