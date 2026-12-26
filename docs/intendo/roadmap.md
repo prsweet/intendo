@@ -58,8 +58,9 @@ Proposed, not promised. Each one is discussed before it is built.
   only checked that our parts without a window compile.
 - **Only Claude Code has run whole plans inside the app.** Codex and OpenCode have each done one without the window, and
   OpenCode a part of one inside it.
-- **Antigravity asks whether you trust each folder**, and every step of a plan can have a new one. Its agent waits for
-  you until you answer, or hand its step over to another agent.
+- **Antigravity asks in every folder of a plan if you don't trust the project itself.** Open Antigravity in the project
+  once and say yes there: then all folders that Intendo makes from it count as trusted too. Until then its agent waits
+  for you, or you hand its step over to another agent.
 - **The lock for agents without a sandbox needs macOS.** Elsewhere OpenCode is not offered for plans. Inside of the lock, programs
   that bring a sandbox themselves don't start, for example the builds of Swift packages.
 - **OpenCode doesn't say what is left of your limits.** If one is used up it opens a dialog. The app then says that the

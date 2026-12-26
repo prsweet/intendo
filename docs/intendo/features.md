@@ -115,7 +115,7 @@ remote projects. On top of that, for writing:
 | --- | --- | --- |
 | Claude Code | Yes, tried for real many times | Yes |
 | Codex | Yes. A whole plan was done with it, managed by Codex too | Yes |
-| Antigravity | Yes, but it asks you to trust each new folder of a plan. Not yet tried in a whole one | Yes |
+| Antigravity | Yes, once you have trusted the project in it. Not yet tried in a whole one | Yes |
 | OpenCode | Yes, on macOS. A whole plan was done with a free model | Yes |
 | Grok, pi and others | Not yet: Intendo can't give them its tools for one start | Yes |
 
