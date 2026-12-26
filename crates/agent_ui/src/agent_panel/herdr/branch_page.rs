@@ -398,9 +398,8 @@ fn why_nobody_works(plan: &Plan, branch: &Branch, project: &ProjectState) -> Str
     match &branch.state {
         BranchState::Waiting => {
             let awaited = plan.branches.iter().filter(|other| {
-                branch.after.contains(&other.id)
-                    && !matches!(other.state, BranchState::Ready { .. })
-                    && !other.state.is_over()
+                let is_free = other.state.can_be_built_on() || other.state.is_over();
+                branch.after.contains(&other.id) && !is_free
             });
             let awaited = notices::names(awaited.map(|branch| branch.title.as_str()));
             match awaited.is_empty() {
@@ -416,17 +415,22 @@ fn why_nobody_works(plan: &Plan, branch: &Branch, project: &ProjectState) -> Str
         },
         BranchState::Ready { .. } => match agent_hub_store::merging_in_words(branch) {
             Some(merging) => format!("Everything is done. {merging}."),
+            None if branch.only_looks() => {
+                "Everything is done. Nothing was changed, so there is nothing to merge.".into()
+            }
             None => "Everything is done. You can look at it and merge it.".into(),
         },
         BranchState::Failed { .. } => "Nobody works here. The branch failed.".into(),
         BranchState::Merged { .. } => "The branch is merged.".into(),
-        BranchState::Dropped => "The branch is closed.".into(),
+        BranchState::Finished { .. } | BranchState::Dropped => "The branch is closed.".into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{Agent, BranchState, PlanState, Seat, StepId};
+    use agent_hub_client::{
+        Agent, AgentChoice, BranchState, PlanState, Seat, Step, StepDraft, StepId, StepKind,
+    };
     use gpui::TestAppContext;
 
     use super::{super::test_project::*, *};
@@ -444,6 +448,16 @@ mod tests {
         project.plans[0].branches[1].after = vec![BranchId("api".into())];
         assert!(why(&project, 1).contains("starts after api"));
         project.plans[0].branches[0].state = BranchState::ready("");
+        assert!(why(&project, 0).contains("nothing to merge"));
+        let writes = StepDraft {
+            id: StepId("write".into()),
+            title: String::new(),
+            task: String::new(),
+            who: AgentChoice::saved("developer"),
+            kind: StepKind::Write { check: None },
+            after: Vec::new(),
+        };
+        project.plans[0].branches[0].steps = vec![Step::new(writes)];
         assert!(why(&project, 0).contains("merge it"));
         assert!(why(&project, 1).contains("about to start"));
     }

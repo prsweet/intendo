@@ -126,7 +126,7 @@ impl Core {
     ) {
         match result {
             Ok(Done::Merged(Merge::Done(commit))) => {
-                merged(saved, id, commit);
+                leave(saved, id, |summary| BranchState::Merged { summary, commit });
                 let project = saved.plan.project.clone();
                 self.user_did(&project, format!("The user merged `{id}`."));
             }
@@ -163,8 +163,13 @@ impl Core {
     }
 }
 
-/// The branch is in the project. Nothing of it is needed any more.
-fn merged(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>) {
+/// The branch is in the project, or there is nothing to merge. Nothing of it is needed
+/// any more.
+pub(super) fn leave(
+    saved: &mut SavedPlan,
+    id: &BranchId,
+    ended: impl FnOnce(String) -> BranchState,
+) {
     let Some((branch, record)) = saved.branch_mut(id) else {
         return;
     };
@@ -172,7 +177,7 @@ fn merged(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>) {
         BranchState::Ready { summary, .. } => std::mem::take(summary),
         _ => String::new(),
     };
-    branch.state = BranchState::Merged { summary, commit };
+    branch.state = ended(summary);
     if let Some(manager) = &mut branch.manager {
         manager.agent = None;
     }

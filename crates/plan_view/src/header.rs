@@ -6,7 +6,7 @@ use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use crate::buttons::findable;
 use crate::now::Now;
 use crate::tree::Tree;
-use crate::words::to_merge;
+use crate::words::left_for_user;
 use crate::{Layouts, PlanView, StandingIcon};
 
 /// A plan that the user can choose to see.
@@ -46,7 +46,7 @@ fn how_it_stands(plan: &Plan) -> SharedString {
     }
     match &plan.state {
         PlanState::Proposed => "Waits for you".into(),
-        PlanState::Running => to_merge([plan]).map_or("Running".into(), SharedString::from),
+        PlanState::Running => left_for_user([plan]).map_or("Running".into(), SharedString::from),
         PlanState::ChangesWanted { .. } => "Is being changed".into(),
         PlanState::Done => "Done".into(),
         PlanState::Cancelled => "Cancelled".into(),

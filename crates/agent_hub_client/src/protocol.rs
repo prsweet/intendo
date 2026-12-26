@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Raised when an older client or hub would misread a newer one.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// A call and the reply that belongs to it.
 pub trait Call: Serialize + DeserializeOwned {

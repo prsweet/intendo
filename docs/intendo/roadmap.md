@@ -47,8 +47,11 @@ As of 26 December 2026.
   remembered when that is not true any more. The project manager sees a branch as it is when it is ready, and who
   tried it out, in place of every step from the first one on. The chart makes room for new steps while the
   pointer is on **Approve plan**. The project memory and the planning notes say what belongs into them.
-- **Newest:** A saved agent keeps the model and effort that you saved it with. A manager who wants others for a
+- A saved agent keeps the model and effort that you saved it with. A manager who wants others for a
   step has to say why, and you can read that in the chart.
+- **Newest:** A branch that changes nothing, such as the review of a pull request, is **Ready to read** and has a
+  button to close it. Before, it offered to merge, which would have merged that pull request. When the plan
+  whose branch you look at is over, you are back at the project manager and not on an empty page.
 
 ## Next, in this order
 

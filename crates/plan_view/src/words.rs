@@ -132,11 +132,13 @@ pub(crate) fn branch_line(branch: &TreeBranch, tree: &Tree) -> String {
         }
         (BranchState::Failed { reason }, _) => format!("Failed: {}", in_one_line(reason)),
         (_, Standing::Failed) => "A step failed".into(),
+        (BranchState::Ready { .. }, _) if branch.branch.only_looks() => "Ready to read".into(),
         (BranchState::Ready { .. }, _) => match &branch.branch.place {
             Some(place) => format!("Ready to merge into {}", place.into),
             None => "Ready to merge".into(),
         },
         (BranchState::Merged { .. }, _) => "Merged".into(),
+        (BranchState::Finished { .. }, _) => "Done".into(),
         (BranchState::Dropped, _) => "Closed".into(),
         (BranchState::Waiting, _) => {
             waits_for(branch, tree).unwrap_or_else(|| "About to start".into())
@@ -158,13 +160,7 @@ pub(crate) fn branch_line(branch: &TreeBranch, tree: &Tree) -> String {
 pub(crate) fn waits_for(branch: &TreeBranch, tree: &Tree) -> Option<String> {
     let before = branch.branch.after.iter().filter_map(|id| tree.branch(id));
     let unfinished = before
-        .filter(|before| {
-            let state = &before.branch.state;
-            !matches!(
-                state,
-                BranchState::Ready { .. } | BranchState::Merged { .. }
-            )
-        })
+        .filter(|before| !before.branch.state.can_be_built_on())
         .filter_map(|before| before.number)
         .collect::<Vec<_>>();
     let names = numbered("branch", "branches", &unfinished);
@@ -186,24 +182,31 @@ fn numbered(one: &str, many: &str, numbers: &[usize]) -> String {
 }
 
 /// What to say of running plans instead of that they run, once all that is left of
-/// one is for the user to merge.
-pub fn to_merge<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<String> {
-    match plans.into_iter().map(only_to_merge).sum() {
-        0 => None,
-        1 => Some("1 branch to merge".into()),
-        count => Some(format!("{count} branches to merge")),
-    }
+/// one is for the user to merge or to read.
+pub fn left_for_user<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<String> {
+    let left = plans.into_iter().flat_map(only_for_user);
+    let (to_read, to_merge): (Vec<_>, Vec<_>) = left.partition(|branch| branch.only_looks());
+    let does = match (to_read.len(), to_merge.len()) {
+        (0, 0) => return None,
+        (0, _) => "merge",
+        (_, 0) => "read",
+        _ => "look at",
+    };
+    Some(match to_read.len() + to_merge.len() {
+        1 => format!("1 branch to {does}"),
+        count => format!("{count} branches to {does}"),
+    })
 }
 
-/// How many branches wait for the user, if nothing else is left of the plan.
-fn only_to_merge(plan: &Plan) -> usize {
+/// The branches that wait for the user, if nothing else is left of the plan.
+fn only_for_user(plan: &Plan) -> Vec<&Branch> {
     let open = plan.branches.iter();
     let open = open.filter(|branch| plan.state == PlanState::Running && !branch.state.is_over());
     let is_ready = |branch: &Branch| matches!(branch.state, BranchState::Ready { .. });
     match open.clone().all(is_ready) {
         // One whose merge is on its way or was refused says so itself.
-        true => open.filter(|branch| branch.merging().is_none()).count(),
-        false => 0,
+        true => open.filter(|branch| branch.merging().is_none()).collect(),
+        false => Vec::new(),
     }
 }
 
@@ -251,10 +254,10 @@ pub(crate) fn in_one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{AgentStatus, Merging, ProjectState, Refusal, Verdict};
+    use agent_hub_client::{AgentStatus, Merging, ProjectState, Refusal, Step, Verdict};
 
     use super::*;
-    use crate::example::{Example, example_project};
+    use crate::example::{Example, example_project, step, writes};
 
     fn tree(example: Example) -> Tree {
         let project = example_project(example);
@@ -273,14 +276,29 @@ mod tests {
     #[test]
     fn a_plan_that_only_waits_to_be_merged_says_so() {
         let mut plan = example_project(Example::Running).plans.remove(0);
-        assert_eq!(to_merge([&plan]), None);
+        assert_eq!(left_for_user([&plan]), None);
         for branch in &mut plan.branches {
             branch.state = BranchState::ready("");
+            branch.steps = vec![Step::new(writes("only"))];
         }
-        assert_eq!(to_merge([&plan]).as_deref(), Some("3 branches to merge"));
+        assert_eq!(
+            left_for_user([&plan]).as_deref(),
+            Some("3 branches to merge")
+        );
+        let mut to_read = plan.clone();
+        to_read.branches.truncate(1);
+        to_read.branches[0].steps = vec![Step::new(step("only", StepKind::Read))];
+        assert_eq!(
+            left_for_user([&to_read]).as_deref(),
+            Some("1 branch to read")
+        );
+        assert_eq!(
+            left_for_user([&plan, &to_read]).as_deref(),
+            Some("4 branches to look at")
+        );
         let still_works = example_project(Example::Running).plans.remove(0);
         assert_eq!(
-            to_merge([&plan, &still_works, &plan]).as_deref(),
+            left_for_user([&plan, &still_works, &plan]).as_deref(),
             Some("6 branches to merge")
         );
         plan.branches[0].state = BranchState::Merged {
@@ -288,7 +306,7 @@ mod tests {
             commit: None,
         };
         plan.branches[1].state = BranchState::Dropped;
-        assert_eq!(to_merge([&plan]).as_deref(), Some("1 branch to merge"));
+        assert_eq!(left_for_user([&plan]).as_deref(), Some("1 branch to merge"));
         plan.branches[2].state = BranchState::Ready {
             summary: String::new(),
             merging: Some(Merging::Refused(Refusal {
@@ -296,12 +314,12 @@ mod tests {
                 printed: None,
             })),
         };
-        assert_eq!(to_merge([&plan]), None);
+        assert_eq!(left_for_user([&plan]), None);
         plan.branches[2].state = BranchState::Merged {
             summary: String::new(),
             commit: None,
         };
-        assert_eq!(to_merge([&plan]), None);
+        assert_eq!(left_for_user([&plan]), None);
     }
 
     #[test]

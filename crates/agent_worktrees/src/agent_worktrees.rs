@@ -351,7 +351,7 @@ impl Repository {
     }
 
     /// Removes the folder of a branch. Its git branch goes too if all of it is in
-    /// the one that it came from.
+    /// the one that it came from, or if nothing was added to what it started from.
     pub async fn remove_branch(&self, branch: &BranchPlace) -> Result<()> {
         let _turn = self.turns.alone().await;
         remove::remove_branch(&self.root, branch).await

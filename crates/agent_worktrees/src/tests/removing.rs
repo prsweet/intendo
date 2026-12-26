@@ -205,3 +205,22 @@ fn what_a_stopped_hub_had_not_deleted_yet_goes_with_the_next_branch() {
     block_on(project.repository.remove_branch(&branch)).unwrap();
     assert!(project.has_no_folders());
 }
+
+/// Such as a pull request that was only read: nothing of it is the user's to keep.
+#[test]
+fn a_branch_to_which_nothing_was_added_leaves_nothing_behind() {
+    let project = Project::new();
+    let theirs = project.branch("theirs");
+    project.do_step(&theirs, "api", "api.txt", "new");
+    let started_from = Base::Commit(theirs.git_branch.clone());
+    let [read, changed] =
+        ["read", "changed"].map(|id| project.try_branch(id, &started_from, &[]).unwrap());
+    project.do_step(&changed, "docs", "docs.txt", "new");
+    for branch in [&read, &changed] {
+        block_on(project.repository.remove_branch(branch)).unwrap();
+    }
+    let left = project.git_branches();
+    assert!(!left.contains(&read.git_branch), "{left}");
+    assert!(left.contains(&changed.git_branch), "{left}");
+    assert!(left.contains(&theirs.git_branch), "{left}");
+}

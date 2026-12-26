@@ -82,12 +82,21 @@ fn running(tree: &Tree) -> Now {
     let ready = branches
         .iter()
         .filter(|branch| branch.standing == Standing::Ready)
-        .filter_map(|branch| branch.number)
+        .filter_map(|branch| Some((branch.number?, branch.branch.only_looks())))
         .collect::<Vec<_>>();
-    if let Some(first) = ready.first() {
-        let ready = match ready.len() {
-            1 => format!("Branch {first} is ready. Look at its changes and merge it."),
-            count => format!("{count} branches are ready. Look at their changes and merge them."),
+    if let Some((first, _)) = ready.first() {
+        let to_read = ready.iter().filter(|(_, only_looks)| *only_looks).count();
+        let ready = match (ready.len() - to_read, to_read) {
+            (0, 1) => format!("Branch {first} is ready. Read what it found."),
+            (0, count) => format!("{count} branches are ready. Read what they found."),
+            (1, 0) => format!("Branch {first} is ready. Look at its changes and merge it."),
+            (count, 0) => {
+                format!("{count} branches are ready. Look at their changes and merge them.")
+            }
+            (to_merge, _) => {
+                let count = to_merge + to_read;
+                format!("{count} branches are ready: {to_read} to read, {to_merge} to merge.")
+            }
         };
         let others = match at_work.is_empty() {
             true => "",
@@ -203,25 +212,36 @@ fn whose(name: &str) -> String {
 }
 
 fn how_it_ended(tree: &Tree) -> String {
-    let is_merged =
-        |branch: &&TreeBranch| matches!(branch.branch.state, BranchState::Merged { .. });
-    let merged = tree.branches.iter().filter(is_merged).count();
-    let closed = tree.branches.len() - merged;
-    let merged = match merged {
-        0 => "nothing was merged".into(),
-        1 => "1 branch is merged".into(),
-        count => format!("{count} branches are merged"),
+    let count = |is_so: fn(&BranchState) -> bool| {
+        let branches = tree.branches.iter();
+        branches.filter(|it| is_so(&it.branch.state)).count()
     };
-    match closed {
-        0 => format!("Done: {merged}."),
-        1 => format!("Done: {merged}, 1 was closed."),
-        count => format!("Done: {merged}, {count} were closed."),
-    }
+    let merged = count(|state| matches!(state, BranchState::Merged { .. }));
+    let read = count(|state| matches!(state, BranchState::Finished { .. }));
+    let closed = tree.branches.len() - merged - read;
+    let merged = match merged {
+        0 if read > 0 && closed == 0 => None,
+        0 => Some("nothing was merged".into()),
+        1 => Some("1 branch is merged".into()),
+        count => Some(format!("{count} branches are merged")),
+    };
+    let read = match read {
+        0 => None,
+        1 => Some("1 branch was read".into()),
+        count => Some(format!("{count} branches were read")),
+    };
+    let closed = match closed {
+        0 => None,
+        1 => Some("1 was closed".into()),
+        count => Some(format!("{count} were closed")),
+    };
+    let ended = [merged, read, closed].into_iter().flatten();
+    format!("Done: {}.", ended.collect::<Vec<_>>().join(", "))
 }
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{AgentStatus, ProjectState};
+    use agent_hub_client::{AgentStatus, BranchId, ProjectState, StepKind};
 
     use super::*;
     use crate::example::{Example, example_project};
@@ -293,6 +313,16 @@ mod tests {
             "Branch 1 is ready. Look at its changes and merge it. The others go on meanwhile."
         );
         assert_eq!(
+            now(&example_project(Example::ToRead)),
+            "Branch 1 is ready. Read what it found."
+        );
+        let mut both = example_project(Example::ToRead);
+        let mut other = both.plans[0].branches[0].clone();
+        other.id = BranchId("other".into());
+        other.steps[0].draft.kind = StepKind::Write { check: None };
+        both.plans[0].branches.push(other);
+        assert_eq!(now(&both), "2 branches are ready: 1 to read, 1 to merge.");
+        assert_eq!(
             now(&example_project(Example::NotMerged)),
             "Branch 1 was not merged. Click it to see why, and to say how it goes on."
         );
@@ -314,5 +344,17 @@ mod tests {
             commit: None,
         };
         assert_eq!(now(&project), "Done: 1 branch is merged.");
+        let read = BranchState::Finished {
+            summary: String::new(),
+        };
+        let mut other = project.plans[0].branches[0].clone();
+        other.state = read.clone();
+        project.plans[0].branches.push(other);
+        assert_eq!(
+            now(&project),
+            "Done: 1 branch is merged, 1 branch was read."
+        );
+        project.plans[0].branches[0].state = read;
+        assert_eq!(now(&project), "Done: 2 branches were read.");
     }
 }

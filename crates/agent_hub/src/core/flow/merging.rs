@@ -72,6 +72,58 @@ fn a_branch_without_checks_is_merged_at_once() {
     assert_eq!(world.merge_jobs(), ["merge"]);
 }
 
+/// Such as the review of a pull request, which is not the user's to merge here.
+#[test]
+fn a_branch_that_changes_nothing_is_read_and_closed() {
+    let mut world = World::new();
+    let look = step("look", StepKind::Read, &[]);
+    let mut fix = branch("pr-2", false, vec![writes("fix", None)]);
+    fix.after = vec![BranchId("pr-1".into())];
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![look]), fix])
+        .expect("propose");
+    world.approve(plan);
+    world
+        .finish("pr-1-look", "it is slow", None)
+        .expect("finish");
+    let fixes = world.message_of("pr-2-fix");
+    assert!(fixes.contains("it is slow"), "{fixes}");
+    let builds_on = world.jobs.iter().find_map(|job| match job {
+        Job::StartBranch {
+            name, builds_on, ..
+        } if name == "pr-2" => Some(builds_on.as_slice()),
+        _ => None,
+    });
+    let nothing = "what was only looked at isn't merged with the repair";
+    assert_eq!(builds_on, Some(&[][..]), "{nothing}");
+    let told = world.typed_to(USER_AGENT);
+    assert!(told.contains("there is nothing to merge"), "{told}");
+    let merged = world.decide_branch(plan, "pr-1", BranchDecision::Merge);
+    assert_refused(merged, "nothing to merge");
+
+    let note = "How slow?".into();
+    let send_back = BranchDecision::SendBack { note };
+    world.decide_branch(plan, "pr-1", send_back).expect("back");
+    let asked = world.typed_to(&world.address_of("pr-1-look"));
+    assert!(asked.contains("answer again with this in mind"), "{asked}");
+    world.finish("pr-1-look", "2 s", None).expect("finish");
+
+    let closed = world.decide_branch(plan, "pr-1", BranchDecision::Close);
+    closed.expect("close");
+    let read = BranchState::Finished {
+        summary: "Do look: 2 s".into(),
+    };
+    assert_eq!(world.state(plan, "pr-1"), read);
+    let is_removed = |job: &Job| matches!(job, Job::RemoveBranch { .. });
+    assert!(world.jobs.iter().any(is_removed));
+    // What builds on it goes on, and its own work can't be closed like that.
+    world.finish("pr-2-fix", "faster", None).expect("finish");
+    let closed = world.decide_branch(plan, "pr-2", BranchDecision::Close);
+    assert_refused(closed, "changed nothing");
+    world.merge(plan, "pr-2").expect("merge");
+    assert_eq!(world.core.plan(plan).expect("plan").state, PlanState::Done);
+}
+
 /// What was brought into the folder that was made last.
 fn brought_in(world: &World) -> Option<(String, Option<String>)> {
     world.jobs.iter().rev().find_map(|job| match job {

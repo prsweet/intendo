@@ -9,15 +9,21 @@ use anyhow::Result;
 
 use super::changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, what_changed, what_steps_changed};
 use super::effects::Effect;
-use super::judging::{said_by, what_is_judged};
+use super::first_words::{employee_begins, manager_begins};
+use super::judging::said_by;
 use super::recall::notes_of;
-use super::records::{BranchRecord, SavedPlan, is_done, plan_of, reviewed_by};
-use super::{Caller, Core, try_out};
+use super::records::{BranchRecord, SavedPlan, is_done, plan_of};
+use super::{Caller, Core};
 
 const UNHEARD_LIMIT: usize = 20;
 const READY_NEXT: &str = "Compare this with what the user asked for. You don't have to read again \
                           what is shown here. If it is right, say so in a sentence or two, with \
                           what they have to decide, if anything. They see all of this in the app.";
+
+const READ_NEXT: &str = "It changed nothing, so there is nothing to merge. Compare it with what the \
+                         user asked for. If it is right, tell them in a few sentences what was \
+                         found and what they have to decide, if anything. They can read all of \
+                         it in the app.";
 
 const SORT_OUT: &str = "Sort out first what the test found: send the step back that it is about \
                         with `send_back`, or plan another one with `plan_branch`. The test is \
@@ -256,7 +262,7 @@ pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
         Seat::ProjectManager => return None,
         Seat::BranchManager { branch, .. } => {
             let branch = saved.plan.branch(branch)?;
-            (branch, manager_begins(branch))
+            (branch, manager_begins(&saved.plan, branch))
         }
         Seat::Employee { branch, step, .. } => (
             saved.plan.branch(branch)?,
@@ -439,7 +445,11 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
                     SHOWN_IN_THE_CHAT,
                 ));
                 news.parts.extend(place);
-                news.parts.push(READY_NEXT.to_owned());
+                let next = match branch.only_looks() {
+                    true => READ_NEXT,
+                    false => READY_NEXT,
+                };
+                news.parts.push(next.to_owned());
                 news.told.push(Told::BranchEnd(id, name.clone()));
             }
             BranchState::Failed { reason } if !record.is_told => news.add(
@@ -464,79 +474,4 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
             }
         }
     }
-}
-
-fn manager_begins(branch: &Branch) -> String {
-    let mut text = format!(
-        "You manage branch `{}`: {}\n\nGoal: {}\n\nAt most {} of your employees work at once.",
-        branch.id, branch.title, branch.goal, branch.limit
-    );
-    if let Some(staffing) = &branch.staffing {
-        text.push_str(&format!("\nWho does the work: {staffing}"));
-    }
-    if !branch.after.is_empty() {
-        let after = branch.after.iter().map(|it| format!("`{it}`"));
-        text.push_str(&format!(
-            "\nIt builds on {}.",
-            after.collect::<Vec<_>>().join(", ")
-        ));
-    }
-    match branch.steps.is_empty() {
-        true => text.push_str("\n\nNo steps are planned yet. Plan them with `plan_branch`."),
-        false => {
-            let steps = branch.steps.iter();
-            let steps = steps.map(|step| format!("- `{}`: {}", step.draft.id, step.draft.title));
-            text.push_str(&format!(
-                "\n\nThese steps are planned and run by themselves:\n{}\n\nYou are told what \
-                 happens to them. There is nothing to do until then.",
-                steps.collect::<Vec<_>>().join("\n")
-            ));
-        }
-    }
-    text
-}
-
-fn employee_begins(saved: &SavedPlan, id: &BranchId, step_id: &StepId) -> Option<String> {
-    let branch = saved.plan.branch(id)?;
-    let step = branch.step(step_id)?;
-    if saved.is_try_out {
-        return Some(try_out::begins(step));
-    }
-    let mut text = format!(
-        "Your step: {}\n\nThe goal of the branch: {}\n\n{}",
-        step.draft.title, branch.goal, step.draft.task
-    );
-    for before in &step.draft.after {
-        if Some(before) != reviewed_by(step)
-            && let Some(before) = branch.step(before)
-        {
-            let answer = said_by(&format!("`{}`", before.draft.id), before);
-            text.push_str(&format!(
-                "\n\nDone before you, {}",
-                answer.unwrap_or_default()
-            ));
-        }
-    }
-    match &step.draft.kind {
-        StepKind::Write { check } => {
-            if let Some(check) = check {
-                text.push_str(&format!(
-                    "\n\nThis command has to succeed in your folder. It is run when you \
-                     finish, on your work as Intendo committed it: `{check}`"
-                ));
-            }
-            text.push_str(
-                "\n\nWhen done, call `finish` with your answer in a few sentences: what you did, \
-                 and what is open or different from the task. Your changes are shown with it, so \
-                 don't go through them. Intendo commits what is in your folder: don't commit, and \
-                 don't report it as uncommitted.",
-            );
-        }
-        StepKind::Review { .. } | StepKind::Test => {
-            let (_, record) = saved.step(id, step_id)?;
-            text.push_str(&format!("\n\n{}", what_is_judged(saved, id, step, record)?));
-        }
-        StepKind::Read => text.push_str("\n\nWhen done, call `finish` with your answer."),
-    }
-    Some(text)
 }

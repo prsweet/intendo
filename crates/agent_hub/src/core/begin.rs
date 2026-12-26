@@ -16,12 +16,10 @@ impl Core {
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
-        let builds_on = branch
-            .after
-            .iter()
-            .filter_map(|after| saved.plan.branch(after))
-            .filter(|after| !after.state.is_over())
-            .filter_map(|after| after.place.clone())
+        let builds_on = saved.plan.builds_on(branch).into_iter();
+        let builds_on = builds_on.filter(|before| !before.state.is_over());
+        let builds_on = builds_on
+            .filter_map(|before| before.place.clone())
             .collect();
         let job = Job::StartBranch {
             name,

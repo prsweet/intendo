@@ -75,7 +75,9 @@ pub struct Branch {
     /// those out.
     #[schemars(extend("choices" = "teams"))]
     pub team: Option<String>,
-    /// The ids of the branches that it builds on. It starts when they are ready.
+    /// The ids of the branches that it builds on. It starts when they are ready, with their
+    /// work in it. Of one that changes nothing it gets what was found, but no files: to
+    /// repair a pull request that was reviewed before, give `starts_from` here as well.
     #[serde(default)]
     pub after: Vec<String>,
     /// A git branch, or a pull request such as `#12`. Leave it out to start from what

@@ -641,6 +641,23 @@ fn the_user_can_merge_in_spite_of_a_check(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_branch_that_changed_nothing_is_only_closed(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::ToRead, cx);
+    test.open("sessions");
+    for button in [
+        "merge-branch",
+        "push-branch",
+        "review-branch",
+        "discard-branch",
+    ] {
+        assert!(!test.is_shown(button), "{button}");
+    }
+    assert!(test.is_shown("send-branch-back"));
+    test.click("close-branch");
+    assert_eq!(test.decisions(), [json!({"decision": "close"})]);
+}
+
+#[gpui::test]
 fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Ready, cx);
     test.open("sessions");

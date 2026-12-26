@@ -70,7 +70,16 @@ pub async fn remove_branch(root: &Path, branch: &BranchPlace) -> Result<()> {
     trial::end(root, branch).await?;
     copies::remove_all(root, branch).await?;
     clear_folder(&git, &branch.folder, &branch.git_branch).await?;
-    remove_git_branch(&git, &branch.git_branch, &branch.into).await?;
+    // Nobody added anything to a pull request that was only read.
+    let is_as_it_started = match git.find_tip(&branch.git_branch).await? {
+        Some(tip) => git.is_in(&tip, &branch.started_from).await?,
+        None => false,
+    };
+    if is_as_it_started {
+        delete_git_branch(&git, &branch.git_branch).await?;
+    } else {
+        remove_git_branch(&git, &branch.git_branch, &branch.into).await?;
+    }
     remove_if_empty(branch.folder.parent()).await
 }
 
@@ -325,8 +334,13 @@ async fn remove_git_branch(git: &Git<'_>, git_branch: &str, other: &str) -> Resu
             Joined::Conflict(_) => false,
         };
     if has_everything {
-        // Git would compare it with something else before it deletes it gently.
-        git.run(["branch", "--quiet", "-D", git_branch]).await?;
+        delete_git_branch(git, git_branch).await?;
     }
+    Ok(())
+}
+
+async fn delete_git_branch(git: &Git<'_>, git_branch: &str) -> Result<()> {
+    // Git would compare it with something else before it deletes it gently.
+    git.run(["branch", "--quiet", "-D", git_branch]).await?;
     Ok(())
 }

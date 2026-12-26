@@ -134,10 +134,10 @@ fn next_in_plan(plan: &Plan, agents: &[Agent], tools: &[Tool]) -> Option<String>
             if !ready.is_empty() {
                 next.push(match can_send_back {
                     true => format!(
-                        "Compare {ready} with what the user asked for. Then tell the user that it \
-                         can be merged, or use send_back."
+                        "Compare {ready} with what the user asked for. Then tell the user what they \
+                         can look at now, or use send_back."
                     ),
-                    false => format!("The user can look at {ready} and merge it."),
+                    false => format!("The user can look at {ready} now."),
                 });
             }
             let failed = named(Standing::Failed);

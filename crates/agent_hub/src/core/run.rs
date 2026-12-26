@@ -137,12 +137,7 @@ impl Core {
             .iter()
             .find(|(_, state)| **state == BranchState::Dropped)
             .map(|(after, _)| format!("it builds on {after}, which was dropped"));
-        let is_free = states.iter().all(|(_, state)| {
-            matches!(
-                state,
-                BranchState::Ready { .. } | BranchState::Merged { .. }
-            )
-        });
+        let is_free = states.iter().all(|(_, state)| state.can_be_built_on());
         let is_free = is_free && dropped.is_none() && self.may_begin_branch(saved, branch, now_ms);
         if let Some((branch, _)) = saved.branch_mut(id) {
             if let Some(reason) = dropped {

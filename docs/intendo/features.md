@@ -67,6 +67,9 @@ and debug the code yourself.
 - **Review changes** shows the whole branch or only one step, also after the merge.
 - **Run** starts the project in the folder of the branch. **Open terminal** opens a terminal there.
 - **Push**, **Send back** with a note, or **Discard branch**.
+- A branch that was only to read, review or test something offers no merge: you read what it found, send it back with a
+  question, or close it. A pull request that you had reviewed is never merged by that. A branch planned after it
+  is told what was found, so one can review and the next can repair.
 - A new folder starts with a copy of what your project has already built, so it doesn't build from the
   beginning. The next step goes on in the folder of the one before it, with everything that is built there.
 

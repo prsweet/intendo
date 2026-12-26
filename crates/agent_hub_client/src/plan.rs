@@ -7,7 +7,7 @@
 //!       └─ Branch ─── Step      a small job needs nobody to lead it
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -406,6 +406,11 @@ pub enum BranchState {
         #[serde(default)]
         commit: Option<String>,
     },
+    /// The user has read what it found out. There was nothing to merge: see
+    /// [`Branch::only_looks`].
+    Finished {
+        summary: String,
+    },
     /// The user closed it without merging: it was not wanted, or it goes on
     /// elsewhere since it was pushed.
     Dropped,
@@ -424,7 +429,18 @@ impl BranchState {
 
     /// Whether nothing more happens to it.
     pub fn is_over(&self) -> bool {
-        matches!(self, Self::Merged { .. } | Self::Dropped)
+        matches!(
+            self,
+            Self::Merged { .. } | Self::Finished { .. } | Self::Dropped
+        )
+    }
+
+    /// Whether other branches can go on from it.
+    pub fn can_be_built_on(&self) -> bool {
+        matches!(
+            self,
+            Self::Ready { .. } | Self::Merged { .. } | Self::Finished { .. }
+        )
     }
 }
 
@@ -571,6 +587,14 @@ impl Branch {
         }
     }
 
+    /// Whether nobody was to change anything in it, such as in the review of a pull
+    /// request. Then there is nothing to merge, and what it started from is not the
+    /// user's to merge here.
+    pub fn only_looks(&self) -> bool {
+        let mut steps = self.steps.iter();
+        !steps.any(|step| matches!(step.draft.kind, StepKind::Write { .. }))
+    }
+
     pub fn merging(&self) -> Option<&Merging> {
         match &self.state {
             BranchState::Ready { merging, .. } => merging.as_ref(),
@@ -606,7 +630,7 @@ impl Branch {
     /// `agents`: those of the project.
     pub fn standing(&self, plan: PlanId, agents: &[Agent]) -> Standing {
         match &self.state {
-            BranchState::Merged { .. } => return Standing::Done,
+            BranchState::Merged { .. } | BranchState::Finished { .. } => return Standing::Done,
             BranchState::Dropped => return Standing::Dropped,
             _ => {}
         }
@@ -798,6 +822,25 @@ impl Plan {
         }
     }
 
+    /// The branches whose work is in this one from the start. One that only looks has none
+    /// of its own, but whatever it looked at, such as somebody's pull request. So those before
+    /// it count in its place.
+    pub fn builds_on(&self, branch: &Branch) -> Vec<&Branch> {
+        let mut found = Vec::<&Branch>::new();
+        let mut seen = BTreeSet::new();
+        let mut next = branch.after.iter().rev().collect::<Vec<_>>();
+        while let Some(id) = next.pop() {
+            let Some(before) = self.branch(id).filter(|_| seen.insert(id)) else {
+                continue;
+            };
+            match before.only_looks() {
+                true => next.extend(before.after.iter().rev()),
+                false => found.push(before),
+            }
+        }
+        found
+    }
+
     /// What was used in the seats that `is_wanted` says. `None` if nobody knows.
     pub fn used_by(&self, is_wanted: impl Fn(&Used) -> bool) -> Option<Spent> {
         let mut found = self.used.iter().filter(|used| is_wanted(used)).peekable();
@@ -934,6 +977,8 @@ pub enum BranchDecision {
     Push,
     /// Back to its manager with what to change, or to who wrote last in it.
     SendBack { note: String },
+    /// The user has read what a branch found out that changes nothing. Its folder goes.
+    Close,
     /// Stops everybody who works on it. Its folder goes, its git branch stays.
     Drop,
 }
@@ -1070,6 +1115,36 @@ mod tests {
 
     fn done() -> StepState {
         StepState::done("ok")
+    }
+
+    #[test]
+    fn a_branch_that_only_looks_hands_on_what_is_before_it() {
+        let look = |id: &str| StepDraft {
+            kind: StepKind::Read,
+            ..step(id, "Look")
+        };
+        let after = |id: &str, steps: Vec<StepDraft>, before: &[&str]| {
+            Branch::new(BranchDraft {
+                after: before.iter().map(|id| BranchId((*id).into())).collect(),
+                ..branch(id, steps)
+            })
+        };
+        let plan = plan(vec![
+            after("api", vec![step("code", "Write")], &[]),
+            after("docs", vec![step("text", "Write")], &[]),
+            after("pull-request", vec![look("read")], &[]),
+            after("review", vec![look("read")], &["api", "docs"]),
+            after("repair", vec![step("code", "Write")], &["pull-request"]),
+            after("rest", vec![step("code", "Write")], &["review", "docs"]),
+        ]);
+        let builds_on = |id: &str| {
+            let branch = plan.branch(&BranchId(id.into())).unwrap();
+            let before = plan.builds_on(branch).into_iter();
+            before.map(|it| it.id.0.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(builds_on("review"), ["api", "docs"]);
+        assert!(builds_on("repair").is_empty());
+        assert_eq!(builds_on("rest"), ["api", "docs"], "each of them once");
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub use buttons::primary_button;
 #[cfg(any(test, feature = "test-support"))]
 pub use example::{Example, example_project};
 pub use standing::{StandingIcon, standing_label, standing_label_color};
-pub use words::to_merge;
+pub use words::left_for_user;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlanViewEvent {

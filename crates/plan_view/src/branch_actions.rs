@@ -58,6 +58,7 @@ pub(crate) enum Decides {
     StopMerge,
     Push,
     SendBack,
+    Close,
     Discard,
     Run,
 }
@@ -114,9 +115,11 @@ impl BranchActions {
     fn project_changed(&mut self, cx: &mut Context<Self>) {
         let branch = self.plan(cx).and_then(|plan| plan.branch(&self.branch));
         let outcome = match branch.map(|branch| &branch.state) {
-            Some(BranchState::Ready { summary, .. } | BranchState::Merged { summary, .. }) => {
-                summary.clone()
-            }
+            Some(
+                BranchState::Ready { summary, .. }
+                | BranchState::Merged { summary, .. }
+                | BranchState::Finished { summary },
+            ) => summary.clone(),
             Some(BranchState::Failed { reason }) => reason.clone(),
             _ => String::new(),
         };
@@ -153,9 +156,10 @@ impl BranchActions {
     fn decide(&mut self, button: Decides, decision: BranchDecision, cx: &mut Context<Self>) {
         // They would be left in a folder that is gone.
         let folder_is_free = match decision {
-            BranchDecision::Merge | BranchDecision::MergeUnchecked | BranchDecision::Drop => {
-                end_terminals(self.terminals.clone(), cx)
-            }
+            BranchDecision::Merge
+            | BranchDecision::MergeUnchecked
+            | BranchDecision::Close
+            | BranchDecision::Drop => end_terminals(self.terminals.clone(), cx),
             _ => Task::ready(Ok(())),
         };
         let call = DecideBranch {
@@ -216,6 +220,10 @@ impl BranchActions {
             ),
             Decides::MergeUnchecked => (
                 BranchDecision::MergeUnchecked,
+                (!stops.is_empty()).then(|| stops.join(" ")),
+            ),
+            Decides::Close => (
+                BranchDecision::Close,
                 (!stops.is_empty()).then(|| stops.join(" ")),
             ),
             _ => (
@@ -324,6 +332,8 @@ impl BranchActions {
         let is_checking = branch.branch.is_merging();
         let is_refused = is_refused(&branch.branch);
         let is_ready = matches!(branch.branch.state, BranchState::Ready { .. }) && !is_checking;
+        // Then the user has only read it, and no work can be lost.
+        let is_to_read = is_ready && branch.branch.only_looks();
         let can_send_back = is_ready || branch.standing == Standing::Failed;
         let has_begun = branch.branch.state != BranchState::Waiting;
         let button = |id, label: SharedString, button, does: fn(&mut Self, &mut Context<Self>)| {
@@ -332,7 +342,20 @@ impl BranchActions {
                 this.update(cx, does)
             })
         };
-        let merge = place.filter(|_| is_ready && !is_refused).map(|place| {
+        let close = is_to_read.then(|| {
+            let this = this.clone();
+            primary(
+                "close-branch",
+                "Close branch".to_owned(),
+                Decides::Close,
+                &self.sending,
+                move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(Decides::Close, cx)),
+                cx,
+            )
+            .into_any_element()
+        });
+        let can_merge = is_ready && !is_to_read;
+        let merge = place.filter(|_| can_merge && !is_refused).map(|place| {
             let this = this.clone();
             primary(
                 "merge-branch",
@@ -361,7 +384,7 @@ impl BranchActions {
         });
         let sort_out = is_refused.then(|| self.render_ways_out(cx));
         let review = place
-            .filter(|_| has_begun && !self.is_toolbar)
+            .filter(|_| has_begun && !is_to_read && !self.is_toolbar)
             .map(|place| {
                 let event = PlanViewEvent::ReviewChanges {
                     folder: place.folder.clone(),
@@ -372,7 +395,7 @@ impl BranchActions {
         let tries = place
             .filter(|_| has_begun && !self.is_toolbar)
             .map(|_| self.render_tries(cx));
-        let push = place.filter(|_| is_ready).map(|place| {
+        let push = place.filter(|_| can_merge).map(|place| {
             let push = button("push-branch", "Push".into(), Decides::Push, |this, cx| {
                 this.decide(Decides::Push, BranchDecision::Push, cx)
             });
@@ -391,17 +414,21 @@ impl BranchActions {
                 .disabled(is_sending)
                 .on_click(cx.listener(|this, _, window, cx| this.ask_for_note("", window, cx)))
         });
-        let discard = button(
-            "discard-branch",
-            "Discard branch".into(),
-            Decides::Discard,
-            |this, cx| this.ask_or_decide(Decides::Discard, cx),
-        )
-        .color(Color::Muted);
+        let discard = (!is_to_read).then(|| {
+            let discard = button(
+                "discard-branch",
+                "Discard branch".into(),
+                Decides::Discard,
+                |this, cx| this.ask_or_decide(Decides::Discard, cx),
+            );
+            // Apart from the others, as it throws work away.
+            findable("discard-branch", discard.color(Color::Muted)).ml_auto()
+        });
         let has_tries = tries.is_some();
-        let fits_one_row = !has_tries || (push.is_none() && send_back.is_none());
+        let fits_one_row = !has_tries || is_to_read || (push.is_none() && send_back.is_none());
         let row = || h_flex().flex_wrap().gap_1();
         let look_and_merge = row()
+            .children(close.map(|button| findable("close-branch", button)))
             .children(merge.map(|button| findable("merge-branch", button)))
             .children(checking)
             .children(sort_out)
@@ -410,8 +437,7 @@ impl BranchActions {
         let hand_on = |row: gpui::Div| {
             row.children(push.map(|button| findable("push-branch", button)))
                 .children(send_back.map(|button| findable("send-branch-back", button)))
-                // Apart from the others, as it throws work away.
-                .child(findable("discard-branch", discard).ml_auto())
+                .children(discard)
         };
         let buttons = match fits_one_row {
             true => hand_on(look_and_merge),
@@ -475,6 +501,7 @@ impl BranchActions {
     ) -> impl IntoElement {
         let label = match button {
             Decides::Discard => "Discard branch",
+            Decides::Close => "Close branch",
             _ => "Merge anyway",
         };
         let this = cx.entity();

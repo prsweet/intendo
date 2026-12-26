@@ -64,7 +64,7 @@ fn manager(state: &ProjectState) -> TreeRow {
         .iter()
         .any(|plan| plan.state == PlanState::Proposed);
     let is_change_proposed = state.plans.iter().any(|plan| plan.change.is_some());
-    let to_merge = plan_view::to_merge(&state.plans);
+    let left_for_user = plan_view::left_for_user(&state.plans);
     let (detail, standing) = match state.project_manager() {
         _ if is_proposed => (
             Some("A plan waits for you".into()),
@@ -78,14 +78,14 @@ fn manager(state: &ProjectState) -> TreeRow {
             need_in_words(agent).map(capitalized),
             Some(Standing::NeedsYou),
         ),
-        manager if to_merge.is_some() => {
+        manager if left_for_user.is_some() => {
             let is_working =
                 manager.is_some_and(|agent| agent.status == agent_hub_client::AgentStatus::Working);
             let standing = match is_working {
                 true => Standing::Working,
                 false => Standing::Ready,
             };
-            (to_merge, Some(standing))
+            (left_for_user, Some(standing))
         }
         None => (Some("Not started".into()), None),
         Some(agent) => {
@@ -114,12 +114,7 @@ fn detail(plan: &Plan, branch: &Branch, state: &ProjectState) -> Option<String> 
         BranchState::Waiting => {
             let missing = branch.after.iter().filter_map(|id| plan.branch(id));
             let missing = missing
-                .filter(|before| {
-                    !matches!(
-                        before.state,
-                        BranchState::Ready { .. } | BranchState::Merged { .. }
-                    )
-                })
+                .filter(|before| !before.state.can_be_built_on())
                 .map(|before| before.title.as_str())
                 .collect::<Vec<_>>();
             (!missing.is_empty()).then(|| format!("After {}", missing.join(", ")))
@@ -144,10 +139,14 @@ fn detail(plan: &Plan, branch: &Branch, state: &ProjectState) -> Option<String> 
             }))
         }
         BranchState::Ready { .. } => {
-            merging_in_words(branch).or_else(|| Some("Ready to look at and merge".into()))
+            let ready = match branch.only_looks() {
+                true => "Ready to read",
+                false => "Ready to look at and merge",
+            };
+            merging_in_words(branch).or_else(|| Some(ready.into()))
         }
         BranchState::Failed { reason } => Some(reason.clone()),
-        BranchState::Merged { .. } | BranchState::Dropped => None,
+        BranchState::Merged { .. } | BranchState::Finished { .. } | BranchState::Dropped => None,
     }
 }
 

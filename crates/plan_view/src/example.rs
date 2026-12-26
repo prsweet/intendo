@@ -6,7 +6,7 @@ use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchPlace,
     BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Party, Plan, PlanChange,
     PlanId, PlanState, ProjectState, Refusal, Role, Rules, RunCommand, SavedAgent, Seat, Spent,
-    StepDraft, StepId, StepKind, StepState, Typical, Used,
+    Step, StepDraft, StepId, StepKind, StepState, Typical, Used,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub enum Example {
     /// A running plan with a change that waits for the user.
     Changing,
     Ready,
+    /// Nothing was changed, so there is nothing to merge.
+    ToRead,
     /// A check did not pass on what the merge would have resulted in.
     NotMerged,
     Merged,
@@ -27,11 +29,12 @@ pub enum Example {
 }
 
 impl Example {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Proposed,
         Self::Running,
         Self::Changing,
         Self::Ready,
+        Self::ToRead,
         Self::NotMerged,
         Self::Merged,
         Self::Failed,
@@ -82,6 +85,7 @@ pub fn example_project(example: Example) -> ProjectState {
             vec![plan]
         }
         Example::Ready => vec![ready(&mut agents)],
+        Example::ToRead => vec![to_read(&mut agents)],
         Example::NotMerged => {
             let mut plan = ready(&mut agents);
             if let BranchState::Ready { merging, .. } = &mut plan.branches[0].state {
@@ -390,6 +394,37 @@ fn ready(agents: &mut Vec<Agent>) -> Plan {
                   Nobody is signed out by the change: old sessions are read as before.\n\n\
                   - `src/session.rs` keeps the date of the last visit\n\
                   - 12 new tests",
+    );
+    plan
+}
+
+fn to_read(agents: &mut Vec<Agent>) -> Plan {
+    let mut plan = ready(agents);
+    plan.title = "Review pull request 12".into();
+    plan.branches.truncate(1);
+    let branch = &mut plan.branches[0];
+    branch.title = "Search as you type".into();
+    branch.goal = "Say whether pull request 12 can be merged, and what has to change first.".into();
+    branch.from = Base::PullRequest(12);
+    let read = StepDraft {
+        title: "Read what it changes".into(),
+        ..step("read", StepKind::Read)
+    };
+    let tried = StepDraft {
+        title: "Search as a user would".into(),
+        after: vec![read.id.clone()],
+        ..step("try", StepKind::Test)
+    };
+    branch.steps = [read, tried]
+        .map(|draft| Step {
+            state: done("One thing has to change, the rest is good."),
+            ..Step::new(draft)
+        })
+        .into();
+    branch.state = BranchState::ready(
+        "It can be merged after one change.\n\n\
+         - `src/search.rs:88` asks the server on every key, also if nothing was typed for 10 ms\n\
+         - Typing, deleting and an empty search work as they should",
     );
     plan
 }

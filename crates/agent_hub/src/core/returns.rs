@@ -1,6 +1,6 @@
 //! Work that is in the branch already and has to be done again.
 
-use agent_hub_client::{Branch, BranchId, BranchState, Merging, StepId, StepState};
+use agent_hub_client::{Branch, BranchId, BranchState, Merging, StepId, StepKind, StepState};
 use anyhow::{Context as _, Result, bail};
 
 use super::handover::RETURN_LIMIT;
@@ -100,7 +100,12 @@ fn do_again(branch: &mut Branch, record: &mut BranchRecord, id: &StepId, mut let
     let (Some(step), Some(record)) = (step, record.steps.get_mut(id)) else {
         return;
     };
-    letter.push_str("\n\nYour step is in the branch already, so change only what this needs.");
+    letter.push_str(match step.draft.kind {
+        StepKind::Write { .. } => {
+            "\n\nYour step is in the branch already, so change only what this needs."
+        }
+        _ => "\n\nYou have answered already, so answer again with this in mind.",
+    });
     if let Some(former) = step.state.answer() {
         letter.push_str(&format!(" What was said last time:\n{former}"));
     }

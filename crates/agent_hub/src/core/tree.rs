@@ -8,7 +8,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
-use super::merging::{first_phase, set_merging};
+use super::merging::{first_phase, leave, set_merging};
 use super::records::{Leftover, LeftoverStep, SavedPlan};
 use super::returns::send_branch_back;
 use super::{Answer, Caller, Core, Effect, Job, Ticket};
@@ -298,6 +298,9 @@ impl Core {
             bail!("{branch} is being merged");
         }
         let ready = || match (&found.state, &found.place) {
+            (BranchState::Ready { .. }, _) if found.only_looks() => {
+                bail!("{branch} changed nothing, so there is nothing to merge or push")
+            }
             (BranchState::Ready { .. }, Some(place)) => Ok(place.clone()),
             _ => bail!("only a branch that is ready can be merged or pushed"),
         };
@@ -349,6 +352,20 @@ impl Core {
                     let sentence = format!("The user sent `{branch}` back: {note}");
                     self.user_did(&project_plan_id, sentence);
                 }
+                self.answer_now(plan)?
+            }
+            BranchDecision::Close => {
+                let is_ready = matches!(found.state, BranchState::Ready { .. });
+                if !is_ready || !found.only_looks() {
+                    bail!(
+                        "only a branch that is ready and changed nothing can be closed like this"
+                    );
+                }
+                self.change_plan_of(plan, |_, saved| {
+                    leave(saved, &branch, |summary| BranchState::Finished { summary });
+                });
+                let sentence = format!("The user has read `{branch}` and closed it.");
+                self.user_did(&project_plan_id, sentence);
                 self.answer_now(plan)?
             }
             BranchDecision::Drop => {

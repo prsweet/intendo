@@ -30,7 +30,8 @@ There is no download yet, so build it:
    do something.
 6. **Open a branch** in the sidebar to watch its agents, or do something else. You will be told when
    something needs you.
-7. **When a branch is ready**, read its changes, try it with **Run**, and press **Merge into main**.
+7. **When a branch is ready**, read its changes, try it with **Run**, and press **Merge into main**. If it
+   changed nothing, such as the review of a pull request, read what it found and press **Close branch**.
 
 [demo.md](./demo.md) shows the same with pictures.
 

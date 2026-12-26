@@ -149,6 +149,13 @@ ready branch (`Merging`), not the answer to a call, since it can take long:
    spite of a failed check. Whoever is sent the branch gets the reason and what the check printed, and
    the next writer gets the newest state of both.
 
+**A branch that changes nothing is closed, not merged.** `Branch::only_looks` says so: none of its steps
+writes. Merging or pushing it is refused, since what is in it is what it started from, such as somebody's
+pull request. The user reads it and closes it (`BranchDecision::Close`, then `BranchState::Finished`). Its git
+branch goes too, as nobody added anything to it. A step that writes makes it a branch like any other.
+A later branch gets what was found in its first message (`first_words.rs`), and never the files
+(`Plan::builds_on`): merging the repair would else merge the pull request as well.
+
 After a merge the folder, the git branch and the manager
 are gone; the branch keeps its report, its list of changed files and the commit of the merge, so the user can still read them. The plan is `Done` when all its branches are merged or closed.
 
@@ -190,7 +197,7 @@ user wants.
 | To | About |
 | --- | --- |
 | Whoever proposed the plan | The user wants changes, with the note. A branch is ready, with its notes, the check that passed on it, who tried it out and what it changes as it is now, or has failed. A branch manager asks something |
-| Project manager, with the user's next message or its next call about the plan | What the user did since: merged, discarded or stopped a branch. Nothing is typed only for this |
+| Project manager, with the user's next message or its next call about the plan | What the user did since: merged, closed, discarded or stopped a branch. Nothing is typed only for this |
 | Branch manager | All steps are done, with their answers and what was changed. A step has failed. An employee asks something. The user or the project manager sends the branch back |
 | Employee | An answer to its question. What a check or a review found. Its step is sent back, with the note. Which files are in conflict |
 
