@@ -42,7 +42,7 @@ As of 26 December 2026.
 
 Proposed, not promised. Each one is discussed before it is built.
 
-1. **Any CLI in real plans.** OpenCode is done. Next Codex and Antigravity in whole plans, then Copilot,
+1. **Any CLI in real plans.** OpenCode and Codex are done. Next Antigravity in a whole plan, then Copilot,
    which takes tools for one start, and Grok if it does too.
 2. **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large
    ones.
@@ -53,8 +53,10 @@ Proposed, not promised. Each one is discussed before it is built.
 
 - **Only macOS on Apple silicon is tried out.** Windows and Linux are not, and plans need Unix. For Linux it is
   only checked that our parts without a window compile.
-- **Only Claude Code has run whole plans inside the app.** OpenCode has done one without the window, and part of one
-  inside it. Codex and Antigravity were tried outside it.
+- **Only Claude Code has run whole plans inside the app.** Codex and OpenCode have each done one without the window, and
+  OpenCode a part of one inside it.
+- **Antigravity asks whether you trust each folder**, and every step of a plan can have a new one. Its agent waits for
+  you until you answer. You can't give its step to another agent before it has ended.
 - **The lock for agents without a sandbox needs macOS.** Elsewhere OpenCode is not offered for plans. Inside of the lock, programs
   that bring a sandbox themselves don't start, for example the builds of Swift packages.
 - **OpenCode doesn't say what is left of your limits.** If one is used up it opens a dialog. The app then says that the

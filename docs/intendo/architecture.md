@@ -320,7 +320,7 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   chooses the id of its conversation, and asks OpenCode by that id what was used.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
   agents. What a CLI has built in and can't be turned off is fine if it does neither.
-- Everybody in a plan has our tools and none of the user's own: no plugins, connectors or browser. Those
+- Everybody in a plan has our tools and none of the user's own: no plugins, connectors, hooks or browser. Those
   would be a way around the plan, and Claude reads their descriptions with every request. Claude also
   gets a shorter list of skills, with all of their names, and a writer none of its own tools for
   publishing pages and asking the user. Measure what that saves in a terminal: with `-p` it leaves

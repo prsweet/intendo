@@ -111,7 +111,11 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
     }
     let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
     if is_in_a_plan {
-        words.extend(["--disable", "apps", "--disable", "plugins"].map(str::to_owned));
+        // The hooks are the user's too. One could answer what an agent asks, and one that
+        // fails is shown after every call.
+        for own in ["apps", "plugins", "hooks"] {
+            words.extend(["--disable", own].map(str::to_owned));
+        }
     }
 
     let mut set = |setting: String| words.extend(["--config".to_owned(), setting]);
