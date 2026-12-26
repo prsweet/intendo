@@ -1,4 +1,14 @@
-use agent_hub_client::{Agent, AgentStatus, Need};
+use agent_hub_client::{Agent, AgentStatus, Branch, Merging, Need};
+
+/// How far the merge of a branch is, if the user asked for one.
+pub fn merging_in_words(branch: &Branch) -> Option<String> {
+    Some(match branch.merging()? {
+        Merging::Checking => "Its checks run before it is merged".into(),
+        Merging::Joining { .. } => "It is being merged".into(),
+        // The marks of code are noise in a line that sets nothing as code.
+        Merging::Refused(refusal) => format!("Not merged: {}", refusal.reason.replace('`', "")),
+    })
+}
 
 /// What this agent waits for from the user, as the rest of a sentence that begins
 /// with its name. `None` if it waits for nothing.

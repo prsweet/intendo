@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_files::Home;
-use agent_worktrees::{BroughtIn, Merged, Repository};
+use agent_hub_client::BranchPlace;
+use agent_worktrees::{BroughtIn, Joint, Merged, Outcome, Repository};
 use anyhow::{Context as _, Result};
 
 use crate::checks;
-use crate::core::{Done, Job, Merge};
+use crate::core::{Done, Job, Merge, StepCheck, Trial};
 
 #[derive(Clone)]
 pub struct Repositories {
@@ -33,15 +34,6 @@ impl Repositories {
         job: Job,
         stopped: smol::channel::Receiver<()>,
     ) -> Result<Done> {
-        // A check can take long and only needs its folder.
-        if let Job::Check { folder, command } = &job {
-            let checked = checks::run(folder, command, Some(stopped)).await;
-            // What a check leaves behind is not part of the work.
-            let cleared = self.open(root).await?.discard_uncommitted(folder).await;
-            checked?;
-            cleared?;
-            return Ok(Done::Passed);
-        }
         let repository = self.open(root).await?;
         Ok(match job {
             Job::StartBranch {
@@ -84,7 +76,14 @@ impl Repositories {
             Job::BringIn { folder, git_branch } => {
                 Done::BroughtIn(repository.bring_in(&folder, &git_branch).await?)
             }
-            Job::Check { .. } => Done::Passed,
+            Job::Check { folder, command } => {
+                let checked = checks::run(&folder, &command, Some(stopped)).await;
+                // What a check leaves behind is not part of the work.
+                let cleared = repository.discard_uncommitted(&folder).await;
+                checked?;
+                cleared?;
+                Done::Passed
+            }
             Job::Accept {
                 branch,
                 step,
@@ -98,10 +97,31 @@ impl Repositories {
                 }
                 moved => Done::Moved(moved),
             },
-            Job::Merge { branch, message } => {
-                Done::Merged(match repository.merge(&branch, &message).await? {
+            Job::TryMerge {
+                branch,
+                mut checks,
+                passed,
+            } => Done::Tried(match repository.outcome(&branch).await? {
+                Outcome::NothingNew => Trial::Passed { onto: None },
+                Outcome::Conflict(files) => Trial::Conflict(files),
+                Outcome::Joined(joint) => {
+                    if joint.is_the_branch {
+                        checks.retain(|check| Some(&check.command) != passed.as_ref());
+                    }
+                    self.try_joint(&repository, &branch, joint, &checks, stopped)
+                        .await?
+                }
+            }),
+            Job::Merge {
+                branch,
+                message,
+                onto,
+            } => {
+                let merged = repository.merge(&branch, &message, onto.as_deref()).await?;
+                Done::Merged(match merged {
                     Merged::Done(commit) => Merge::Done(commit),
                     Merged::Conflict(files) => Merge::Conflict(files),
+                    Merged::Moved => Merge::Moved,
                 })
             }
             Job::Push { branch, from } => Done::Pushed(repository.push(&branch, &from).await?),
@@ -125,6 +145,42 @@ impl Repositories {
                 Done::Removed
             }
         })
+    }
+
+    /// Runs checks on a branch as it would be in the project. Nothing else has to wait
+    /// for them.
+    async fn try_joint(
+        &self,
+        repository: &Repository,
+        branch: &BranchPlace,
+        joint: Joint,
+        checks: &[StepCheck],
+        stopped: smol::channel::Receiver<()>,
+    ) -> Result<Trial> {
+        if checks.is_empty() {
+            return Ok(Trial::Passed {
+                onto: Some(joint.onto),
+            });
+        }
+        let folder = repository.start_trial(branch, &joint).await?;
+        let tried = async {
+            self.set_up(repository.root(), &folder).await?;
+            for check in checks {
+                let ran = checks::run(&folder, &check.command, Some(stopped.clone())).await;
+                if let Err(error) = ran {
+                    return Ok(Trial::Failed {
+                        check: check.clone(),
+                        printed: format!("{error:#}"),
+                    });
+                }
+            }
+            Ok(Trial::Passed {
+                onto: Some(joint.onto),
+            })
+        };
+        let tried = tried.await;
+        repository.end_trial(branch).await?;
+        tried
     }
 
     async fn open(&self, root: &Path) -> Result<Repository> {

@@ -373,7 +373,7 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
             );
         }
         match &branch.state {
-            BranchState::Ready { summary } if !record.is_told => news.add(
+            BranchState::Ready { summary, .. } if !record.is_told => news.add(
                 format!("Branch `{name}` of plan {id} is ready for the user:\n{summary}"),
                 Told::BranchEnd(id, name.clone()),
             ),

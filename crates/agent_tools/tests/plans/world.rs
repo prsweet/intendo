@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use agent_hub_client::{
     AgentChoice, AnswerPermission, Branch, BranchDecision, BranchId, BranchState, Call, ClientKind,
-    DecideBranch, DecidePlan, DecideStep, Decision, HubClient, HubEvent, Need, Plan, PlanState,
-    ProjectState, Seat, StartManager, Step, StepDecision, StepId, WatchProject,
+    DecideBranch, DecidePlan, DecideStep, Decision, HubClient, HubEvent, Merging, Need, Plan,
+    PlanState, ProjectState, Refusal, Seat, StartManager, Step, StepDecision, StepId, WatchProject,
 };
 use futures::StreamExt as _;
 use futures::executor::block_on;
@@ -130,15 +130,6 @@ impl World {
             Ok(reply) => reply,
             Err(_) => panic!("{} was not answered.\n{}", C::METHOD, self.report()),
         }
-    }
-
-    /// Asks without waiting for the answer.
-    pub fn call_and_leave<C: Call + Send + 'static>(&self, call: C)
-    where
-        C::Reply: Send + 'static,
-    {
-        let client = self.client.clone().expect("the hub runs");
-        std::thread::spawn(move || block_on(client.call(call)).map(drop));
     }
 
     /// Waits until `found` finds something, as the hub tells what changes.
@@ -295,21 +286,12 @@ impl World {
     }
 
     pub fn decide_branch(&self, plan: &Plan, branch: &str, decision: BranchDecision) {
-        self.try_decide_branch(plan, branch, decision)
-            .expect("decide about the branch");
-    }
-
-    pub fn try_decide_branch(
-        &self,
-        plan: &Plan,
-        branch: &str,
-        decision: BranchDecision,
-    ) -> anyhow::Result<Plan> {
         self.call(DecideBranch {
             plan: plan.id,
             branch: BranchId(branch.into()),
             decision,
         })
+        .expect("decide about the branch");
     }
 
     pub fn decide_step(&self, plan: &Plan, branch: &str, step: &str, decision: StepDecision) {
@@ -376,6 +358,18 @@ impl World {
         self.wait_branch(branch, "merged", |state| {
             matches!(state, BranchState::Merged { .. })
         });
+    }
+
+    /// Tries to merge, and waits until it is clear that nothing was merged.
+    pub fn refused(&mut self, plan: &Plan, branch: &str) -> Refusal {
+        self.decide_branch(plan, branch, BranchDecision::Merge);
+        self.wait_plan(
+            &format!("{branch} is not merged"),
+            |plan| match find_branch(plan, branch)?.merging()? {
+                Merging::Refused(refusal) => Some(refusal.clone()),
+                Merging::Checking | Merging::Joining { .. } => None,
+            },
+        )
     }
 
     /// Waits until some agent needs the user for something that `wanted` accepts.

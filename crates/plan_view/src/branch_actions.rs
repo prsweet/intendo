@@ -1,6 +1,6 @@
 use agent_hub_client::{
-    AgentStatus, BranchDecision, BranchId, BranchState, DecideBranch, Plan, PlanId, PlanState,
-    RunCommand, SaveRunCommand, Standing,
+    AgentStatus, Branch, BranchDecision, BranchId, BranchState, DecideBranch, Merging, Plan,
+    PlanId, PlanState, RunCommand, SaveRunCommand, Standing,
 };
 use agent_hub_store::{BranchTerminal, ProjectAgents, branch_terminals, end_terminals};
 use gpui::{AnyView, DismissEvent, Entity, EventEmitter, Subscription, Task};
@@ -22,6 +22,8 @@ pub struct BranchActions {
     plan: PlanId,
     branch: BranchId,
     outcome: Entity<Markdown>,
+    /// What the check printed that kept it from being merged.
+    printed: Entity<Markdown>,
     asks: Option<Asks>,
     sending: Sending<Decides>,
     page_content: Option<AnyView>,
@@ -33,7 +35,11 @@ pub struct BranchActions {
 
 /// What it wants to know from the user before it goes on.
 enum Asks {
-    WhetherTo(Decides, SharedString),
+    WhetherTo {
+        button: Decides,
+        decision: BranchDecision,
+        question: SharedString,
+    },
     Note {
         note: Entity<Note>,
         _subscriptions: [Subscription; 2],
@@ -48,6 +54,8 @@ enum Asks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decides {
     Merge,
+    MergeUnchecked,
+    StopMerge,
     Push,
     SendBack,
     Discard,
@@ -68,12 +76,15 @@ impl BranchActions {
         if let Some(terminals) = HcTerminals::try_global(cx) {
             subscriptions.push(cx.observe(&terminals, |this, _, cx| this.terminals_changed(cx)));
         }
-        let outcome = cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx));
+        let text = |cx: &mut Context<Self>| {
+            cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx))
+        };
         let mut this = Self {
             project,
             plan,
             branch,
-            outcome,
+            outcome: text(cx),
+            printed: text(cx),
             asks: None,
             sending: Sending::Idle,
             page_content: None,
@@ -101,16 +112,21 @@ impl BranchActions {
     }
 
     fn project_changed(&mut self, cx: &mut Context<Self>) {
-        let state = self
-            .plan(cx)
-            .and_then(|plan| plan.branch(&self.branch))
-            .map(|branch| branch.state.clone());
-        let outcome = match state {
-            Some(BranchState::Ready { summary } | BranchState::Merged { summary, .. }) => summary,
-            Some(BranchState::Failed { reason }) => reason,
+        let branch = self.plan(cx).and_then(|plan| plan.branch(&self.branch));
+        let outcome = match branch.map(|branch| &branch.state) {
+            Some(BranchState::Ready { summary, .. } | BranchState::Merged { summary, .. }) => {
+                summary.clone()
+            }
+            Some(BranchState::Failed { reason }) => reason.clone(),
             _ => String::new(),
         };
+        let printed = match branch.and_then(Branch::merging) {
+            Some(Merging::Refused(refusal)) => refusal.printed.as_ref(),
+            _ => None,
+        };
+        let printed = printed.map(|printed| format!("~~~~~~\n{}\n~~~~~~", printed.trim_end()));
         set_text(&self.outcome, &outcome, cx);
+        set_text(&self.printed, &printed.unwrap_or_default(), cx);
         cx.notify();
     }
 
@@ -137,7 +153,7 @@ impl BranchActions {
     fn decide(&mut self, button: Decides, decision: BranchDecision, cx: &mut Context<Self>) {
         // They would be left in a folder that is gone.
         let folder_is_free = match decision {
-            BranchDecision::Merge | BranchDecision::Drop => {
+            BranchDecision::Merge | BranchDecision::MergeUnchecked | BranchDecision::Drop => {
                 end_terminals(self.terminals.clone(), cx)
             }
             _ => Task::ready(Ok(())),
@@ -198,6 +214,10 @@ impl BranchActions {
                 BranchDecision::Drop,
                 Some(lost_by_discarding(branch, stops)),
             ),
+            Decides::MergeUnchecked => (
+                BranchDecision::MergeUnchecked,
+                (!stops.is_empty()).then(|| stops.join(" ")),
+            ),
             _ => (
                 BranchDecision::Merge,
                 (!stops.is_empty()).then(|| stops.join(" ")),
@@ -206,7 +226,11 @@ impl BranchActions {
         self.sending = Sending::Idle;
         match loses {
             Some(loses) => {
-                self.asks = Some(Asks::WhetherTo(button, loses.into()));
+                self.asks = Some(Asks::WhetherTo {
+                    button,
+                    decision,
+                    question: loses.into(),
+                });
                 cx.notify();
             }
             None => self.decide(button, decision, cx),
@@ -297,7 +321,9 @@ impl BranchActions {
     fn render_buttons(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let place = branch.branch.place.as_ref();
-        let is_ready = branch.standing == Standing::Ready;
+        let is_checking = branch.branch.is_merging();
+        let is_refused = is_refused(&branch.branch);
+        let is_ready = matches!(branch.branch.state, BranchState::Ready { .. }) && !is_checking;
         let can_send_back = is_ready || branch.standing == Standing::Failed;
         let has_begun = branch.branch.state != BranchState::Waiting;
         let button = |id, label: SharedString, button, does: fn(&mut Self, &mut Context<Self>)| {
@@ -306,7 +332,7 @@ impl BranchActions {
                 this.update(cx, does)
             })
         };
-        let merge = place.filter(|_| is_ready).map(|place| {
+        let merge = place.filter(|_| is_ready && !is_refused).map(|place| {
             let this = this.clone();
             primary(
                 "merge-branch",
@@ -318,6 +344,22 @@ impl BranchActions {
             )
             .into_any_element()
         });
+        let checking = is_checking.then(|| {
+            let stop = button(
+                "stop-merge",
+                "Stop".into(),
+                Decides::StopMerge,
+                |this, cx| this.decide(Decides::StopMerge, BranchDecision::StopMerge, cx),
+            );
+            let stop = stop
+                .style(ButtonStyle::Outlined)
+                .tooltip(Tooltip::text("Ends the checks and merges nothing"));
+            h_flex()
+                .gap_1()
+                .child(findable("stop-merge", stop))
+                .child(self.render_merge_unchecked("Merge without waiting", cx))
+        });
+        let sort_out = is_refused.then(|| self.render_ways_out(cx));
         let review = place
             .filter(|_| has_begun && !self.is_toolbar)
             .map(|place| {
@@ -342,7 +384,7 @@ impl BranchActions {
                 (None, _) => "Pushes to origin as a new git branch",
             }))
         });
-        let send_back = can_send_back.then(|| {
+        let send_back = (can_send_back && !is_refused).then(|| {
             let is_sending = self.sending.is_busy();
             Button::new("send-branch-back", "Send back")
                 .tab_index(0_isize)
@@ -361,6 +403,8 @@ impl BranchActions {
         let row = || h_flex().flex_wrap().gap_1();
         let look_and_merge = row()
             .children(merge.map(|button| findable("merge-branch", button)))
+            .children(checking)
+            .children(sort_out)
             .children(review)
             .children(tries);
         let hand_on = |row: gpui::Div| {
@@ -373,7 +417,7 @@ impl BranchActions {
             true => hand_on(look_and_merge),
             false => v_flex().gap_1().child(look_and_merge).child(hand_on(row())),
         };
-        let is_unfinished = branch.standing != Standing::Ready;
+        let is_unfinished = !matches!(branch.branch.state, BranchState::Ready { .. });
         v_flex()
             .gap_1p5()
             .child(buttons)
@@ -425,12 +469,13 @@ impl BranchActions {
     fn render_question(
         &self,
         button: Decides,
+        decision: BranchDecision,
         question: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (label, decision) = match button {
-            Decides::Discard => ("Discard branch", BranchDecision::Drop),
-            _ => ("Merge anyway", BranchDecision::Merge),
+        let label = match button {
+            Decides::Discard => "Discard branch",
+            _ => "Merge anyway",
         };
         let this = cx.entity();
         let confirm = decides("confirm", label, button, &self.sending, move |_, cx| {
@@ -452,26 +497,82 @@ impl BranchActions {
             )
     }
 
-    fn render_failure(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (button, error) = self.sending.error()?;
-        let offers_to_send_back =
-            button == Decides::Merge && !matches!(self.asks, Some(Asks::Note { .. }));
-        let note = format!("It can't be merged: {error}\nSort that out.");
-        Some(
-            v_flex()
-                .gap_1p5()
-                .child(failure(error))
-                .when(offers_to_send_back, |this| {
-                    let send_back = Button::new("send-failure-back", "Send back to sort it out")
-                        .style(ButtonStyle::Outlined)
-                        .tab_index(0_isize)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.ask_for_note(&note, window, cx)
-                        }));
-                    this.child(h_flex().child(findable("send-failure-back", send_back)))
-                }),
-        )
+    /// Why nothing was merged.
+    fn render_refusal(
+        &self,
+        line: SharedString,
+        links: TextLinks<Self>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let has_printed = !self.printed.read(cx).source().is_empty();
+        v_flex()
+            .gap_1p5()
+            .child(failure(line))
+            .when(has_printed, |this| {
+                this.child(
+                    div()
+                        .id("printed")
+                        .max_h_48()
+                        .overflow_y_scroll()
+                        .child(rendered(&self.printed, links, window, cx)),
+                )
+            })
     }
+
+    /// What can be done when nothing was merged. Agents get to know why by themselves.
+    fn render_ways_out(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (send_back, again) = (cx.entity(), cx.entity());
+        let send_back = primary(
+            "send-refusal-back",
+            "Send back to sort it out",
+            Decides::SendBack,
+            &self.sending,
+            move |window, cx| {
+                let note = "Sort out what kept it from being merged.";
+                send_back.update(cx, |this, cx| this.ask_for_note(note, window, cx))
+            },
+            cx,
+        );
+        let button = Decides::Merge;
+        let again = decides(
+            "merge-branch",
+            "Try again",
+            button,
+            &self.sending,
+            move |_, cx| again.update(cx, |this, cx| this.ask_or_decide(button, cx)),
+        );
+        // Nothing but a check can be left out.
+        let has_printed = !self.printed.read(cx).source().is_empty();
+        h_flex()
+            .gap_1()
+            .child(findable("send-refusal-back", send_back))
+            .child(findable("merge-branch", again))
+            .when(has_printed, |this| {
+                this.child(self.render_merge_unchecked("Merge anyway", cx))
+            })
+    }
+
+    fn render_merge_unchecked(
+        &self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let button = Decides::MergeUnchecked;
+        let merge = decides(
+            "merge-unchecked",
+            label,
+            button,
+            &self.sending,
+            move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(button, cx)),
+        );
+        findable("merge-unchecked", merge)
+    }
+}
+
+fn is_refused(branch: &Branch) -> bool {
+    matches!(branch.merging(), Some(Merging::Refused(_)))
 }
 
 fn review_button(
@@ -549,8 +650,7 @@ impl Render for BranchActions {
         let link = place
             .and_then(|place| place.pushed.as_ref())
             .and_then(|pushed| pushed.link.clone());
-        let has_outcome = !self.outcome.read(cx).source().is_empty();
-        let line = branch_line(branch, tree);
+        let line = SharedString::from(branch_line(branch, tree));
         let folder = place.map_or_else(
             || self.project.read(cx).directory().to_owned(),
             |place| place.folder.clone(),
@@ -562,8 +662,12 @@ impl Render for BranchActions {
                 .child(Label::new("What starts this project?").size(LabelSize::Small))
                 .child(note.clone())
                 .into_any_element(),
-            Some(Asks::WhetherTo(button, question)) => self
-                .render_question(*button, question.clone(), cx)
+            Some(Asks::WhetherTo {
+                button,
+                decision,
+                question,
+            }) => self
+                .render_question(*button, decision.clone(), question.clone(), cx)
                 .into_any_element(),
             None if branch.branch.state.is_over() => match &branch.branch.state {
                 BranchState::Merged {
@@ -572,20 +676,34 @@ impl Render for BranchActions {
                 } if !self.is_toolbar => self.render_merged(commit, cx).into_any_element(),
                 _ => gpui::Empty.into_any_element(),
             },
+            // It is over in a moment.
+            None if matches!(branch.branch.merging(), Some(Merging::Joining { .. })) => {
+                gpui::Empty.into_any_element()
+            }
             None => self.render_buttons(branch, cx).into_any_element(),
         };
+        let is_refused = is_refused(&branch.branch);
+        let links = || TextLinks::new(folder.clone(), cx.entity().downgrade());
+        let (report_links, printed_links) = (links(), links());
+        let refusal =
+            is_refused.then(|| self.render_refusal(line.clone(), printed_links, window, cx));
+        let failure = self.sending.error().map(|(_, error)| failure(error));
         if self.is_toolbar {
+            let has_line = branch.branch.state.is_over() || branch.branch.is_merging();
             return v_flex()
                 .key_context("BranchActions")
                 .w_full()
                 .gap_1p5()
-                .when(branch.branch.state.is_over(), |this| {
+                .when(has_line, |this| {
                     this.child(Label::new(line).size(LabelSize::Small))
                 })
-                .children(self.render_failure(cx))
+                .children(refusal)
+                .children(failure)
                 .child(ask);
         }
         let is_page = self.page_content.is_some();
+        // Where there is little room, it is for what is to be decided now.
+        let has_outcome = !self.outcome.read(cx).source().is_empty() && (is_page || !is_refused);
         // Below it, its manager keeps room to be talked to.
         let is_above_manager = !is_page && branch.branch.manager.is_some();
         v_flex()
@@ -596,20 +714,21 @@ impl Render for BranchActions {
             // About seventy characters.
             .when(is_page, |this| this.max_w(rems(35.)))
             .gap_2()
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(StandingIcon::new(standing))
-                    .child(Label::new(line).size(LabelSize::Small).truncate()),
-            )
+            .when(!is_refused, |this| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(StandingIcon::new(standing))
+                        .child(Label::new(line).size(LabelSize::Small).truncate()),
+                )
+            })
             .when(has_outcome, |this| {
-                let links = TextLinks::new(folder, cx.entity().downgrade());
                 this.child(
                     div()
                         .id("branch-outcome")
                         .when(!is_page, |this| this.min_h_0().overflow_y_scroll())
                         .when(is_above_manager, |this| this.max_h_64())
-                        .child(rendered(&self.outcome, links, window, cx)),
+                        .child(rendered(&self.outcome, report_links, window, cx)),
                 )
             })
             .when_some(link, |this, link| {
@@ -624,7 +743,8 @@ impl Render for BranchActions {
                 )
             })
             .children(self.page_content.clone())
-            .children(self.render_failure(cx))
+            .children(refusal)
+            .children(failure)
             .child(ask)
     }
 }

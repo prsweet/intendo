@@ -3,8 +3,9 @@
 **Direct the agents. Own the code.**
 
 Intendo is for people who let agents write code and still read, change and debug it
-themselves. They bring one thing: the command line agent that they already pay for
-(Claude Code, Codex, Antigravity, Grok, OpenCode or pi). Everything else is inside.
+themselves. They bring one thing: the command line agent that they already pay for.
+Claude Code, Codex and Antigravity can work in plans; Grok, OpenCode and pi run as agents of the user's own
+until Intendo can hold them to a role. Everything else is inside.
 
 ## Nothing to set up
 
@@ -62,6 +63,8 @@ Project manager            one per project, plans everything
 6. Whatever passed goes into the branch, one commit for each step.
 7. A branch that is done is **ready**: the user reads the changes, runs it, merges, pushes or
    sends it back with a note.
+8. Before a merge reaches the user's project, the checks run on what it would result in. If one
+   fails there, nothing is merged, and the user sends the branch back or merges anyway.
 
 While it goes on, the chart says in a sentence what happens now and whether the user has to do
 something, and shows what each agent has used.

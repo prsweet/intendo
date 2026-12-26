@@ -53,7 +53,7 @@ fn assignment<'a>(
 // The two that ask the computer something are given the answer here.
 fn started(assignment: &Assignment) -> Start {
     match assignment.cli.id {
-        "codex" if assignment.role.is_some_and(|role| !role.may_change_files()) => {
+        "codex" if assignment.role.is_some_and(Role::is_in_a_plan) => {
             codex::line(assignment, &["node_repl".to_owned()])
         }
         "codex" => codex::line(assignment, &[]),
@@ -459,6 +459,44 @@ fn antigravity_is_never_given_one_denied_path_inside_another() {
             .collect();
         assert_eq!(settings["permissions"]["deny"], json!(expected));
     }
+
+    // The file is all that it may read without a question: a rule for more would
+    // take the git directory out of what git may change.
+    let mut writer = assignment(cli("agy"), Some(Role::Writer), &tools);
+    writer.folder = &step;
+    writer.project = &project;
+    let start = antigravity::line(&writer, false).expect("a start");
+    let (_, settings) = start.files.last().expect("its settings");
+    let settings: Value = serde_json::from_str(settings).expect("JSON");
+    let reads = settings["permissions"]["allow"].as_array().expect("rules");
+    let reads = reads
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|rule| rule.starts_with("read_file"));
+    let git_file = format!("read_file({})", step.join(".git").display());
+    assert_eq!(reads.collect::<Vec<_>>(), [git_file]);
+}
+
+#[test]
+fn nobody_in_a_plan_gets_the_users_own_tools() {
+    let tools = tools();
+    let line = |id, role| started(&assignment(cli(id), role, &tools)).line;
+    for role in Role::ALL {
+        let is_in_a_plan = role.is_in_a_plan();
+        let claude = line("claude", Some(role));
+        assert_eq!(
+            claude.contains("--strict-mcp-config"),
+            is_in_a_plan,
+            "{claude}"
+        );
+        // The others name the few tools that they get.
+        let publishes = !claude.contains("--tools ") && !claude.contains(",Artifact,");
+        assert_eq!(publishes, !is_in_a_plan, "{claude}");
+        let codex = line("codex", Some(role));
+        assert_eq!(codex.contains("--disable plugins"), is_in_a_plan, "{codex}");
+        assert_eq!(codex.contains("node_repl"), is_in_a_plan, "{codex}");
+    }
+    assert!(!line("claude", None).contains("--strict-mcp-config"));
 }
 
 #[test]

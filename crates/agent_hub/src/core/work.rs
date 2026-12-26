@@ -252,11 +252,14 @@ fn finish_branch(
     if !open.is_empty() {
         bail!("not all steps are done yet: {}", open.join(", "));
     }
+    if branch.is_merging() {
+        bail!("your branch is being merged, so there is nothing left to hand in");
+    }
     match branch.state {
         BranchState::Working | BranchState::Ready { .. } | BranchState::Failed { .. } => {}
         _ => bail!("your branch is closed"),
     }
-    branch.state = BranchState::Ready { summary };
+    branch.state = BranchState::ready(summary);
     record.talk.question = None;
     record.talk.is_reminded = false;
     record.is_told = false;

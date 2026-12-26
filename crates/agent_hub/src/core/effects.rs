@@ -7,6 +7,7 @@ use agent_hub_client::{Base, BranchPlace, Permitted, Plan, Pushed, RequestId, St
 use agent_launch::AgentCli;
 use agent_worktrees::{BroughtIn, StepPlace};
 
+use super::merging::StepCheck;
 use super::{Launch, SavedHub, SavedPlan, SavedRequest, SeatStart, Ticket};
 
 /// What is done outside, in a folder of a project.
@@ -43,9 +44,19 @@ pub enum Job {
         step: StepPlace,
         message: String,
     },
+    /// Runs checks on what a merge would result in, in a folder that is gone again
+    /// afterwards.
+    TryMerge {
+        branch: BranchPlace,
+        checks: Vec<StepCheck>,
+        /// The check that passed on what is in the branch by itself.
+        passed: Option<String>,
+    },
     Merge {
         branch: BranchPlace,
         message: String,
+        /// Only if this is still the last commit of what it is merged into.
+        onto: Option<String>,
     },
     Push {
         branch: BranchPlace,
@@ -84,6 +95,7 @@ pub enum Done {
     Accepted(Option<String>),
     /// The branch had news. Nothing was accepted.
     Moved(BroughtIn),
+    Tried(Trial),
     Merged(Merge),
     Pushed(Pushed),
     Removed,
@@ -93,6 +105,21 @@ pub enum Done {
 pub enum Merge {
     /// With the commit that did it, unless it was merged before.
     Done(Option<String>),
+    Conflict(Vec<PathBuf>),
+    /// What it is merged into has news since the checks ran.
+    Moved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trial {
+    Passed {
+        /// The last commit of what it is merged into, unless it was merged before.
+        onto: Option<String>,
+    },
+    Failed {
+        check: StepCheck,
+        printed: String,
+    },
     Conflict(Vec<PathBuf>),
 }
 

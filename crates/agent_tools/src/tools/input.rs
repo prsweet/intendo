@@ -182,6 +182,14 @@ pub struct CheckPlan {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
+pub struct CheckBranch {
+    /// The id of a step, to read all of its answer. If left out, how far every step is.
+    pub step: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
 pub struct SendBack {
     /// The id of what is not right yet.
     pub what: String,

@@ -46,6 +46,9 @@ impl AgentPanel {
             ProjectAgentsEvent::BranchReady(plan, branch) => {
                 self.notify_about_branch(*plan, branch, "is ready", window, cx)
             }
+            ProjectAgentsEvent::MergeRefused(plan, branch) => {
+                self.notify_about_branch(*plan, branch, "was not merged", window, cx)
+            }
             ProjectAgentsEvent::BranchFailed(plan, branch) => {
                 self.notify_about_branch(*plan, branch, "failed", window, cx)
             }
@@ -293,9 +296,7 @@ mod tests {
         test.set(state.clone(), &mut cx);
 
         let docs = |state: &mut ProjectState| {
-            state.plans[0].branches[1].state = BranchState::Ready {
-                summary: "Written".into(),
-            }
+            state.plans[0].branches[1].state = BranchState::ready("Written")
         };
         let mut seen = state.clone();
         docs(&mut seen);

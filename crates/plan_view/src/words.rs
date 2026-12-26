@@ -1,4 +1,5 @@
 use agent_hub_client::{Base, Branch, BranchState, Plan, PlanState, Standing, StepKind, StepState};
+use agent_hub_store::merging_in_words;
 
 use crate::tree::{Mark, Tree, TreeBranch, TreeStep};
 
@@ -100,6 +101,9 @@ pub(crate) fn branch_name(branch: &TreeBranch) -> String {
 
 /// How a branch goes: the line at the bottom of its card.
 pub(crate) fn branch_line(branch: &TreeBranch, tree: &Tree) -> String {
+    if let Some(merging) = merging_in_words(&branch.branch) {
+        return in_one_line(&merging);
+    }
     match (&branch.branch.state, branch.standing) {
         (_, Standing::NeedsYou) => {
             let mut steps = branch.steps.iter();
@@ -182,7 +186,8 @@ fn only_to_merge(plan: &Plan) -> usize {
     let open = open.filter(|branch| plan.state == PlanState::Running && !branch.state.is_over());
     let is_ready = |branch: &Branch| matches!(branch.state, BranchState::Ready { .. });
     match open.clone().all(is_ready) {
-        true => open.count(),
+        // One whose merge is on its way or was refused says so itself.
+        true => open.filter(|branch| branch.merging().is_none()).count(),
         false => 0,
     }
 }
@@ -231,6 +236,8 @@ pub(crate) fn in_one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use agent_hub_client::{Merging, Refusal};
+
     use super::*;
     use crate::example::{Example, example_project};
 
@@ -253,9 +260,7 @@ mod tests {
         let mut plan = example_project(Example::Running).plans.remove(0);
         assert_eq!(to_merge([&plan]), None);
         for branch in &mut plan.branches {
-            branch.state = BranchState::Ready {
-                summary: String::new(),
-            };
+            branch.state = BranchState::ready("");
         }
         assert_eq!(to_merge([&plan]).as_deref(), Some("3 branches to merge"));
         let still_works = example_project(Example::Running).plans.remove(0);
@@ -269,6 +274,14 @@ mod tests {
         };
         plan.branches[1].state = BranchState::Dropped;
         assert_eq!(to_merge([&plan]).as_deref(), Some("1 branch to merge"));
+        plan.branches[2].state = BranchState::Ready {
+            summary: String::new(),
+            merging: Some(Merging::Refused(Refusal {
+                reason: "it fails".into(),
+                printed: None,
+            })),
+        };
+        assert_eq!(to_merge([&plan]), None);
         plan.branches[2].state = BranchState::Merged {
             summary: String::new(),
             commit: None,

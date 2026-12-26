@@ -45,7 +45,7 @@ impl Recipe for Codex {
 
     fn start(&self, assignment: &Assignment) -> Result<Start> {
         let others = match assignment.role {
-            Some(role) if !role.may_change_files() => configured_servers(assignment)?,
+            Some(role) if role.is_in_a_plan() => configured_servers(assignment)?,
             _ => Vec::new(),
         };
         line(assignment, &others)
@@ -90,8 +90,8 @@ impl Recipe for Codex {
     }
 }
 
-/// `others` are the tool servers of the user, which a role that may not write
-/// does not get: one of them could write for it.
+/// `others` are the tool servers of the user, which nobody in a plan gets: one of
+/// them could write for a role that may not, and all of them take room.
 pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> {
     let role = assignment.role;
     let may_write = role.is_none_or(Role::may_change_files);
@@ -105,19 +105,13 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
         Some(Role::Solo) | None => {}
         Some(_) => {
             words.extend(
-                [
-                    "--sandbox",
-                    "read-only",
-                    "--ask-for-approval",
-                    "never",
-                    "--disable",
-                    "apps",
-                    "--disable",
-                    "plugins",
-                ]
-                .map(str::to_owned),
+                ["--sandbox", "read-only", "--ask-for-approval", "never"].map(str::to_owned),
             );
         }
+    }
+    let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
+    if is_in_a_plan {
+        words.extend(["--disable", "apps", "--disable", "plugins"].map(str::to_owned));
     }
 
     let mut set = |setting: String| words.extend(["--config".to_owned(), setting]);
@@ -191,7 +185,7 @@ fn servers(
     // takes those tools away. Listing, reading, waiting for, naming and
     // archiving threads stay: no setting removes them, and none of them changes
     // a file or starts an agent.
-    if !matches!(assignment.role, None | Some(Role::Solo)) {
+    if assignment.role.is_some_and(Role::is_in_a_plan) {
         servers.insert(
             "codex_tui".to_owned(),
             "{command=\"none\",enabled=false}".to_owned(),

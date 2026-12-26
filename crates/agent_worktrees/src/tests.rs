@@ -2,6 +2,7 @@ mod merging;
 mod pushing;
 mod removing;
 mod starting;
+mod trying;
 mod working;
 
 use std::fs;
@@ -72,7 +73,7 @@ impl Project {
     }
 
     fn merge(&self, branch: &BranchPlace) -> Result<Merged> {
-        block_on(self.repository.merge(branch, "Merge it"))
+        block_on(self.repository.merge(branch, "Merge it", None))
     }
 
     /// One step that writes a file, from its start until it is gone.
@@ -237,7 +238,7 @@ fn everything_goes_on_after_the_project_was_renamed() {
     block_on(repository.accept(&branch, &step, "The API")).unwrap();
     block_on(repository.remove_step(&branch, &step)).unwrap();
     assert!(matches!(
-        block_on(repository.merge(&branch, "Merge it")).unwrap(),
+        block_on(repository.merge(&branch, "Merge it", None)).unwrap(),
         Merged::Done(_)
     ));
     block_on(repository.remove_branch(&branch)).unwrap();

@@ -35,6 +35,10 @@ const HOOK_SECONDS: u64 = 600;
 /// It cuts what a hook tells it after 10,000 characters.
 const TOLD_BY_A_HOOK: usize = 9_500;
 
+/// How many characters the list of skills may take in a plan. All of them stay in it
+/// by name, but describing each one costs more than the task of a small step.
+const SKILLS_LIST: &str = "3000";
+
 /// Its tools that reach the user's other sessions, here or in the cloud.
 const OTHER_SESSIONS: [&str; 5] = [
     "SendMessage",
@@ -42,6 +46,18 @@ const OTHER_SESSIONS: [&str; 5] = [
     "RemoteTrigger",
     "SendToProject",
     "SendToProjectContext",
+];
+
+/// Its tools that have no place in a step: publishing pages, waking itself up later,
+/// and asking the user past the branch manager. Each request carries what they are,
+/// and that of `Artifact` alone is longer than everything else in it.
+const NOT_FOR_A_STEP: [&str; 6] = [
+    "Artifact",
+    "ArtifactComments",
+    "ArtifactData",
+    "AskUserQuestion",
+    "CronCreate",
+    "ScheduleWakeup",
 ];
 
 #[derive(Debug)]
@@ -94,6 +110,9 @@ impl Recipe for Claude {
             "command": path_text(&assignment.tools.program)?,
             "args": [],
             "env": environment(assignment),
+            // It hides the tools of a server until the model looks for them. Calls
+            // to hand in work were wrong as often as one in eight because of that.
+            "alwaysLoad": true,
         });
         push("--mcp-config", path_text(&tools)?);
         files.push((
@@ -106,9 +125,17 @@ impl Recipe for Claude {
             Some(role) if !role.may_change_files() => sandbox(assignment)?,
             _ => hooks(assignment)?,
         };
+        let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
+        if is_in_a_plan {
+            settings["env"] = json!({ "SLASH_COMMAND_TOOL_CHAR_BUDGET": SKILLS_LIST });
+        }
         let mut readable = Vec::new();
         if let Some(folders) = branch_folders(assignment) {
             readable.push(reading(&folders.join("**"))?);
+        }
+        // That of a worktree is in the project, so outside of what it may read.
+        if let Some(git) = git_directories(assignment.folder).pop() {
+            readable.push(reading(&git.join("**"))?);
         }
 
         let mut when_opened = vec![when_opened(&conversations_path(assignment.session))?];
@@ -136,14 +163,16 @@ impl Recipe for Claude {
             .collect::<Vec<_>>();
         push("--allowedTools", allowed.join(","));
         // Without it the user's own servers and connectors would be there, and a
-        // way around the plan with them.
-        if role.is_some_and(|role| !role.may_change_files()) {
+        // way around the plan with them. They also fill up what it can remember.
+        if is_in_a_plan {
             words.push("--strict-mcp-config".to_owned());
             // The browser tools are built in and not left out by that.
             words.push("--no-chrome".to_owned());
-        }
-        if !matches!(role, None | Some(Role::Solo)) {
-            words.extend(["--disallowedTools".to_owned(), OTHER_SESSIONS.join(",")]);
+            let mut left_out = OTHER_SESSIONS.to_vec();
+            if role == Some(Role::Writer) {
+                left_out.extend(NOT_FOR_A_STEP);
+            }
+            words.extend(["--disallowedTools".to_owned(), left_out.join(",")]);
         }
         if let Some(message) = assignment.message {
             words.extend(["--".to_owned(), message.to_owned()]);

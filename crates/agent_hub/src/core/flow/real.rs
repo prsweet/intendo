@@ -150,3 +150,53 @@ fn a_folder_that_a_replaced_hub_never_heard_of_goes_when_the_next_one_starts() {
     world.replace_hub();
     assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
 }
+
+#[test]
+fn a_merge_that_breaks_a_check_never_reaches_the_project() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let runs = folder.path().join("runs");
+    let check = format!(
+        "echo ran >> '{}'; test $(ls *.txt | wc -l) -lt 2",
+        runs.display()
+    );
+    let plan = world
+        .propose(vec![
+            branch("pr-1", false, vec![writes("api", Some(&check))]),
+            branch("pr-2", false, vec![writes("docs", Some(&check))]),
+        ])
+        .expect("propose");
+    world.approve(plan);
+    for (name, file) in [("pr-1-api", "api.txt"), ("pr-2-docs", "docs.txt")] {
+        world.writes_file(name, file, "new\n");
+        world.finish(name, "done", None).expect("finish");
+    }
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .expect("runs")
+            .lines()
+            .count()
+    };
+    assert_eq!(count(), 2);
+
+    // Nothing is new in the project, so the check has passed on this very work.
+    world.merge(plan, "pr-1").expect("merge pr-1");
+    assert_eq!(count(), 2);
+
+    // Each passes the check by itself, but not both together.
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    let refused = world.merge(plan, "pr-2").expect_err("refused");
+    assert!(refused.contains("the check of `docs`"), "{refused}");
+    assert_eq!(count(), 3);
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&project, &["status", "--porcelain"]), "");
+    // The project and the branch, but not where it was tried.
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 2);
+
+    world
+        .decide_branch(plan, "pr-2", BranchDecision::MergeUnchecked)
+        .expect("merge in spite of it");
+    assert_eq!(world.core.plan(plan).expect("plan").state, PlanState::Done);
+    assert_eq!(count(), 3);
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+}

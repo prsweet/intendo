@@ -3,11 +3,12 @@
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchDecision, BranchDraft, BranchId, BranchState, ChosenAgent,
-    DecideBranch, DecidePlan, Decision, NewAgent, Plan, PlanId, PlanState, ProposePlan, StepDraft,
-    StepKind, StepState, Tool,
+    DecideBranch, DecidePlan, Decision, Merging, NewAgent, Plan, PlanId, PlanState, ProposePlan,
+    StepDraft, StepKind, StepState, Tool,
 };
 use anyhow::{Context as _, Result, bail};
 
+use super::merging::{first_phase, set_merging};
 use super::records::{Leftover, LeftoverStep, SavedPlan, reviewed_by};
 use super::{Answer, Caller, Core, Effect, Job, Ticket};
 
@@ -249,7 +250,8 @@ impl Core {
         Ok(self.plan(id)?.clone())
     }
 
-    /// Answered with [`Effect::Answer`], for a merge and a push once git is done.
+    /// Answered with [`Effect::Answer`], for a push once git is done. How a merge goes
+    /// is in the state of the branch.
     pub fn decide_branch(
         &mut self,
         caller: &Caller,
@@ -280,37 +282,38 @@ impl Core {
         if found.state.is_over() {
             bail!("{branch} is closed already");
         }
-        let is_merging = self
-            .plans
-            .get(&plan)
-            .and_then(|saved| saved.record(&branch))
-            .is_some_and(|record| record.is_merging);
-        if is_merging {
+        // The user can still think better of it while the checks run.
+        let is_checking = found.merging() == Some(&Merging::Checking);
+        if found.is_merging() && !(is_checking && *caller == Caller::Editor) {
             bail!("{branch} is being merged");
         }
         let ready = || match (&found.state, &found.place) {
-            (BranchState::Ready { summary }, Some(place)) => Ok((summary.clone(), place.clone())),
+            (BranchState::Ready { .. }, Some(place)) => Ok(place.clone()),
             _ => bail!("only a branch that is ready can be merged or pushed"),
         };
         let project_plan_id = project_plan.project.clone();
         let ticket = match decision {
-            BranchDecision::Merge => {
-                let (summary, place) = ready()?;
-                let message = format!("{}\n\n{summary}", found.title);
-                self.change_plan_of(plan, |core, saved| {
+            BranchDecision::Merge | BranchDecision::MergeUnchecked => {
+                ready()?;
+                let is_unchecked = decision == BranchDecision::MergeUnchecked;
+                let phase = first_phase(&found, is_unchecked);
+                self.change_plan_of(plan, |_, saved| {
                     if let Some((_, record)) = saved.branch_mut(&branch) {
-                        record.is_merging = true;
+                        record.forget_obstacles();
                     }
-                    let job = Job::Merge {
-                        branch: place,
-                        message,
-                    };
-                    core.start_job(saved, &branch, None, job)
-                })
-                .context("that plan is gone")?
+                    set_merging(saved, &branch, Some(phase));
+                });
+                self.answer_now(plan)?
+            }
+            BranchDecision::StopMerge => {
+                if !is_checking {
+                    bail!("{branch} is not being checked, so there is nothing to stop");
+                }
+                self.change_plan_of(plan, |_, saved| set_merging(saved, &branch, None));
+                self.answer_now(plan)?
             }
             BranchDecision::Push => {
-                let (_, place) = ready()?;
+                let place = ready()?;
                 let job = Job::Push {
                     branch: place,
                     from: found.from.clone(),
@@ -368,7 +371,6 @@ impl Core {
             manager.agent = None;
         }
         record.talk = Default::default();
-        record.is_merging = false;
         let place = branch.place.take();
         let mut left = Vec::new();
         let mut steps = Vec::new();
@@ -481,29 +483,29 @@ pub(super) fn chosen(branches: &[Branch], choices: &[ChosenAgent]) -> Result<Vec
 /// To its manager, who plans what has to be done. Without one, whoever wrote last
 /// does their step again.
 fn send_branch_back(saved: &mut SavedPlan, id: &BranchId, note: &str) -> Result<()> {
-    let conflicts = saved
-        .record(id)
-        .map(|it| it.conflicts.clone())
-        .unwrap_or_default();
-    let last_writer = saved.record(id).and_then(|it| it.last_writer.clone());
     let (branch, record) = saved.branch_mut(id).context("that branch is gone")?;
     if branch.place.is_none() {
         bail!("{id} has not started, so there is nothing to send back");
     }
     let mut letter = format!("The branch is sent back to you:\n{note}");
-    if !conflicts.is_empty() {
-        let names = conflicts.iter().map(|file| file.display().to_string());
-        letter.push_str(&format!(
-            "\n\nIt could not be merged: it and the project both changed the same lines in {}. \
-             Whoever writes next finds both versions in these files.",
-            names.collect::<Vec<_>>().join(", ")
-        ));
+    if let Some(Merging::Refused(refusal)) = branch.merging() {
+        letter.push_str(&format!("\n\nIt was not merged: {}.", refusal.reason));
+        if let Some(printed) = &refusal.printed {
+            letter.push_str(&format!("\n\n{printed}"));
+        }
+        if !record.conflicts.is_empty() {
+            letter.push_str("\n\nWhoever writes next finds both versions in these files.");
+        } else if record.fails_joined {
+            letter.push_str("\n\nWhoever writes next has what is new in the project too.");
+        }
     }
     if branch.manager.is_some() {
         record.talk.letters.push(letter);
     } else {
-        let step = last_writer
-            .and_then(|id| branch.steps.iter().position(|step| step.draft.id == id))
+        let step = record
+            .last_writer
+            .as_ref()
+            .and_then(|id| branch.steps.iter().position(|step| step.draft.id == *id))
             .or_else(|| branch.steps.len().checked_sub(1))
             .and_then(|index| branch.steps.get_mut(index))
             .context("there is nobody to send it back to")?;

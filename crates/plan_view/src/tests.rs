@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use agent_hub_client::{ProjectState, StepId, StepState};
+use agent_hub_client::{BranchState, Merging, ProjectState, Refusal, StepId, StepState};
 use agent_hub_store::{AgentHubStore, branch_terminal_labels};
 use anyhow::anyhow;
 use gpui::{
@@ -86,6 +86,21 @@ impl<'a> Test<'a> {
             project.set_state(Some(state), cx);
         });
         self.cx.run_until_parked();
+    }
+
+    fn set_merging(&mut self, phase: Merging) {
+        self.change(|state| {
+            if let BranchState::Ready { merging, .. } = &mut state.plans[0].branches[0].state {
+                *merging = Some(phase);
+            }
+        });
+    }
+
+    /// What was decided about branches since the last time.
+    fn decisions(&self) -> Vec<Value> {
+        let calls = self.hub.take_calls().into_iter();
+        let calls = calls.filter(|(method, _)| *method == "plan.decide_branch");
+        calls.map(|(_, call)| call["decision"].clone()).collect()
     }
 
     fn is_shown(&mut self, selector: &'static str) -> bool {
@@ -511,7 +526,7 @@ fn a_branch_manager_deals_with_a_failed_step_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn what_stops_a_merge_can_be_sent_back(cx: &mut TestAppContext) {
+fn a_merge_can_be_stopped_or_sent_back_while_it_is_checked_or_refused(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Ready, cx);
     let events = test.events();
     test.open("sessions");
@@ -524,18 +539,35 @@ fn what_stops_a_merge_can_be_sent_back(cx: &mut TestAppContext) {
         }]
     );
 
-    test.refuse_everything("These files conflict: src/session.rs");
     test.click("merge-branch");
+    assert_eq!(test.decisions(), [json!({"decision": "merge"})]);
+
+    test.set_merging(Merging::Checking);
+    assert!(!test.is_shown("merge-branch"));
+    test.click("stop-merge");
+    test.click("merge-unchecked");
+    let decided = ["stop_merge", "merge_unchecked"];
+    assert_eq!(test.decisions(), decided.map(|it| json!({"decision": it})));
+
+    test.set_merging(Merging::Refused(Refusal {
+        reason: "both changed the same lines in src/session.rs".into(),
+        printed: None,
+    }));
     assert!(test.is_shown("failure"));
-    test.accept_everything();
-    test.click("send-failure-back");
+    assert!(!test.is_shown("merge-unchecked"), "it can't be merged");
+    test.click("send-refusal-back");
     test.press("enter");
-    let calls = test.hub.take_calls();
-    assert_eq!(calls[0].0, "plan.decide_branch");
-    assert_eq!(calls[0].1["decision"], json!({"decision": "merge"}));
-    assert_eq!(calls[1].1["decision"]["decision"], "send_back");
-    let note = calls[1].1["decision"]["note"].as_str().unwrap();
-    assert!(note.contains("src/session.rs"));
+    let decisions = test.decisions();
+    assert_eq!(decisions[0]["decision"], "send_back");
+}
+
+#[gpui::test]
+fn the_user_can_merge_in_spite_of_a_check(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::NotMerged, cx);
+    test.open("sessions");
+    assert!(test.is_shown("failure"));
+    test.click("merge-unchecked");
+    assert_eq!(test.decisions(), [json!({"decision": "merge_unchecked"})]);
 }
 
 #[gpui::test]

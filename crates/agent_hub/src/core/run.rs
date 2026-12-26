@@ -39,6 +39,7 @@ impl Core {
 
     pub(super) fn advance_plans(&mut self, now_ms: u64) {
         self.stop_dead_checks();
+        self.stop_dead_trials();
         let active = self
             .plans
             .iter()
@@ -79,20 +80,8 @@ impl Core {
             }
             return;
         };
-        if saved.record(id).is_some_and(|record| record.is_merging) {
-            let summary = match &branch.state {
-                BranchState::Ready { summary } => summary.as_str(),
-                _ => "",
-            };
-            let message = format!("{}\n\n{summary}", branch.title);
-            let job = Job::Merge {
-                branch: place,
-                message,
-            };
-            if !self.has_job(saved.plan.id, id, None) {
-                self.start_job(saved, id, None, job);
-            }
-            return;
+        if branch.is_merging() {
+            return self.go_on_merging(saved, &branch, place);
         }
         self.appoint_manager(saved, id, now_ms);
         let mut steps = branch
@@ -118,9 +107,8 @@ impl Core {
                 .steps
                 .iter()
                 .filter_map(|step| Some(format!("{}: {}", step.draft.title, step.state.answer()?)));
-            branch.state = BranchState::Ready {
-                summary: answers.collect::<Vec<_>>().join("\n\n"),
-            };
+            let summary = answers.collect::<Vec<_>>().join("\n\n");
+            branch.state = BranchState::ready(summary);
         }
     }
 

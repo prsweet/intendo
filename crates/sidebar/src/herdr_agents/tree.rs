@@ -1,7 +1,7 @@
 //! The rows for the project manager and the branches of a project.
 
 use agent_hub_client::{Agent, Branch, BranchState, Plan, PlanState, ProjectState, StepState};
-use agent_hub_store::need_in_words;
+use agent_hub_store::{merging_in_words, need_in_words};
 
 use super::*;
 
@@ -115,7 +115,9 @@ fn detail(plan: &Plan, branch: &Branch, state: &ProjectState) -> Option<String> 
                 _ => format!("{done} of {total} steps done"),
             }))
         }
-        BranchState::Ready { .. } => Some("Ready to look at and merge".into()),
+        BranchState::Ready { .. } => {
+            merging_in_words(branch).or_else(|| Some("Ready to look at and merge".into()))
+        }
         BranchState::Failed { reason } => Some(reason.clone()),
         BranchState::Merged { .. } | BranchState::Dropped => None,
     }

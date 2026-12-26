@@ -1,8 +1,8 @@
 use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchState,
-    InstalledCli, Limit, Model, Need, NewAgent, Outcome, Overlap, Party, Plan, PlanId, PlanState,
-    ProjectState, Request, RequestId, Role, SavedAgent, SavedTeam, Seat, StepDraft, StepId,
-    StepKind, StepState, Tool, Typical,
+    InstalledCli, Limit, Merging, Model, Need, NewAgent, Outcome, Overlap, Party, Plan, PlanId,
+    PlanState, ProjectState, Refusal, Request, RequestId, Role, SavedAgent, SavedTeam, Seat,
+    StepDraft, StepId, StepKind, StepState, Tool, Typical,
 };
 use serde_json::{Value, json};
 
@@ -779,9 +779,29 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
          There is nothing for you to do now. End your turn: you get a message when there is."
     );
 
+    let long = "word ".repeat(200);
+    plan.branches[0].steps[0].state = StepState::Done {
+        answer: long.clone(),
+    };
+    let step = &plan.branches[0].steps[0];
+    assert!(reports::report_step(step, &[]).ends_with(&long));
+    let short = reports::report_branch(plan.id, &plan.branches[0], &[]);
+    assert!(short.contains("word …\n"), "{short}");
+    assert!(short.contains("call check_branch with its step"), "{short}");
+    assert!(short.len() < long.len(), "{short}");
+
     plan.branches[0].state = BranchState::Ready {
         summary: "All there".into(),
+        merging: Some(Merging::Refused(Refusal {
+            reason: "a check does not pass".into(),
+            printed: None,
+        })),
     };
+    let report = reports::report_plan(&plan, &[], tools);
+    let refused = "Nothing was merged: a check does not pass\n";
+    assert!(report.contains(refused), "{report}");
+
+    plan.branches[0].state = BranchState::ready("All there");
     let report = reports::report_plan(&plan, &[], tools);
     assert!(
         report.contains("- pr-1, \"One\": ready. All there\n"),

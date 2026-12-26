@@ -102,6 +102,12 @@ impl Role {
         matches!(self, Self::Writer | Self::Solo)
     }
 
+    /// Whether somebody leads it, up to the user who approved the plan. Such an agent
+    /// has our tools and none that the user has set up for their own agents.
+    pub fn is_in_a_plan(self) -> bool {
+        self != Self::Solo
+    }
+
     /// Whether it plans the work of others and does none itself.
     pub fn is_manager(self) -> bool {
         matches!(self, Self::ProjectManager | Self::BranchManager)

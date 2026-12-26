@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use agent_hub_client::{
-    Agent, Branch, BranchId, BranchState, Overlap, Plan, PlanId, PlanState, ProjectChange,
+    Agent, Branch, BranchId, BranchState, Merging, Overlap, Plan, PlanId, PlanState, ProjectChange,
     ProjectState, SavedAgent, Standing,
 };
 use collections::HashSet;
@@ -27,6 +27,8 @@ pub enum ProjectAgentsEvent {
     AgentNeedsUser(String),
     /// The user can look at this branch and merge it.
     BranchReady(PlanId, BranchId),
+    /// The user wanted to merge this branch, and nothing was merged.
+    MergeRefused(PlanId, BranchId),
     /// Nobody but the user can get this branch going again.
     BranchFailed(PlanId, BranchId),
 }
@@ -147,6 +149,7 @@ impl ProjectAgents {
 
 fn news_of_plans(previous: &ProjectState, current: &ProjectState) -> Vec<ProjectAgentsEvent> {
     let is_ready = |branch: &Branch| matches!(branch.state, BranchState::Ready { .. });
+    let is_refused = |branch: &Branch| matches!(branch.merging(), Some(Merging::Refused(_)));
     // Without the agents: one that needs the user is news of its own.
     let has_failed =
         |plan: &Plan, branch: &Branch| branch.standing(plan.id, &[]) == Standing::Failed;
@@ -164,6 +167,9 @@ fn news_of_plans(previous: &ProjectState, current: &ProjectState) -> Vec<Project
             if is_ready(branch) && !before.is_some_and(is_ready) {
                 news.push(ProjectAgentsEvent::BranchReady(plan.id, branch.id.clone()));
             }
+            if is_refused(branch) && !before.is_some_and(is_refused) {
+                news.push(ProjectAgentsEvent::MergeRefused(plan.id, branch.id.clone()));
+            }
             if has_failed(plan, branch) && !before.is_some_and(|before| has_failed(plan, before)) {
                 news.push(ProjectAgentsEvent::BranchFailed(plan.id, branch.id.clone()));
             }
@@ -177,8 +183,8 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use agent_hub_client::{
-        AgentChoice, AgentStatus, Base, BranchDraft, Change, Need, Party, PlanChange, StepDraft,
-        StepId, StepKind, StepState,
+        AgentChoice, AgentStatus, Base, BranchDraft, Change, Need, Party, PlanChange, Refusal,
+        StepDraft, StepId, StepKind, StepState,
     };
     use gpui::{AppContext as _, Entity, TestAppContext};
 
@@ -348,11 +354,22 @@ mod tests {
         plan.branches[0].steps[0].state = StepState::Done {
             answer: "ok".into(),
         };
-        plan.branches[0].state = BranchState::Ready {
-            summary: "ok".into(),
-        };
-        let ready = [ProjectAgentsEvent::BranchReady(plan.id, branch)];
+        plan.branches[0].state = BranchState::ready("ok");
+        let ready = [ProjectAgentsEvent::BranchReady(plan.id, branch.clone())];
         assert_eq!(news(&plan), ready);
+
+        let merging = |merging| BranchState::Ready {
+            summary: "ok".into(),
+            merging: Some(merging),
+        };
+        plan.branches[0].state = merging(Merging::Checking);
+        assert_eq!(news(&plan), []);
+        plan.branches[0].state = merging(Merging::Refused(Refusal {
+            reason: "a check failed".into(),
+            printed: None,
+        }));
+        let refused = [ProjectAgentsEvent::MergeRefused(plan.id, branch)];
+        assert_eq!(news(&plan), refused);
 
         plan.change = Some(PlanChange {
             by: plan.by.clone(),

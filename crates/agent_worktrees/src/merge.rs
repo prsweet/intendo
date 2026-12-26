@@ -17,19 +17,34 @@ use crate::start::names_like;
 const UNFINISHED_LIMIT: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
-pub async fn merge(root: &Path, branch: &BranchPlace, message: &str) -> Result<Merged> {
-    let git = Git::with_our_rules(root);
+/// What a merge has to do, found out without changing anything.
+pub enum Planned {
+    NothingLeft,
+    /// These files have changes of both sides in the same lines.
+    Conflict(Vec<PathBuf>),
+    Join {
+        /// The last commit of what it is merged into.
+        into: String,
+        /// The last commit of the branch.
+        work: String,
+        /// The files that both together result in.
+        tree: String,
+    },
+}
+
+/// Fails if git would refuse the merge.
+pub async fn planned(git: &Git<'_>, branch: &BranchPlace) -> Result<Planned> {
     let Some(work) = git.find_tip(&branch.git_branch).await? else {
         // Both only go once the branch is merged, so this is a second time.
         if !branch.folder.exists() {
-            return Ok(Merged::Done(None));
+            return Ok(Planned::NothingLeft);
         }
         bail!("there is no git branch `{}` any more", branch.git_branch);
     };
-    let unfinished_in = wait_for_the_same_merge(&git, branch, &work).await?;
+    let unfinished_in = wait_for_the_same_merge(git, branch, &work).await?;
     let into = git.tip(&branch.into).await?;
     if git.is_in(&work, &into).await? {
-        return Ok(Merged::Done(None));
+        return Ok(Planned::NothingLeft);
     }
     if let Some(folder) = unfinished_in {
         bail!(
@@ -40,22 +55,41 @@ pub async fn merge(root: &Path, branch: &BranchPlace, message: &str) -> Result<M
     }
     let tree = match git.join(&into, &work).await? {
         Joined::Tree(tree) => tree,
-        Joined::Conflict(files) => return Ok(Merged::Conflict(files)),
+        Joined::Conflict(files) => return Ok(Planned::Conflict(files)),
     };
-    let checked_out = git
-        .worktrees()
-        .await?
-        .into_iter()
-        .find(|worktree| worktree.git_branch.as_ref() == Some(&branch.into));
-    match checked_out {
-        Some(worktree) => {
-            let folder = &worktree.folder;
-            ensure_not_in_the_way(folder, &into, &tree).await?;
-            merge_in(folder, branch, message).await?;
-        }
+    if let Some(folder) = checked_out_in(git, branch).await? {
+        ensure_not_in_the_way(&folder, &into, &tree).await?;
+    }
+    Ok(Planned::Join { into, work, tree })
+}
+
+pub async fn merge(
+    root: &Path,
+    branch: &BranchPlace,
+    message: &str,
+    onto: Option<&str>,
+) -> Result<Merged> {
+    let git = Git::with_our_rules(root);
+    let into = match planned(&git, branch).await? {
+        Planned::NothingLeft => return Ok(Merged::Done(None)),
+        Planned::Conflict(files) => return Ok(Merged::Conflict(files)),
+        Planned::Join { into, .. } => into,
+    };
+    if onto.is_some_and(|onto| onto != into) {
+        return Ok(Merged::Moved);
+    }
+    match checked_out_in(&git, branch).await? {
+        Some(folder) => merge_in(&folder, branch, message).await?,
         None => merge_aside(&git, branch, &into, message).await?,
     }
     Ok(Merged::Done(Some(git.tip(&branch.into).await?)))
+}
+
+/// The folder that has what the branch is merged into.
+async fn checked_out_in(git: &Git<'_>, branch: &BranchPlace) -> Result<Option<PathBuf>> {
+    let mut worktrees = git.worktrees().await?.into_iter();
+    let found = worktrees.find(|worktree| worktree.git_branch.as_ref() == Some(&branch.into));
+    Ok(found.map(|worktree| worktree.folder))
 }
 
 /// Waits while this very merge is under way: the git of a program that has died
@@ -65,18 +99,14 @@ async fn wait_for_the_same_merge(
     branch: &BranchPlace,
     work: &str,
 ) -> Result<Option<PathBuf>> {
-    let worktrees = git.worktrees().await?;
-    let Some(worktree) = worktrees
-        .into_iter()
-        .find(|worktree| worktree.git_branch.as_ref() == Some(&branch.into))
-    else {
+    let Some(folder) = checked_out_in(git, branch).await? else {
         return Ok(None);
     };
-    let there = Git::with_users_rules(&worktree.folder);
+    let there = Git::with_users_rules(&folder);
     let deadline = Instant::now() + UNFINISHED_LIMIT;
     while is_under_way(&there, branch, work).await? {
         if Instant::now() >= deadline {
-            return Ok(Some(worktree.folder));
+            return Ok(Some(folder));
         }
         #[expect(
             clippy::disallowed_methods,

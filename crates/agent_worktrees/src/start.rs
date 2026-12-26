@@ -11,7 +11,7 @@ use crate::{StepPlace, include};
 
 const LONGEST_NAME: usize = 40;
 /// Among the folders of the branches. None of those begins with a dot.
-const ASIDE: &str = ".builds";
+pub const ASIDE: &str = ".builds";
 
 pub async fn start_branch(
     root: &Path,
@@ -46,7 +46,7 @@ pub async fn start_branch(
             git.run(["config", &start_setting, &start]).await?;
             git.run(["config", &into_setting, &into]).await?;
             let aside = worktrees.join(ASIDE).join(&name);
-            make_folder(root, aside, &folder, &git_branch, &start).await?;
+            make_folder(root, aside, &folder, Some(&git_branch), &start).await?;
             (start, into)
         };
         include::copy(root, &folder).await?;
@@ -90,7 +90,7 @@ pub async fn start_step(root: &Path, branch: &BranchPlace, id: &str) -> Result<S
             git.run(["config", &made_for, id]).await?;
             let aside = beside.with_file_name(ASIDE);
             let aside = aside.join(git_branch.replace('/', "-"));
-            make_folder(root, aside, &folder, &git_branch, &start).await?;
+            make_folder(root, aside, &folder, Some(&git_branch), &start).await?;
         }
         include::copy(root, &folder).await?;
         return Ok(StepPlace { folder, git_branch });
@@ -191,19 +191,24 @@ async fn join_all(
     Ok(start)
 }
 
-/// `aside`: where a copy of what was built waits for the folder.
-async fn make_folder(
+/// `aside`: where a copy of what was built waits for the folder. `git_branch`: the
+/// new one that is checked out there, or none for a folder that nobody commits in.
+pub async fn make_folder(
     root: &Path,
     aside: PathBuf,
     folder: &Path,
-    git_branch: &str,
+    git_branch: Option<&str>,
     start: &str,
 ) -> Result<()> {
     let builds = Builds::copy(root, aside).await;
-    let folder_text = folder.as_os_str();
-    let arguments = ["worktree", "add", "--quiet", "-b", git_branch].map(AsRef::as_ref);
+    let mut arguments = vec!["worktree", "add", "--quiet"];
+    match git_branch {
+        Some(git_branch) => arguments.extend(["-b", git_branch]),
+        None => arguments.push("--detach"),
+    }
+    let place = [folder.as_os_str(), start.as_ref()];
     Git::with_our_rules(root)
-        .run(arguments.into_iter().chain([folder_text, start.as_ref()]))
+        .run(arguments.into_iter().map(AsRef::as_ref).chain(place))
         .await
         .with_context(|| format!("making {}", folder.display()))?;
     builds.move_into(folder).await;

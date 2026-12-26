@@ -12,7 +12,6 @@ use util::process::Child;
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const LINES: usize = 200;
 
-/// `stopped` ends the check once its sender is dropped.
 /// What a shell knows without looking for a program.
 const BUILT_IN: &[&str] = &[
     ".", ":", "!", "[", "[[", "{", "case", "cd", "command", "echo", "eval", "exec", "exit",
@@ -44,6 +43,7 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
+/// `stopped` ends the check once its sender is dropped.
 pub async fn run(
     directory: &Path,
     command: &str,

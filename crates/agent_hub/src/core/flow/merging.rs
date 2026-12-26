@@ -1,0 +1,162 @@
+//! What happens between the user's word and the merge.
+
+use super::*;
+
+/// A branch that is ready, with a step that has a check.
+fn ready(manager: bool) -> (World, PlanId) {
+    let mut world = World::new();
+    let steps = vec![writes("api", Some("cargo test"))];
+    let plan = world
+        .propose(vec![branch("pr-1", manager, steps)])
+        .expect("propose");
+    world.approve(plan);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    if manager {
+        world.finish("pr-1", "all there", None).expect("finish");
+    }
+    (world, plan)
+}
+
+fn failed(printed: &str) -> Trial {
+    Trial::Failed {
+        check: StepCheck {
+            step: StepId("api".into()),
+            command: "cargo test".into(),
+        },
+        printed: printed.into(),
+    }
+}
+
+impl World {
+    /// What was done to merge, in order.
+    fn merge_jobs(&self) -> Vec<&'static str> {
+        let jobs = self.jobs.iter();
+        let jobs = jobs.filter_map(|job| match job {
+            Job::TryMerge { .. } => Some("try"),
+            Job::Merge { onto: Some(_), .. } => Some("merge what was tried"),
+            Job::Merge { onto: None, .. } => Some("merge"),
+            _ => None,
+        });
+        jobs.collect()
+    }
+
+    fn merging(&self, plan: PlanId) -> Option<Merging> {
+        let plan = self.core.plan(plan).expect("plan");
+        plan.branches[0].merging().cloned()
+    }
+}
+
+#[test]
+fn a_branch_is_tried_before_it_is_merged_and_again_if_the_project_has_news() {
+    let (mut world, plan) = ready(false);
+    world.merges = [Merge::Moved].into();
+    world.merge(plan, "pr-1").expect("merged");
+    let tried = ["try", "merge what was tried"];
+    assert_eq!(world.merge_jobs(), [tried, tried].concat());
+    let passed = world.jobs.iter().find_map(|job| match job {
+        Job::TryMerge { passed, .. } => passed.clone(),
+        _ => None,
+    });
+    assert_eq!(passed.as_deref(), Some("cargo test"));
+}
+
+#[test]
+fn a_branch_without_checks_is_merged_at_once() {
+    let mut world = World::new();
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![writes("api", None)])])
+        .expect("propose");
+    world.approve(plan);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    world.merge(plan, "pr-1").expect("merged");
+    assert_eq!(world.merge_jobs(), ["merge"]);
+}
+
+#[test]
+fn a_check_that_fails_on_the_result_goes_back_with_what_it_printed_and_what_is_new() {
+    let (mut world, plan) = ready(true);
+    world.trials = [failed("two tests failed")].into();
+    let refused = world.merge(plan, "pr-1").expect_err("refused");
+    assert!(refused.contains("the check of `api`"), "{refused}");
+    assert_eq!(world.merge_jobs(), ["try"]);
+    let Some(Merging::Refused(refusal)) = world.merging(plan) else {
+        panic!("not refused");
+    };
+    assert_eq!(refusal.printed.as_deref(), Some("two tests failed"));
+
+    let note = "Please sort it out".into();
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
+        .expect("send back");
+    assert_eq!(world.state(plan, "pr-1"), BranchState::Working);
+    let manager = world.address_of("pr-1");
+    let told = world.typed_to(&manager);
+    assert!(
+        told.contains("Please sort it out") && told.contains("two tests failed"),
+        "{told}"
+    );
+    let steps = ChangeBranch {
+        steps: vec![writes("api", Some("cargo test")), writes("join", None)],
+        why: "The tests fail with what is new".into(),
+    };
+    world
+        .core
+        .change_branch(&Caller::Agent(manager), steps, world.now_ms)
+        .expect("plan");
+    world.settle();
+    let brought_in = world.jobs.iter().rev().find_map(|job| match job {
+        Job::StartStep { id, bring_in, .. } if id == "join" => bring_in.clone(),
+        _ => None,
+    });
+    assert_eq!(brought_in.as_deref(), Some("main"));
+}
+
+#[test]
+fn the_user_can_stop_the_checks_of_a_merge() {
+    let (mut world, plan) = ready(true);
+    world.holds = |job| matches!(job, Job::TryMerge { .. });
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Merge)
+        .expect("merge");
+    assert_eq!(world.merging(plan), Some(Merging::Checking));
+    assert_refused(world.finish("pr-1", "even more", None), "is being merged");
+
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::StopMerge)
+        .expect("stop");
+    assert_eq!(world.stopped, world.held);
+    let passed = Trial::Passed {
+        onto: Some("abc".into()),
+    };
+    let late = Ok(Done::Tried(passed));
+    world.core.done(world.held[0], late, world.now_ms);
+    world.settle();
+    assert_eq!(world.merging(plan), None);
+    assert_eq!(world.merge_jobs(), ["try"]);
+    assert_refused(
+        world.decide_branch(plan, "pr-1", BranchDecision::StopMerge),
+        "nothing to stop",
+    );
+}
+
+#[test]
+fn the_user_can_merge_without_waiting_for_the_checks() {
+    let (mut world, plan) = ready(false);
+    world.holds = |job| matches!(job, Job::TryMerge { .. });
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Merge)
+        .expect("merge");
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::MergeUnchecked)
+        .expect("merge anyway");
+    assert_eq!(world.stopped, world.held);
+    assert_eq!(world.merge_jobs(), ["try"], "its folder is still in use");
+    let stopped = Err("the check was stopped".to_owned());
+    world.core.done(world.held[0], stopped, world.now_ms);
+    world.settle();
+    assert_eq!(world.merge_jobs(), ["try", "merge"]);
+    assert!(matches!(
+        world.state(plan, "pr-1"),
+        BranchState::Merged { .. }
+    ));
+}

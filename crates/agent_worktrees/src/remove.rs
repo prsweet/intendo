@@ -6,7 +6,7 @@ use agent_hub_client::BranchPlace;
 use anyhow::{Context as _, Result, bail};
 
 use crate::git::{Git, Joined, reference};
-use crate::{StepPlace, work};
+use crate::{StepPlace, trial, work};
 
 pub async fn remove_step(root: &Path, branch: &BranchPlace, step: &StepPlace) -> Result<()> {
     let git = Git::with_our_rules(root);
@@ -60,6 +60,7 @@ async fn keep(git: &Git<'_>, folder: &Path, commit: &str) -> Result<()> {
 
 pub async fn remove_branch(root: &Path, branch: &BranchPlace) -> Result<()> {
     let git = Git::with_our_rules(root);
+    trial::end(root, branch).await?;
     clear_folder(&git, &branch.folder, &branch.git_branch).await?;
     remove_git_branch(&git, &branch.git_branch, &branch.into).await?;
     if let Some(around) = branch.folder.parent()
@@ -182,6 +183,20 @@ pub async fn remove_folder(git: &Git<'_>, folder: &Path) -> Result<()> {
             .with_context(|| format!("removing {}", folder.display()))?;
     }
     forget_folder(git, folder).await
+}
+
+/// Removes a worktree with everything in it, if it is there.
+pub async fn throw_away(git: &Git<'_>, folder: &Path) -> Result<()> {
+    if folder.exists() {
+        smol::fs::remove_dir_all(folder)
+            .await
+            .with_context(|| format!("removing {}", folder.display()))?;
+    }
+    let worktrees = git.worktrees().await?;
+    if worktrees.iter().any(|worktree| worktree.folder == folder) {
+        forget_folder(git, folder).await?;
+    }
+    Ok(())
 }
 
 async fn forget_folder(git: &Git<'_>, folder: &Path) -> Result<()> {

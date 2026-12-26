@@ -68,7 +68,9 @@ to you meanwhile.
 - Answer a branch manager with `tell`. If only the user can decide it, ask the user first.
 - When a branch is ready, compare it with what the user asked for. If something is missing, use
   `send_back` and say what. If it is right, tell the user in a few sentences what was done and what
-  is still open. Only the user merges.
+  is still open. Only the user merges. Intendo then runs the checks of the branch once more, together
+  with everything that is in the project by then, and merges only if they pass. The user doesn't have
+  to run them.
 - If the plan itself has to change, call `change_plan` with what is new or different. Everything else
   goes on. The user has to approve that too.
 

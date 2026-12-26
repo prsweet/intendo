@@ -2,13 +2,13 @@
 
 use std::path::PathBuf;
 
-use agent_hub_client::{BranchId, BranchState, PlanState, StepId, StepState};
+use agent_hub_client::{BranchId, BranchState, PlanState, StepId, StepKind, StepState};
 use agent_worktrees::BroughtIn;
 
 use super::handover::{check_failed, fail_step, set_stage};
 use super::records::{Handover, Leftover, LeftoverStep, Needs, SavedPlan, Stage, reviews_of};
 use super::run::{Running, names_of};
-use super::{Answer, Core, Done, Effect, Job, Merge, Ticket};
+use super::{Answer, Core, Done, Effect, Job, Ticket};
 
 impl Core {
     /// A job is over. An error is what a person should read about it.
@@ -39,7 +39,8 @@ impl Core {
                 let branch = branch.clone();
                 has_step_folder(saved, id, step, branch, is_running, result);
             }
-            (Job::Merge { .. }, _) => self.has_merged(saved, ticket, id, result),
+            (Job::TryMerge { .. }, _) => self.has_tried(saved, id, result),
+            (Job::Merge { .. }, _) => self.has_merged(saved, id, result),
             (Job::Push { .. }, _) => self.has_pushed(saved, ticket, id, result),
             (Job::RemoveStep { .. } | Job::RemoveBranch { .. }, step) => {
                 if let Err(error) = result {
@@ -85,40 +86,6 @@ impl Core {
             Err(reason) => branch.state = BranchState::Failed { reason },
             Ok(other) => log::error!("a folder for {id} came back as {other:?}"),
         }
-    }
-
-    fn has_merged(
-        &mut self,
-        saved: &mut SavedPlan,
-        ticket: Ticket,
-        id: &BranchId,
-        result: Result<Done, String>,
-    ) {
-        let answer = match result {
-            Ok(Done::Merged(Merge::Done(commit))) => {
-                merged(saved, id, commit);
-                let project = saved.plan.project.clone();
-                self.user_did(&project, format!("The user merged `{id}`."));
-                Ok(())
-            }
-            Ok(Done::Merged(Merge::Conflict(files))) => {
-                let names = names_of(&files);
-                if let Some((_, record)) = saved.branch_mut(id) {
-                    record.conflicts = files;
-                }
-                Err(format!(
-                    "nothing was merged: the branch and yours both changed the same lines in \
-                     {names}. Send it back to have that sorted out"
-                ))
-            }
-            Ok(other) => Err(format!("the merge came back as {other:?}")),
-            Err(error) => Err(error),
-        };
-        if let Some((_, record)) = saved.branch_mut(id) {
-            record.is_merging = false;
-        }
-        let answer = answer.map(|()| Answer::Plan(saved.plan.clone()));
-        self.effects.push(Effect::Answer(ticket, answer));
     }
 
     fn has_pushed(
@@ -290,10 +257,13 @@ fn accepted(
     };
     step.agent = None;
     step.commit = commit.or(step.commit.take());
+    let passed = match (&step.draft.kind, handover.needs) {
+        (StepKind::Write { check }, Needs::CheckAndReviews) => check.clone(),
+        _ => None,
+    };
     let folder = step.folder.take();
     let git_branch = record.git_branch.take();
-    let joined = record.joins;
-    record.joins = false;
+    let joined = std::mem::take(&mut record.joins);
     record.handover = None;
     record.is_told = false;
     record.talk = Default::default();
@@ -310,36 +280,9 @@ fn accepted(
     }
     if let Some((_, record)) = saved.branch_mut(id) {
         record.last_writer = Some(step_id.clone());
+        record.passed = passed;
         if joined {
-            record.conflicts.clear();
+            record.forget_obstacles();
         }
-    }
-}
-
-/// The branch is in the project. Nothing of it is needed any more.
-fn merged(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>) {
-    let Some((branch, record)) = saved.branch_mut(id) else {
-        return;
-    };
-    let summary = match &mut branch.state {
-        BranchState::Ready { summary } => std::mem::take(summary),
-        _ => String::new(),
-    };
-    branch.state = BranchState::Merged { summary, commit };
-    if let Some(manager) = &mut branch.manager {
-        manager.agent = None;
-    }
-    for step in &mut branch.steps {
-        step.agent = None;
-    }
-    let place = branch.place.take();
-    record.conflicts.clear();
-    record.talk = Default::default();
-    if let Some(place) = place {
-        saved.leftovers.push(Leftover {
-            branch: id.clone(),
-            place,
-            step: None,
-        });
     }
 }

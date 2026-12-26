@@ -31,11 +31,17 @@ pub struct SavedPlan {
 pub(super) struct BranchRecord {
     /// What its folder is called, from when that is being made.
     pub(super) folder_name: Option<String>,
-    pub(super) is_merging: bool,
     /// The files that kept it from being merged. The next one who writes in it gets
     /// both versions of them to sort out.
     pub(super) conflicts: Vec<PathBuf>,
+    /// Whether a check did not pass on it joined with what is new in the project. The
+    /// next one who writes in it gets that too.
+    #[serde(default)]
+    pub(super) fails_joined: bool,
     pub(super) last_writer: Option<StepId>,
+    /// The check that passed on exactly what is in the branch now.
+    #[serde(default)]
+    pub(super) passed: Option<String>,
     /// With its manager.
     pub(super) talk: Talk,
     /// Whether the one who proposed the plan knows how it ended.
@@ -52,7 +58,8 @@ pub(super) struct StepRecord {
     pub(super) handover: Option<Handover>,
     /// Of a review that is done.
     pub(super) verdict: Option<Verdict>,
-    /// Whether it is the one that sorts out [`BranchRecord::conflicts`].
+    /// Whether it is the one that joins the branch with what is new in the project,
+    /// because of [`BranchRecord::conflicts`] or [`BranchRecord::fails_joined`].
     pub(super) joins: bool,
     /// Whether the one who leads the branch knows how it ended.
     pub(super) is_told: bool,
@@ -134,6 +141,19 @@ impl LeftoverStep {
             folder: self.folder.clone(),
             git_branch: self.git_branch.clone(),
         }
+    }
+}
+
+impl BranchRecord {
+    /// Whether something came up when it was to be merged that only shows with what is
+    /// new in the project.
+    pub(super) fn needs_joining(&self) -> bool {
+        !self.conflicts.is_empty() || self.fails_joined
+    }
+
+    pub(super) fn forget_obstacles(&mut self) {
+        self.conflicts.clear();
+        self.fails_joined = false;
     }
 }
 

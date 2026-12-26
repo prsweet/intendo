@@ -50,7 +50,8 @@ Every agent uses up the user's limits.
 
 ## While it runs
 
-- `check_branch` shows how far every step is, and the answers.
+- `check_branch` shows how far every step is and how the answers begin. With `step`, it shows all of
+  one answer.
 - Answer an employee with `tell`.
 - Use `send_back` for a step that is done but not right, and say what is wrong.
 - Call `ask_manager` if you need a decision that you can't make. Then stop: the answer comes to you as

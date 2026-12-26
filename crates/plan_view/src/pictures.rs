@@ -53,6 +53,9 @@ fn pictures() -> Vec<Picture> {
         picture("ready", Example::Ready, |view, cx| {
             open(view, "sessions", None, cx)
         }),
+        picture("not_merged", Example::NotMerged, |view, cx| {
+            open(view, "sessions", None, cx)
+        }),
         picture("merged", Example::Merged, |view, cx| {
             open(view, "sessions", None, cx)
         }),

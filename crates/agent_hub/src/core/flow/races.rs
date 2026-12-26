@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn a_hub_replaced_during_any_job_does_it_again() {
-    let jobs: [(&str, fn(&Job) -> bool); 7] = [
+    let jobs: [(&str, fn(&Job) -> bool); 8] = [
         ("start of the branch", |job| {
             matches!(job, Job::StartBranch { .. })
         }),
@@ -17,6 +17,7 @@ fn a_hub_replaced_during_any_job_does_it_again() {
         ("bringing in", |job| matches!(job, Job::BringIn { .. })),
         ("check", |job| matches!(job, Job::Check { .. })),
         ("accept", |job| matches!(job, Job::Accept { .. })),
+        ("trial", |job| matches!(job, Job::TryMerge { .. })),
         ("merge", |job| matches!(job, Job::Merge { .. })),
     ];
     for (name, holds) in jobs {
@@ -34,16 +35,9 @@ fn a_hub_replaced_during_any_job_does_it_again() {
             world.finish("pr-1-api", "done", None).expect("finish");
         }
         if world.held.is_empty() {
-            let decide = DecideBranch {
-                plan,
-                branch: BranchId("pr-1".into()),
-                decision: BranchDecision::Merge,
-            };
             world
-                .core
-                .decide_branch(&Caller::Editor, decide, world.now_ms)
+                .decide_branch(plan, "pr-1", BranchDecision::Merge)
                 .expect("merge");
-            world.settle();
         }
         assert_eq!(world.held.len(), 1, "{name}");
 

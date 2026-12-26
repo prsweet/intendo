@@ -22,11 +22,12 @@ pub fn definitions(role: Option<Role>, tools: &[Tool], project: &ProjectState) -
 
 fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
     match tool {
-        Tool::ListAgents | Tool::CheckBranch => schema_of::<input::Nothing>(choices),
+        Tool::ListAgents => schema_of::<input::Nothing>(choices),
         Tool::ProposePlan => schema_of::<input::ProposePlan>(choices),
         Tool::ChangePlan => schema_of::<input::ChangePlan>(choices),
         Tool::CheckPlan => schema_of::<input::CheckPlan>(choices),
         Tool::PlanBranch => schema_of::<input::PlanBranch>(choices),
+        Tool::CheckBranch => schema_of::<input::CheckBranch>(choices),
         Tool::SendBack => schema_of::<input::SendBack>(choices),
         Tool::Tell => schema_of::<input::Tell>(choices),
         Tool::AskManager => schema_of::<input::AskManager>(choices),
@@ -59,7 +60,7 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
             "Proposes a change to a plan that is running. The user has to approve it too. Agents \
              are chosen as for propose_plan."
         }
-        Tool::CheckPlan => "How far a plan is, with the answers so far. Returns at once.",
+        Tool::CheckPlan => "How far a plan is and how the answers begin. Returns at once.",
         Tool::PlanBranch => {
             let who = who_can_work(project);
             return format!(
@@ -67,7 +68,10 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
                  without anybody's approval. Returns at once.{who}"
             );
         }
-        Tool::CheckBranch => "How far your branch is, with the answers so far. Returns at once.",
+        Tool::CheckBranch => {
+            "How far your branch is and how the answers begin, or one step with all of its answer. \
+             Returns at once."
+        }
         Tool::SendBack if leads_branch => {
             "Has a step of your branch done again, because the result is not right yet."
         }

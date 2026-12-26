@@ -432,7 +432,11 @@ impl Core {
             .steps;
         let former = self.plan(id)?.branch(&branch_id).map(Branch::draft);
         self.change_plan_of(id, |core, saved| {
-            if saved.record(&branch_id).is_some_and(|it| it.is_merging) {
+            if saved
+                .plan
+                .branch(&branch_id)
+                .is_some_and(Branch::is_merging)
+            {
                 bail!("your branch is being merged, so nothing can change now");
             }
             core.replace_steps(saved, &branch_id, steps);

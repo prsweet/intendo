@@ -287,6 +287,29 @@ pub struct Branch {
     pub place: Option<BranchPlace>,
 }
 
+/// How far a merge is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum Merging {
+    /// The checks of its steps run on what it would result in, away from the project.
+    Checking,
+    /// It goes into the project.
+    Joining {
+        /// The commit of the project that the checks passed on top of. `None` if there
+        /// are no checks, or the user did not want them.
+        onto: Option<String>,
+    },
+    /// Nothing was merged.
+    Refused(Refusal),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub reason: String,
+    /// What the check printed that did not pass. The user can merge in spite of it.
+    pub printed: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchManager {
     pub choice: AgentChoice,
@@ -325,6 +348,9 @@ pub enum BranchState {
     /// Everything is done, and it is the user's turn to look and merge.
     Ready {
         summary: String,
+        /// From when the user asks for it.
+        #[serde(default)]
+        merging: Option<Merging>,
     },
     Merged {
         /// What was reported when it was ready.
@@ -343,6 +369,13 @@ pub enum BranchState {
 }
 
 impl BranchState {
+    pub fn ready(summary: impl Into<String>) -> Self {
+        Self::Ready {
+            summary: summary.into(),
+            merging: None,
+        }
+    }
+
     /// Whether nothing more happens to it.
     pub fn is_over(&self) -> bool {
         matches!(self, Self::Merged { .. } | Self::Dropped)
@@ -461,6 +494,20 @@ impl Branch {
         }
     }
 
+    pub fn merging(&self) -> Option<&Merging> {
+        match &self.state {
+            BranchState::Ready { merging, .. } => merging.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn is_merging(&self) -> bool {
+        matches!(
+            self.merging(),
+            Some(Merging::Checking | Merging::Joining { .. })
+        )
+    }
+
     pub fn draft(&self) -> BranchDraft {
         BranchDraft {
             id: self.id.clone(),
@@ -496,7 +543,11 @@ impl Branch {
         match &self.state {
             _ if needs_you => Standing::NeedsYou,
             BranchState::Failed { .. } => Standing::Failed,
-            BranchState::Ready { .. } => Standing::Ready,
+            BranchState::Ready { merging, .. } => match merging {
+                Some(Merging::Refused(_)) => Standing::NeedsYou,
+                Some(Merging::Checking | Merging::Joining { .. }) => Standing::Checking,
+                None => Standing::Ready,
+            },
             BranchState::Waiting => Standing::Waiting,
             // If somebody leads the branch, a failed step is theirs to deal with.
             _ if self.manager.is_none()
@@ -749,9 +800,14 @@ pub struct DecideBranch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum BranchDecision {
-    /// Into [`BranchPlace::into`], in the project's own folder. Its folder and
-    /// its git branch are gone afterwards.
+    /// Into [`BranchPlace::into`], in the project's own folder, once the checks of its
+    /// steps pass on what that results in. Its folder and its git branch are gone
+    /// afterwards. [`Branch::merging`] says how it goes.
     Merge,
+    /// The same without these checks, also while they run.
+    MergeUnchecked,
+    /// Ends the checks of a merge, and merges nothing.
+    StopMerge,
     /// To `origin`: to its pull request if it started from one, otherwise as a
     /// new git branch.
     Push,
@@ -942,9 +998,7 @@ mod tests {
     #[test]
     fn a_ready_branch_with_a_new_step_works_again() {
         let mut ready = Branch::new(branch("pr-1", vec![step("api", "a")]));
-        ready.state = BranchState::Ready {
-            summary: "All there".into(),
-        };
+        ready.state = BranchState::ready("All there");
         ready.steps[0].state = done();
         let plan = plan(vec![ready.clone()]);
 
@@ -965,9 +1019,7 @@ mod tests {
         let plan = plan(vec![led.clone()]);
         assert_eq!(plan.follow(vec![proposed.clone()]), [led.clone()]);
 
-        led.state = BranchState::Ready {
-            summary: "All there".into(),
-        };
+        led.state = BranchState::ready("All there");
         for step in &mut led.steps {
             step.state = done();
         }

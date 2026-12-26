@@ -152,10 +152,7 @@ impl Tools {
                 self.plan_branch(input, problems, project)?
             }
             Tool::CheckPlan => self.check_plan(read(arguments, project)?, project)?,
-            Tool::CheckBranch => {
-                read::<input::Nothing>(arguments, project)?;
-                self.check_branch(project)?
-            }
+            Tool::CheckBranch => self.check_branch(read(arguments, project)?, project)?,
             Tool::SendBack => self.send_back(read(arguments, project)?, project)?,
             Tool::Tell => self.tell(read(arguments, project)?)?,
             Tool::AskManager => self.ask_manager(read(arguments, project)?)?,

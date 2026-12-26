@@ -130,9 +130,7 @@ mod tests {
 
         // It stays when everything is done, as the user is trying it.
         state.agents.clear();
-        state.plans[0].branches[0].state = BranchState::Ready {
-            summary: "Added".into(),
-        };
+        state.plans[0].branches[0].state = BranchState::ready("Added");
         test.set(state.clone(), &mut cx);
         assert_eq!(test.tiles(&page, &cx), [terminal]);
         assert!(cx.debug_bounds("finished-branch").is_none());

@@ -414,7 +414,10 @@ fn why_nobody_works(plan: &Plan, branch: &Branch, project: &ProjectState) -> Str
             }
             _ => "Nobody works here right now.".into(),
         },
-        BranchState::Ready { .. } => "Everything is done. You can look at it and merge it.".into(),
+        BranchState::Ready { .. } => match agent_hub_store::merging_in_words(branch) {
+            Some(merging) => format!("Everything is done. {merging}."),
+            None => "Everything is done. You can look at it and merge it.".into(),
+        },
         BranchState::Failed { .. } => "Nobody works here. The branch failed.".into(),
         BranchState::Merged { .. } => "The branch is merged.".into(),
         BranchState::Dropped => "The branch is closed.".into(),
@@ -440,9 +443,7 @@ mod tests {
         project.plans[0].branches[0].state = BranchState::Working;
         project.plans[0].branches[1].after = vec![BranchId("api".into())];
         assert!(why(&project, 1).contains("starts after api"));
-        project.plans[0].branches[0].state = BranchState::Ready {
-            summary: String::new(),
-        };
+        project.plans[0].branches[0].state = BranchState::ready("");
         assert!(why(&project, 0).contains("merge it"));
         assert!(why(&project, 1).contains("about to start"));
     }

@@ -122,6 +122,13 @@ pub(crate) fn line(assignment: &Assignment, is_project_trusted: bool) -> Result<
         .map(|tool| format!("mcp(intendo_{TOOL_SERVER}/{tool})"))
         .collect::<Vec<_>>();
     let mut denied = Vec::new();
+    // It asks before it opens anything called `.git`, also the file that says where
+    // that of a worktree is. A rule for the directory itself would keep git from
+    // writing there.
+    let git_file = assignment.folder.join(".git");
+    if git_file.is_file() {
+        allowed.push(format!("read_file({})", path_text(&git_file)?));
+    }
     // A rule inside another one, or around the folder, keeps its sandbox from
     // blocking anything. So only the folder and the git directory outside it are
     // denied; it writes nowhere else without asking.
@@ -169,11 +176,11 @@ pub(crate) fn line(assignment: &Assignment, is_project_trusted: bool) -> Result<
         "--settings".to_owned(),
         path_text(&settings)?,
     ]);
-    if !matches!(role, None | Some(Role::Solo)) {
+    let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
+    if is_in_a_plan {
         words.push("--sandbox".to_owned());
     }
 
-    let is_in_a_plan = !matches!(role, None | Some(Role::Solo));
     if is_in_a_plan || assignment.message.is_some() {
         words.extend(["--prompt-interactive".to_owned(), WARM_UP.to_owned()]);
     }
@@ -210,7 +217,7 @@ fn gate(role: Option<Role>, question: &str) -> Value {
         return json!({});
     }
     // It reaches other conversations, which may be the user's own.
-    if tool == "send_message" && !matches!(role, None | Some(Role::Solo)) {
+    if tool == "send_message" && role.is_some_and(Role::is_in_a_plan) {
         return deny("Use the tools of intendo_intendo.");
     }
     if may_write {

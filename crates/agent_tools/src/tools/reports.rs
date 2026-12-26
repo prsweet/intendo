@@ -1,11 +1,15 @@
 //! How plans stand, and what whoever asks could do now.
 
 use agent_hub_client::{
-    Agent, Branch, BranchState, Plan, PlanId, PlanState, ProjectState, Standing, Step, StepState,
-    Tool,
+    Agent, Branch, BranchState, Merging, Plan, PlanId, PlanState, ProjectState, Refusal, Standing,
+    Step, StepState, Tool,
 };
 
 use super::words::{some_of, status};
+
+/// How many characters of an answer are shown among those of others. Whoever leads the
+/// work got all of it when it was done, and looks here often.
+const BEGINNING: usize = 400;
 
 /// The plans that are not over. `tools`: what the caller has.
 pub fn open_plans(project: &ProjectState, tools: &[Tool]) -> String {
@@ -46,8 +50,12 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
     let standing = in_words(branch.standing(plan, agents));
     let mut text = format!("- {id}, \"{title}\": {standing}");
     match &branch.state {
-        BranchState::Ready { summary: said } | BranchState::Failed { reason: said } => {
+        BranchState::Ready { summary: said, .. } | BranchState::Failed { reason: said } => {
             text.push_str(&format!(". {}", indented(said)));
+            if let Some(Merging::Refused(Refusal { reason, .. })) = branch.merging() {
+                let refused = format!("The user wanted to merge it. Nothing was merged: {reason}");
+                text.push_str(&format!("\n  {}", indented(&refused)));
+            }
         }
         BranchState::Waiting if !branch.after.is_empty() => {
             let after = some_of(branch.after.iter().map(|id| id.0.as_str()));
@@ -67,7 +75,7 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
         branch.manager.is_none() && !matches!(branch.state, BranchState::Ready { .. });
     for step in &branch.steps {
         let step = match shows_answers {
-            true => step_with_answer(step, agents),
+            true => report_step_of(step, agents, beginning),
             false => format!("{}: {}", step.draft.id, in_words(step.standing(agents))),
         };
         text.push_str(&format!("\n  - {}", indented(&step)));
@@ -129,7 +137,12 @@ pub fn report_branch(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String 
     let staffing = branch.staffing.iter();
     parts.extend(staffing.map(|staffing| format!("Who does the work: {staffing}")));
     let steps = branch.steps.iter();
-    parts.extend(steps.map(|step| format!("- {}", indented(&step_with_answer(step, agents)))));
+    let steps = steps.map(|step| report_step_of(step, agents, beginning));
+    parts.extend(steps.map(|step| format!("- {}", indented(&step))));
+    let mut said = branch.steps.iter().filter_map(said);
+    if said.any(|said| said.chars().nth(BEGINNING).is_some()) {
+        parts.push("To read all of an answer, call check_branch with its step.".to_owned());
+    }
     parts.push(next_in_branch(branch).to_owned());
     parts.join("\n")
 }
@@ -156,7 +169,13 @@ fn next_in_branch(branch: &Branch) -> &'static str {
     }
 }
 
-fn step_with_answer(step: &Step, agents: &[Agent]) -> String {
+/// With everything that was said.
+pub fn report_step(step: &Step, agents: &[Agent]) -> String {
+    report_step_of(step, agents, str::to_owned)
+}
+
+/// `shown`: what is shown of its answer, or of why it failed.
+fn report_step_of(step: &Step, agents: &[Agent], shown: fn(&str) -> String) -> String {
     let mut text = format!(
         "{}, \"{}\", by {}: {}",
         step.draft.id,
@@ -169,7 +188,9 @@ fn step_with_answer(step: &Step, agents: &[Agent]) -> String {
         agents.find(|agent| Some(&agent.address) == party.address.as_ref())
     });
     match (&step.state, agent) {
-        (StepState::Failed { reason }, _) => text.push_str(&format!(". {reason}")),
+        (StepState::Failed { reason }, _) => {
+            text.push_str(&format!(". {}", shown(reason)));
+        }
         (_, Some(agent)) if agent.status.needs_user() => {
             text.push_str(&format!(". It {}", status(&agent.status)));
         }
@@ -185,9 +206,28 @@ fn step_with_answer(step: &Step, agents: &[Agent]) -> String {
         times => text.push_str(&format!(", was sent back {times} times")),
     }
     if let Some(answer) = step.state.answer() {
-        text.push_str(&format!("\n{answer}"));
+        text.push_str(&format!("\n{}", shown(answer)));
     }
     text
+}
+
+/// Its answer, or why it failed.
+fn said(step: &Step) -> Option<&str> {
+    match &step.state {
+        StepState::Failed { reason } => Some(reason.trim()),
+        state => state.answer().map(str::trim),
+    }
+}
+
+/// Up to the end of a word.
+fn beginning(text: &str) -> String {
+    let text = text.trim();
+    let Some((end, _)) = text.char_indices().nth(BEGINNING) else {
+        return text.to_owned();
+    };
+    let cut = &text[..end];
+    let end = cut.rfind(char::is_whitespace).unwrap_or(end);
+    format!("{} …", text[..end].trim_end())
 }
 
 fn in_words(standing: Standing) -> &'static str {

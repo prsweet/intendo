@@ -1,6 +1,6 @@
 //! What goes on in a plan right now, in words for somebody who does not know the chart.
 
-use agent_hub_client::{BranchState, PlanState, Standing, StepKind, StepState};
+use agent_hub_client::{BranchState, Merging, PlanState, Standing, StepKind, StepState};
 
 use crate::tree::{Tree, TreeBranch, TreeStep};
 
@@ -12,6 +12,7 @@ pub(crate) struct Now {
 }
 
 const NOTHING_TO_DO: &str = "Nothing for you to do yet.";
+const SEE_WHY: &str = "Click it to see why, and to say how it goes on.";
 
 impl Now {
     pub(crate) fn of(tree: &Tree) -> Self {
@@ -67,8 +68,13 @@ fn running(tree: &Tree) -> Now {
     }
     if let Some(failed) = branches.iter().find_map(|branch| failed(branch)) {
         let failed = format!("{failed} failed.");
-        let what_to_do = "Click it to see why, and to say how it goes on.";
-        return say(Standing::Failed, &[&failed, what_to_do]);
+        return say(Standing::Failed, &[&failed, SEE_WHY]);
+    }
+    let is_refused =
+        |branch: &&&TreeBranch| matches!(branch.branch.merging(), Some(Merging::Refused(_)));
+    if let Some(number) = branches.iter().find(is_refused).and_then(|it| it.number) {
+        let refused = format!("Branch {number} was not merged.");
+        return say(Standing::NeedsYou, &[&refused, SEE_WHY]);
     }
 
     let at_work = branches.iter().flat_map(|branch| at_work(branch));
@@ -137,6 +143,9 @@ fn failed(branch: &TreeBranch) -> Option<String> {
 }
 
 fn at_work(branch: &TreeBranch) -> Vec<String> {
+    if let Some(number) = branch.number.filter(|_| branch.branch.is_merging()) {
+        return vec![format!("Branch {number} is being checked and merged")];
+    }
     if !branch.is_at_work() {
         return Vec::new();
     }
@@ -246,6 +255,10 @@ mod tests {
         assert_eq!(
             now(&example_project(Example::Ready)),
             "Branch 1 is ready. Look at its changes and merge it. The others go on meanwhile."
+        );
+        assert_eq!(
+            now(&example_project(Example::NotMerged)),
+            "Branch 1 was not merged. Click it to see why, and to say how it goes on."
         );
 
         let mut project = example_project(Example::Running);

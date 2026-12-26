@@ -17,6 +17,7 @@ mod endings;
 #[cfg(test)]
 mod flow;
 mod handover;
+mod merging;
 mod news;
 mod permissions;
 mod records;
@@ -41,7 +42,8 @@ use agent_hub_client::{
 use anyhow::{Context as _, Result, bail};
 
 pub use directory::Worker;
-pub use effects::{Answer, Done, Effect, Job, Merge, Sent};
+pub use effects::{Answer, Done, Effect, Job, Merge, Sent, Trial};
+pub use merging::StepCheck;
 pub use records::SavedPlan;
 pub use requests::SavedRequest;
 pub use seats::SavedHub;

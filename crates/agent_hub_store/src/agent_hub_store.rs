@@ -29,7 +29,7 @@ pub use branch_terminals::{
     runs,
 };
 pub use project_agents::{ProjectAgents, ProjectAgentsEvent};
-pub use words::need_in_words;
+pub use words::{merging_in_words, need_in_words};
 
 /// The program that is the hub, and also the tools inside each agent. It ships
 /// next to the editor.

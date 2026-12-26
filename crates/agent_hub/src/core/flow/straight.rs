@@ -118,7 +118,7 @@ fn a_merge_that_conflicts_names_the_files_and_changes_nothing() {
         .expect("propose");
     world.approve(plan);
     world.finish("pr-1-api", "done", None).expect("finish");
-    world.merge = Merge::Conflict(vec!["src/cart.rs".into()]);
+    world.merges = [Merge::Conflict(vec!["src/cart.rs".into()])].into();
 
     let error = world.merge(plan, "pr-1").expect_err("conflict");
     assert!(error.contains("src/cart.rs"), "{error}");
@@ -127,7 +127,6 @@ fn a_merge_that_conflicts_names_the_files_and_changes_nothing() {
         BranchState::Ready { .. }
     ));
 
-    world.merge = Merge::Done(None);
     world.merge(plan, "pr-1").expect("merged");
 }
 

@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchPlace,
-    BranchState, InstalledCli, Limit, Model, Need, NewAgent, Party, Plan, PlanChange, PlanId,
-    PlanState, ProjectState, Role, RunCommand, SavedAgent, Seat, Spent, StepDraft, StepId,
-    StepKind, StepState, Typical, Used,
+    BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Party, Plan, PlanChange,
+    PlanId, PlanState, ProjectState, Refusal, Role, RunCommand, SavedAgent, Seat, Spent, StepDraft,
+    StepId, StepKind, StepState, Typical, Used,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub enum Example {
     /// A running plan with a change that waits for the user.
     Changing,
     Ready,
+    /// A check did not pass on what the merge would have resulted in.
+    NotMerged,
     Merged,
     Failed,
     Empty,
@@ -25,11 +27,12 @@ pub enum Example {
 }
 
 impl Example {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Proposed,
         Self::Running,
         Self::Changing,
         Self::Ready,
+        Self::NotMerged,
         Self::Merged,
         Self::Failed,
         Self::Empty,
@@ -79,9 +82,27 @@ pub fn example_project(example: Example) -> ProjectState {
             vec![plan]
         }
         Example::Ready => vec![ready(&mut agents)],
+        Example::NotMerged => {
+            let mut plan = ready(&mut agents);
+            if let BranchState::Ready { merging, .. } = &mut plan.branches[0].state {
+                *merging = Some(Merging::Refused(Refusal {
+                    reason: "the check of `form` does not pass on the branch together with what \
+                             is in the project now"
+                        .into(),
+                    printed: Some(
+                        "cargo test failed (exit status: 101)\n\
+                         error[E0061]: this function takes 2 arguments but 1 was supplied\n  \
+                         --> src/session.rs:41:17\n   |\n41 |     let visit = Visit::new(now);\n\
+                        \u{20}  |                 ^^^^^^^^^^ argument #2 is missing"
+                            .into(),
+                    ),
+                }));
+            }
+            vec![plan]
+        }
         Example::Merged => {
             let mut plan = ready(&mut agents);
-            if let BranchState::Ready { summary } = &plan.branches[0].state {
+            if let BranchState::Ready { summary, .. } = &plan.branches[0].state {
                 plan.branches[0].state = BranchState::Merged {
                     summary: summary.clone(),
                     commit: Some("9c1b7e2".into()),
@@ -351,13 +372,12 @@ fn ready(agents: &mut Vec<Agent>) -> Plan {
         }
     }
     agents.retain(|agent| !matches!(agent.seat, Some(Seat::Employee { .. })));
-    plan.branches[0].state = BranchState::Ready {
-        summary: "Sessions last **30 days** now and are renewed on every visit. \
+    plan.branches[0].state = BranchState::ready(
+        "Sessions last **30 days** now and are renewed on every visit. \
                   Nobody is signed out by the change: old sessions are read as before.\n\n\
                   - `src/session.rs` keeps the date of the last visit\n\
-                  - 12 new tests"
-            .into(),
-    };
+                  - 12 new tests",
+    );
     plan
 }
 

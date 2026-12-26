@@ -97,10 +97,20 @@ they are that manager's. Another goal makes such a branch work again.
 Without a manager, when all steps are done. Its manager stays until the branch is merged or closed, so
 the user can talk to it.
 
-**The user merges** into the git branch that it came from, in their own project. If that would
-conflict, or their own unsaved changes are in the way, nothing is changed and the answer to the call
-is an error that names the files. Sent back, the next writer gets the
-newest state of both and sorts it out. After a merge the folder, the git branch and the manager
+**The user merges** into the git branch that it came from, in their own project. That is a state of the
+ready branch (`Merging`), not the answer to a call, since it can take long:
+
+1. `Checking`: the checks of all its steps run on what the merge would result in, in a folder
+   `worktrees/<branch>/.trial` that is thrown away afterwards. A check that passed on this very work
+   does not run again if the project has nothing new. The user can stop it, or merge without waiting.
+2. `Joining`: git merges, but only if the project is still at the commit that was tried. Otherwise it
+   is tried again.
+3. `Refused`: a check failed, both changed the same lines, or the user's own unsaved changes are in the
+   way. Nothing in the project was changed. The user can send the branch back, try again, or merge in
+   spite of a failed check. Whoever is sent the branch gets the reason and what the check printed, and
+   the next writer gets the newest state of both.
+
+After a merge the folder, the git branch and the manager
 are gone; the branch keeps its report, its list of changed files and the commit of the merge, so the user can still read them. The plan is `Done` when all its branches are merged or closed.
 
 ## An old conversation in an agent
@@ -183,6 +193,7 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
     teams/<name>.md
     worktrees/<branch>/branch       git branch intendo/<branch>
     worktrees/<branch>/<step>       git branch intendo/<branch>-<step>
+    worktrees/<branch>/.trial       what a merge would result in, while it is checked
 ```
 
 - A project is known by `intendo.project` in its git configuration. All its worktrees see it, it is
@@ -211,6 +222,15 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   commands is not enough: `git diff --output` writes.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
   agents. What a CLI has built in and can't be turned off is fine if it does neither.
+- Everybody in a plan has our tools and none of the user's own: no plugins, connectors or browser. Those
+  would be a way around the plan, and Claude reads their descriptions with every request. Claude also
+  gets a shorter list of skills, with all of their names, and a writer none of its own tools for
+  publishing pages and asking the user. Measure what that saves in a terminal: with `-p` it leaves
+  some of them out by itself.
+- Claude has our tools in view from the start (`alwaysLoad`). It would otherwise look for them first,
+  and often call them wrongly.
+- Antigravity asks before it opens `.git`, also in its own folder. The file that is there in a worktree
+  is allowed, and nothing more: a rule for the directory itself would keep git from writing in it.
 - Antigravity has our tools only from its second turn on. So it gets a short first one, to say that it
   is ready, and the hub types the real message after it.
 - What the CLI would stop and ask for goes through its hook to `intendo-agents hook`, to the hub, and

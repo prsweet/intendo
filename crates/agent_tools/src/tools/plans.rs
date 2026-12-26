@@ -3,12 +3,12 @@
 use agent_hub_client::{
     AskManager, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan, DecideBranch,
     DecideStep, Finish, HearUser, Plan, PlanId, PlanState, ProjectState, ProposePlan, Remember,
-    Role, Seat, StepDecision, StepId, Tell, Tool, Verdict,
+    Role, Seat, Step, StepDecision, StepId, Tell, Tool, Verdict,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
 
-use super::reports::{open_plans, report_branch, report_plan};
+use super::reports::{open_plans, report_branch, report_plan, report_step};
 use super::schema::Problems;
 use super::words::{name_of, some_of};
 use super::{Tools, drafts, input};
@@ -126,9 +126,16 @@ impl Tools {
         ))
     }
 
-    pub(super) fn check_branch(&self, project: &ProjectState) -> Result<String> {
+    pub(super) fn check_branch(
+        &self,
+        input: input::CheckBranch,
+        project: &ProjectState,
+    ) -> Result<String> {
         let (plan, branch) = self.own_branch(project)?;
-        Ok(report_branch(plan, branch, &project.agents))
+        Ok(match input.step {
+            Some(step) => report_step(step_of(branch, &step)?, &project.agents),
+            None => report_branch(plan, branch, &project.agents),
+        })
     }
 
     pub(super) fn send_back(
@@ -139,11 +146,7 @@ impl Tools {
         let input::SendBack { what, note } = input;
         let who = if self.role == Some(Role::BranchManager) {
             let (plan, branch) = self.own_branch(project)?;
-            let step = agent_name(&what).map(StepId);
-            let step = step.and_then(|id| branch.step(&id)).with_context(|| {
-                let steps = branch.steps.iter().map(|step| step.draft.id.0.as_str());
-                format!("there is no step \"{what}\". There is: {}", some_of(steps))
-            })?;
+            let step = step_of(branch, &what)?;
             self.hub.call(DecideStep {
                 plan,
                 branch: branch.id.clone(),
@@ -215,6 +218,14 @@ fn plan(project: &ProjectState, id: PlanId) -> Result<&Plan> {
     plans
         .find(|plan| plan.id == id)
         .with_context(|| format!("there is no plan {id} in this project"))
+}
+
+fn step_of<'a>(branch: &'a Branch, id: &str) -> Result<&'a Step> {
+    let step = agent_name(id).map(StepId);
+    step.and_then(|id| branch.step(&id)).with_context(|| {
+        let steps = branch.steps.iter().map(|step| step.draft.id.0.as_str());
+        format!("there is no step \"{id}\". There is: {}", some_of(steps))
+    })
 }
 
 fn running_branch<'a>(project: &'a ProjectState, id: &str) -> Result<(PlanId, &'a Branch)> {

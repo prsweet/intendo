@@ -2,7 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 
-use agent_hub_client::{BranchDecision, DecideBranch, StepDecision, StepState};
+use agent_hub_client::{BranchDecision, StepDecision, StepState};
 use serde_json::json;
 
 use crate::orders::{branch, finish, plan, write, write_file};
@@ -56,13 +56,7 @@ fn the_hub_dies_while_it_merges() {
     world.approve(&proposed);
     world.wait_ready("b");
 
-    let merge = DecideBranch {
-        plan: proposed.id,
-        branch: agent_hub_client::BranchId("b".into()),
-        decision: BranchDecision::Merge,
-    };
-    // The answer never comes, as whoever owes it dies.
-    world.call_and_leave(merge);
+    world.decide_branch(&proposed, "b", BranchDecision::Merge);
     wait_for_file(&mut world, "merging");
     world.kill_hub();
     world.release("go");

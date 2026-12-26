@@ -93,10 +93,10 @@ impl Core {
         let writes = matches!(step.draft.kind, StepKind::Write { .. });
         // Whoever looked at it before looks again.
         let looks_again = step.agent.is_some();
-        let conflicted = saved.record(id).is_some_and(|record| {
-            !record.conflicts.is_empty() && !record.steps.values().any(|step| step.joins)
+        let needs_joining = saved.record(id).is_some_and(|record| {
+            record.needs_joining() && !record.steps.values().any(|step| step.joins)
         });
-        let joins = writes && conflicted;
+        let joins = writes && needs_joining;
         let look_again = looks_again.then(|| {
             let said = match &step.draft.kind {
                 StepKind::Review { reviews } => saved.told_by_manager(id, reviews),

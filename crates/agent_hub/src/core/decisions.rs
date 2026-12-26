@@ -1,8 +1,8 @@
 //! What the user decides about a single step: it is good enough, or it goes back.
 
 use agent_hub_client::{
-    BranchId, BranchState, DecideStep, Plan, PlanState, StepDecision, StepId, StepKind, StepState,
-    Tool, Verdict,
+    Branch, BranchId, BranchState, DecideStep, Plan, PlanState, StepDecision, StepId, StepKind,
+    StepState, Tool, Verdict,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -57,7 +57,7 @@ impl Core {
             }
         };
         self.change_plan_of(plan, |core, saved| {
-            if saved.record(&branch).is_some_and(|it| it.is_merging) {
+            if saved.plan.branch(&branch).is_some_and(Branch::is_merging) {
                 bail!("{branch} is being merged");
             }
             match decision {

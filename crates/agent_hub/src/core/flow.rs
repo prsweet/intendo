@@ -12,13 +12,14 @@ use agent_hub_client::{BranchPlace, Pushed};
 use agent_worktrees::{BroughtIn, StepPlace};
 use hc_client::{Foreground, TerminalRecord};
 
-use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Need, StepDecision};
+use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Merging, Need, StepDecision};
 
 use super::*;
 use crate::folders::Repositories;
 
 mod changes;
 mod choosing;
+mod merging;
 mod races;
 mod real;
 mod refusals;
@@ -41,7 +42,10 @@ struct World {
     answers: Vec<Result<Answer, String>>,
     /// How the next checks go. All pass once these are used up.
     checks: VecDeque<Result<(), String>>,
-    merge: Merge,
+    /// How the next merges go, and what is tried before them. All work once these are
+    /// used up.
+    merges: VecDeque<Merge>,
+    trials: VecDeque<Trial>,
     /// How often the branch has news when a step is about to go into it.
     moves: u32,
     /// Whether agents begin with a turn of their own and get their message typed.
@@ -155,7 +159,8 @@ impl World {
             typed: Vec::new(),
             answers: Vec::new(),
             checks: VecDeque::new(),
-            merge: Merge::Done(Some("fed".into())),
+            merges: VecDeque::new(),
+            trials: VecDeque::new(),
             moves: 0,
             warms_up: false,
             broken: None,
@@ -304,7 +309,13 @@ impl World {
                 Done::Moved(BroughtIn::Joined)
             }
             Job::Accept { .. } => Done::Accepted(Some("cab".into())),
-            Job::Merge { .. } => Done::Merged(self.merge.clone()),
+            Job::TryMerge { .. } => Done::Tried(self.trials.pop_front().unwrap_or(Trial::Passed {
+                onto: Some("abc".into()),
+            })),
+            Job::Merge { .. } => {
+                let merge = self.merges.pop_front();
+                Done::Merged(merge.unwrap_or(Merge::Done(Some("fed".into()))))
+            }
             Job::Push { .. } => Done::Pushed(Pushed {
                 commit: "def".into(),
                 link: None,
@@ -341,17 +352,35 @@ impl World {
         self.settle();
     }
 
-    fn merge(&mut self, plan: PlanId, branch: &str) -> Result<Answer, String> {
+    fn decide_branch(
+        &mut self,
+        plan: PlanId,
+        branch: &str,
+        decision: BranchDecision,
+    ) -> Result<()> {
         let decide = DecideBranch {
             plan,
             branch: BranchId(branch.into()),
-            decision: BranchDecision::Merge,
+            decision,
         };
         self.core
-            .decide_branch(&Caller::Editor, decide, self.now_ms)
-            .expect("merge");
+            .decide_branch(&Caller::Editor, decide, self.now_ms)?;
         self.settle();
-        self.answers.pop().expect("an answer")
+        Ok(())
+    }
+
+    /// Fails with why nothing was merged.
+    fn merge(&mut self, plan: PlanId, branch: &str) -> Result<(), String> {
+        self.decide_branch(plan, branch, BranchDecision::Merge)
+            .expect("merge");
+        match self.state(plan, branch) {
+            BranchState::Merged { .. } => Ok(()),
+            BranchState::Ready {
+                merging: Some(Merging::Refused(refusal)),
+                ..
+            } => Err(refusal.reason),
+            other => panic!("it is neither merged nor refused: {other:?}"),
+        }
     }
 
     /// The agent that runs under this name calls `finish`.

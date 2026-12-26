@@ -18,6 +18,7 @@ mod remove;
 mod start;
 #[cfg(test)]
 mod tests;
+mod trial;
 mod work;
 
 use std::path::{Path, PathBuf};
@@ -60,6 +61,29 @@ pub enum Merged {
     Done(Option<String>),
     /// Nothing was changed. Both sides changed the same lines in these files.
     Conflict(Vec<PathBuf>),
+    /// Nothing was changed. What it is merged into has news since it was tried.
+    Moved,
+}
+
+/// What merging a branch now would result in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// All of it is there already.
+    NothingNew,
+    Joined(Joint),
+    /// Both sides changed the same lines in these files.
+    Conflict(Vec<PathBuf>),
+}
+
+/// A branch joined with what it is merged into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joint {
+    /// The last commit of what it is merged into.
+    pub onto: String,
+    /// Both together. No git branch has it.
+    pub commit: String,
+    /// Whether that is no more than what is in the branch by itself.
+    pub is_the_branch: bool,
 }
 
 impl Repository {
@@ -186,11 +210,37 @@ impl Repository {
         work::accept(&self.root, branch, step, message).await
     }
 
+    /// What [`Repository::merge`] would result in. Fails if that would fail.
+    pub async fn outcome(&self, branch: &BranchPlace) -> Result<Outcome> {
+        let _turn = self.busy.lock().await;
+        trial::outcome(&self.root, branch).await
+    }
+
+    /// Makes a folder with what a merge would result in, to run checks there. Only
+    /// one for each branch: one from an earlier time is thrown away.
+    pub async fn start_trial(&self, branch: &BranchPlace, joint: &Joint) -> Result<PathBuf> {
+        let _turn = self.busy.lock().await;
+        trial::start(&self.root, branch, joint).await
+    }
+
+    /// Throws the folder of a trial away with everything in it.
+    pub async fn end_trial(&self, branch: &BranchPlace) -> Result<()> {
+        let _turn = self.busy.lock().await;
+        trial::end(&self.root, branch).await
+    }
+
     /// Merges a branch into the one it came from, wherever that is checked out.
     /// Fails without changing anything if files there are in the way.
-    pub async fn merge(&self, branch: &BranchPlace, message: &str) -> Result<Merged> {
+    ///
+    /// `onto`: only if this is still the last commit of what it is merged into.
+    pub async fn merge(
+        &self,
+        branch: &BranchPlace,
+        message: &str,
+        onto: Option<&str>,
+    ) -> Result<Merged> {
         let _turn = self.busy.lock().await;
-        merge::merge(&self.root, branch, message).await
+        merge::merge(&self.root, branch, message, onto).await
     }
 
     /// Sends a branch to `origin`: to the pull request that it started from, or as a

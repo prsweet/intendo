@@ -237,20 +237,12 @@ fn after_a_conflict_the_next_writer_gets_both_versions() {
     let (mut world, plan) = approved(true, vec![writes("api", None)]);
     world.finish("pr-1-api", "done", None).expect("finish");
     world.finish("pr-1", "all there", None).expect("finish");
-    world.merge = Merge::Conflict(vec!["cart.rs".into()]);
+    world.merges = [Merge::Conflict(vec!["cart.rs".into()])].into();
     assert!(world.merge(plan, "pr-1").is_err());
-    let send_back = DecideBranch {
-        plan,
-        branch: BranchId("pr-1".into()),
-        decision: BranchDecision::SendBack {
-            note: "Please sort it out".into(),
-        },
-    };
+    let note = "Please sort it out".into();
     world
-        .core
-        .decide_branch(&Caller::Editor, send_back, world.now_ms)
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
         .expect("send back");
-    world.settle();
     let manager = world.address_of("pr-1");
     let told = world.typed_to(&manager);
     assert!(
