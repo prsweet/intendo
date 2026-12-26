@@ -25,6 +25,10 @@ pub(super) fn changes_between(known: &ProjectState, state: &ProjectState) -> Vec
             problems: state.problems.clone(),
         });
     }
+    if known.try_outs != state.try_outs {
+        let try_outs = state.try_outs.clone();
+        changes.push(Change::TryOuts { try_outs });
+    }
     if known.overlaps != state.overlaps {
         let overlaps = state.overlaps.clone();
         changes.push(Change::Overlaps { overlaps });
@@ -32,6 +36,10 @@ pub(super) fn changes_between(known: &ProjectState, state: &ProjectState) -> Vec
     if known.run != state.run {
         let run = state.run.clone();
         changes.push(Change::Run { run });
+    }
+    if known.rules != state.rules {
+        let rules = state.rules.clone();
+        changes.push(Change::Rules { rules });
     }
     if known.typical != state.typical {
         let typical = state.typical.clone();

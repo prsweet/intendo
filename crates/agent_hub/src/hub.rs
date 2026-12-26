@@ -12,7 +12,7 @@ use agent_hub_client::{
     Change, ChangeBranch, ChangePlan, ClientKind, DecideBranch, DecidePlan, DecideStep, ExitHub,
     Finish, Hello, HubLocation, InstalledCli, ListAgents, Outcome, Overlap, PROJECT_CHANGED,
     PROTOCOL, ProjectChange, ProjectState, ProposePlan, Remember, Reply, RequestId,
-    RequestProgress, Spent, StartAgent, StartManager, StopAgent, Tell, WaitForRequest,
+    RequestProgress, Spent, StartAgent, StartManager, StopAgent, Tell, TryOut, WaitForRequest,
     WatchProject, Welcome, now_ms,
 };
 use agent_launch::Offer;
@@ -173,6 +173,9 @@ impl Hub {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             self.do_effects();
+            if self.core.waits_for_limits() {
+                self.ask_clis(now_ms());
+            }
             self.answer_waits();
             self.publish();
             self.follow_workers();
@@ -181,11 +184,14 @@ impl Hub {
     }
 
     fn next_wake_ms(&self) -> u64 {
+        let waits_for_limits = self.core.waits_for_limits();
+        let asks_again_ms = waits_for_limits.then(|| self.clis_asked_ms + ASK_CLIS_AGAIN_MS);
         self.waits
             .iter()
             .map(|wait| wait.until_ms)
             .chain(self.core.wake_ms())
             .chain([self.idle_since_ms + IDLE_LIMIT_MS])
+            .chain(asks_again_ms)
             .min()
             .unwrap_or(u64::MAX)
     }

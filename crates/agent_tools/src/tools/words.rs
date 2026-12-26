@@ -27,6 +27,8 @@ pub fn does(role: Role) -> &'static str {
         Role::BranchManager => "manage a branch",
         Role::Writer => "write",
         Role::Reviewer => "review",
+        Role::Tester => "test",
+        Role::Runner => "try something out",
         Role::Reader => "read",
         Role::Solo => "work alone",
     }
@@ -47,40 +49,16 @@ pub fn efforts_of<'a>(models: &'a [Model], model: Option<&str>) -> Vec<&'a str> 
     efforts
 }
 
-/// Such as `claude (can write, review; models: opus, sonnet; efforts: low, high)`.
-fn cli(cli: &InstalledCli) -> String {
+/// Everything that helps to choose. Too much for the description of a tool, and what is
+/// left of a limit changes all the time.
+fn cli(cli: &InstalledCli, now_ms: u64) -> String {
     let roles = PLAN_ROLES.iter().filter(|role| cli.roles.contains(role));
-    let mut facts = match roles.clone().count() {
-        0 => vec!["not for plans".to_owned()],
-        count if count == PLAN_ROLES.len() => vec![],
-        _ => vec![format!(
-            "can only {}",
-            some_of(roles.map(|role| does(*role)))
-        )],
+    let can = match roles.clone().count() {
+        0 => " (not for plans)".to_owned(),
+        count if count == PLAN_ROLES.len() => String::new(),
+        _ => format!(" (can only {})", some_of(roles.map(|role| does(*role)))),
     };
-    let models = cli.models.as_deref().unwrap_or(&[]);
-    if !models.is_empty() {
-        let ids = some_of(models.iter().map(|model| model.id.as_str()));
-        facts.push(format!("models: {ids}"));
-    }
-    let efforts = efforts_of(models, None);
-    if !efforts.is_empty() {
-        facts.push(format!("efforts: {}", efforts.join(", ")));
-    }
-    match facts.is_empty() {
-        true => cli.id.clone(),
-        false => format!("{} ({})", cli.id, facts.join("; ")),
-    }
-}
-
-/// The same with everything that helps to choose. Too much for the description of a
-/// tool, and what is left of a limit changes all the time.
-fn cli_in_full(cli: &InstalledCli, now_ms: u64) -> String {
-    let models = cli.models.as_deref().unwrap_or(&[]);
-    let mut lines = vec![self::cli(&InstalledCli {
-        models: None,
-        ..cli.clone()
-    })];
+    let mut lines = vec![format!("{}{can}", cli.id)];
     if let Some(account) = &cli.account {
         if let Some(plan) = &account.plan {
             lines.push(format!("subscription: {plan}"));
@@ -88,8 +66,30 @@ fn cli_in_full(cli: &InstalledCli, now_ms: u64) -> String {
         let limits = account.limits.iter();
         lines.extend(limits.map(|limit| format!("limit: {}", limit.in_words(now_ms))));
     }
-    lines.extend(models.iter().take(MAX_LISTED).map(|model| {
-        let mut line = format!("model {}", model.id);
+    let models = cli.models.as_deref().unwrap_or(&[]);
+    lines.extend(models_in_full(models));
+    let hidden = models.iter().skip(MAX_LISTED);
+    let hidden = some_of(hidden.map(|model| model.id.as_str()));
+    if !hidden.is_empty() {
+        lines.push(format!("more models: {hidden}"));
+    }
+    lines.join("\n  - ")
+}
+
+/// Those that are good for the same thing are named together, as some command line
+/// agents have a dozen of them that differ in no more than their age.
+fn models_in_full(models: &[Model]) -> Vec<String> {
+    let mut groups: Vec<(&Model, Vec<&str>)> = Vec::new();
+    for model in models.iter().take(MAX_LISTED) {
+        let mut same = groups.iter_mut();
+        let same = same.find(|(it, _)| it.about == model.about && it.efforts == model.efforts);
+        match same {
+            Some((_, ids)) => ids.push(&model.id),
+            None => groups.push((model, vec![&model.id])),
+        }
+    }
+    let lines = groups.into_iter().map(|(model, ids)| {
+        let mut line = format!("model {}", ids.join(" or "));
         if !model.efforts.is_empty() {
             line.push_str(&format!(" (efforts: {})", model.efforts.join(", ")));
         }
@@ -97,13 +97,8 @@ fn cli_in_full(cli: &InstalledCli, now_ms: u64) -> String {
             line.push_str(&format!(": {}", about.trim()));
         }
         line
-    }));
-    let hidden = models.iter().skip(MAX_LISTED);
-    let hidden = some_of(hidden.map(|model| model.id.as_str()));
-    if !hidden.is_empty() {
-        lines.push(format!("more models: {hidden}"));
-    }
-    lines.join("\n  - ")
+    });
+    lines.collect()
 }
 
 /// Such as `write on claude, opus: 64k tokens`.
@@ -154,25 +149,6 @@ fn purpose(purpose: Option<&str>) -> String {
     }
 }
 
-/// Whom a plan can give work to, for the description of a tool. Only what the
-/// user saves or installs is named here, so that it seldom changes.
-pub fn who_can_work(project: &ProjectState) -> String {
-    let mut parts = Vec::new();
-    let mut part = |what: &str, items: Vec<String>| {
-        if !items.is_empty() {
-            let items = items.join("\n- ");
-            parts.push(format!("\n\n{what}\n- {items}"));
-        }
-    };
-    let saved = project.saved.iter().filter(|agent| agent.cli.is_some());
-    part("Saved agents:", saved.map(saved_agent).collect());
-    part("Saved teams:", project.teams.iter().map(team).collect());
-    let suited = project.clis.iter();
-    let suited = suited.filter(|cli| PLAN_ROLES.iter().any(|role| cli.roles.contains(role)));
-    part("What a new agent can run on:", suited.map(cli).collect());
-    parts.concat()
-}
-
 /// The saved agents by name, for the tool that asks them.
 pub fn who_can_be_asked(project: &ProjectState) -> String {
     match some_of(project.saved.iter().map(|agent| agent.name.as_str())) {
@@ -181,8 +157,17 @@ pub fn who_can_be_asked(project: &ProjectState) -> String {
     }
 }
 
-/// Everybody and everything in the project. `caller`: who asks.
-pub fn everybody(project: &ProjectState, caller: Option<&Agent>, now_ms: u64) -> String {
+/// Everybody and everything in the project that somebody in this role can use. `caller`:
+/// who asks.
+pub fn everybody(
+    project: &ProjectState,
+    caller: Option<&Agent>,
+    role: Option<Role>,
+    now_ms: u64,
+) -> String {
+    // It only chooses who does the steps of its branch.
+    let leads_branch = role == Some(Role::BranchManager);
+    let only_plans = leads_branch || role == Some(Role::ProjectManager);
     let mut lines = Vec::new();
     let mut part = |what: &str, items: Vec<String>| {
         if !items.is_empty() {
@@ -195,6 +180,7 @@ pub fn everybody(project: &ProjectState, caller: Option<&Agent>, now_ms: u64) ->
     });
     let running = running.collect::<Vec<_>>();
     match running.is_empty() {
+        _ if leads_branch => {}
         true => part("Running in this project:", vec!["nobody".to_owned()]),
         false => part("Running in this project:", running),
     }
@@ -203,18 +189,28 @@ pub fn everybody(project: &ProjectState, caller: Option<&Agent>, now_ms: u64) ->
         project.saved.iter().map(saved_agent).collect(),
     );
     part("Saved teams:", project.teams.iter().map(team).collect());
+    let clis = project.clis.iter();
+    let clis = clis.filter(|cli| !only_plans || PLAN_ROLES.iter().any(|it| cli.roles.contains(it)));
     part(
         "Installed command line agents:",
-        project
-            .clis
-            .iter()
-            .map(|cli| cli_in_full(cli, now_ms))
-            .collect(),
+        clis.map(|cli| self::cli(cli, now_ms)).collect(),
     );
     part(
         "What one agent used for its part of a plan so far, half of them less:",
         project.typical.iter().map(self::typical).collect(),
     );
+    let rules = project.rules.iter().filter(|rules| rules.are_heavy());
+    let rules = rules.map(|rules| {
+        format!(
+            "{} If the user wants plans to use less, plan to keep there only what every agent \
+             needs, and to move the rest to pages that it says when to read.",
+            rules.in_words()
+        )
+    });
+    part("Rules of the project:", rules.collect());
+    if leads_branch {
+        return lines.join("\n");
+    }
     let open = project.requests.iter();
     let open = open.filter(|request| request.outcome.is_open());
     let open =
@@ -259,6 +255,10 @@ pub fn status(status: &AgentStatus) -> String {
         AgentStatus::Working => "working".to_owned(),
         AgentStatus::NeedsUser(need) => format!("needs the user, {}", needs(need)),
         AgentStatus::Idle => "idle".to_owned(),
+        AgentStatus::AtLimit => {
+            "stopped, as the user's subscription is used up, and goes on by itself when it is new"
+                .to_owned()
+        }
         AgentStatus::Error => "stopped by an error".to_owned(),
         AgentStatus::Unknown => "running".to_owned(),
     }

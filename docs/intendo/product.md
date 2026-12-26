@@ -48,7 +48,10 @@ Project manager            one per project, plans everything
 ## What happens
 
 1. The user tells the project manager what they want.
-2. A question gets an answer. Everything else gets a **plan**, however small it is: a chart of
+2. A question gets an answer. If reading can't settle what the code does, or the user says that it
+   behaves otherwise, the project manager has it tried out: a runner does it in a copy of the project
+   that is thrown away, and the answer comes into the same conversation. That needs no approval, as
+   nothing comes of it but an answer. Everything else gets a **plan**, however small it is: a chart of
    branches, who leads them, their steps, and what has to come first.
    The manager picks the team by the job, by the models that the installed CLIs really have,
    and by what is left of the user's limits, and says why. The plan says how many tokens it will
@@ -57,7 +60,8 @@ Project manager            one per project, plans everything
    is for a plan that should be another one.
 4. Branches that don't depend on each other run at the same time. Everybody who changes files
    does it in a folder of their own, so nobody is in anybody's way, and the user's project
-   stays as it is.
+   stays as it is. The user limits how many agents work at once and how many tokens the plan may
+   use. If a subscription is used up, the work on it waits for it.
 5. Work has to pass its check, such as `cargo test`, and its review. If it does not, it goes
    back to whoever did it, three times at most. After that a manager or the user decides.
 6. Whatever passed goes into the branch, one commit for each step.

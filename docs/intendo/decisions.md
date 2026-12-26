@@ -98,6 +98,17 @@ managers used other tools they found and never made a plan.
 **What it costs.** An agent in a plan can't look into your issue tracker or your browser. An agent that you
 start yourself can. `CLAUDE.md` and `AGENTS.md` of the project count for everybody.
 
+### One way for every CLI
+
+What an agent has to know or do goes through Intendo's own tools, which every CLI with MCP can use. Only what has
+no common way is made for one CLI: how it is started, its models, and what keeps it from writing.
+
+**Why.** Memory after a long conversation was first given back by a hook that only Claude Code has. Each CLI would
+have needed a way of its own, built and kept up apart. Now the agent asks one tool, `my_work`.
+
+**What it costs.** A hook tells the agent in any case. A tool has to be called, and that depends on the model. We
+measure it with real ones, and write down where it fails.
+
 ## Rules and safety
 
 ### One place decides
@@ -166,14 +177,18 @@ would drift apart. It also keeps your repository clean.
 **What it costs.** Your colleagues and your other computers don't get them. Copying them into the project could be
 a button one day.
 
-### Memory belongs to an agent, not to a branch
+### Memory in three places
 
-`memory.md` holds what an agent learned about a project.
+What agents learn about the project is kept for everybody. What you decide about a branch stays with the branch
+until it is merged. Each saved agent has a small file of its own.
 
-**Why.** It is useful in every later branch, and you can read and edit it.
+**Why.** One memory for each agent, which came first, hid from the others what one had learned. One for each
+branch would forget it at the merge. The two files are plain text, so you can read and edit them.
 
-**What it costs.** What you decide in the middle of a branch is only in that conversation. If it gets very long,
-it can be forgotten. This is the biggest gap at the moment, and the [next step](./roadmap.md#next-in-this-order).
+**What it costs.**
+- An agent has to choose the place, and can choose the wrong one.
+- Only what an agent writes down is kept. It is told to do that with each decision of yours.
+- Everybody who starts reads it all, so it is short: 100 lines for the project, 30 notes for a branch.
 
 ## The app
 

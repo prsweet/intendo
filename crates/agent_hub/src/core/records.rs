@@ -1,15 +1,16 @@
 //! A plan as the hub keeps it: the tree that everybody sees, and beside it what
 //! only the hub has to know to go on with it, also after a restart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Branch, BranchId, BranchPlace, Plan, PlanId, PlanState, Seat, Step, StepId, StepKind,
-    StepState, Verdict,
+    Branch, BranchId, BranchPlace, Plan, PlanId, PlanState, Seat, Step, StepId, StepKind, StepState,
 };
-use agent_worktrees::StepPlace;
+use agent_worktrees::{Changed, StepPlace};
 use serde::{Deserialize, Serialize};
+
+use super::Job;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPlan {
@@ -25,6 +26,9 @@ pub struct SavedPlan {
     /// for something else.
     #[serde(default)]
     pub(super) begun_ms: u64,
+    /// See [`TryOut`](agent_hub_client::TryOut). The user never sees it as a plan.
+    #[serde(default)]
+    pub(super) is_try_out: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,10 +38,13 @@ pub(super) struct BranchRecord {
     /// The files that kept it from being merged. The next one who writes in it gets
     /// both versions of them to sort out.
     pub(super) conflicts: Vec<PathBuf>,
-    /// Whether a check did not pass on it joined with what is new in the project. The
-    /// next one who writes in it gets that too.
+    /// The step whose check did not pass on it joined with what is new in the project.
+    /// The next one who writes in it gets that too.
     #[serde(default)]
-    pub(super) fails_joined: bool,
+    pub(super) fails_joined_in: Option<StepId>,
+    /// Why somebody works on it again without its manager, who does not know that yet.
+    #[serde(default)]
+    pub(super) past_manager: Option<String>,
     pub(super) last_writer: Option<StepId>,
     /// The check that passed on exactly what is in the branch now.
     #[serde(default)]
@@ -56,20 +63,38 @@ pub(super) struct StepRecord {
     pub(super) git_branch: Option<String>,
     /// From when its work is handed in until it is in the branch or goes back.
     pub(super) handover: Option<Handover>,
-    /// Of a review that is done.
-    pub(super) verdict: Option<Verdict>,
+    /// Of a step that judges, for as long as it has a folder.
+    #[serde(default)]
+    pub(super) copy: Option<CopyOfWork>,
     /// Whether it is the one that joins the branch with what is new in the project,
-    /// because of [`BranchRecord::conflicts`] or [`BranchRecord::fails_joined`].
+    /// because of [`BranchRecord::conflicts`] or [`BranchRecord::fails_joined_in`].
     pub(super) joins: bool,
     /// Whether the one who leads the branch knows how it ended.
     pub(super) is_told: bool,
     /// What the manager told whoever did the step, which its reviewer goes by too.
     #[serde(default)]
     pub(super) heard: Vec<String>,
+    /// What it changed in the branch, until whoever proposed the plan has been told.
+    #[serde(default)]
+    pub(super) changed: Vec<Changed>,
     /// What the check printed each time that it did not pass.
     #[serde(default)]
     pub(super) failed_checks: Vec<String>,
 }
+
+/// What a step that judges has before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CopyOfWork {
+    pub(super) commit: String,
+    /// The commit to tell by what is new in it.
+    pub(super) started_from: String,
+    pub(super) changed: Vec<Changed>,
+    /// Whether it is to be judged again since, and may have gone on.
+    pub(super) is_old: bool,
+}
+
+/// How many of the letters to a seat are kept once they are given.
+const GIVEN_KEPT: usize = 5;
 
 /// What passes between the hub and whoever has a seat.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +105,9 @@ pub(super) struct Talk {
     pub(super) takes_over: bool,
     /// Not given yet, the oldest first.
     pub(super) letters: Vec<String>,
+    /// The last ones that were given, for whoever has to be told again.
+    #[serde(default)]
+    pub(super) given: Vec<String>,
     pub(super) question: Option<Question>,
     /// Whether it was told that it stopped without handing in its work.
     pub(super) is_reminded: bool,
@@ -123,7 +151,8 @@ pub(super) enum Needs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Leftover {
     pub(super) branch: BranchId,
-    pub(super) place: BranchPlace,
+    /// None if there is only the copy of a try-out.
+    pub(super) place: Option<BranchPlace>,
     /// The folder of this step. That of the branch itself if unset.
     pub(super) step: Option<LeftoverStep>,
 }
@@ -132,15 +161,47 @@ pub(super) struct Leftover {
 pub(super) struct LeftoverStep {
     pub(super) id: StepId,
     pub(super) folder: PathBuf,
-    pub(super) git_branch: String,
+    /// Not for a copy, which nobody's work is in.
+    pub(super) git_branch: Option<String>,
+}
+
+impl Leftover {
+    pub(super) fn removal(&self) -> Option<Job> {
+        let branch = self.place.clone();
+        let Some(step) = &self.step else {
+            return Some(Job::RemoveBranch { branch: branch? });
+        };
+        Some(match self.place() {
+            Some(step) => Job::RemoveStep {
+                branch: branch?,
+                step,
+            },
+            None => Job::RemoveCopy {
+                folder: step.folder.clone(),
+            },
+        })
+    }
+
+    /// Of a step that somebody wrote in.
+    pub(super) fn place(&self) -> Option<StepPlace> {
+        let step = self.step.as_ref()?;
+        Some(StepPlace {
+            folder: step.folder.clone(),
+            git_branch: step.git_branch.clone()?,
+        })
+    }
 }
 
 impl LeftoverStep {
-    pub(super) fn place(&self) -> StepPlace {
-        StepPlace {
-            folder: self.folder.clone(),
-            git_branch: self.git_branch.clone(),
-        }
+    /// Takes its folder away from a step, if it has one.
+    pub(super) fn of(step: &mut Step, record: &mut StepRecord) -> Option<Self> {
+        record.copy = None;
+        let git_branch = record.git_branch.take();
+        Some(Self {
+            id: step.draft.id.clone(),
+            folder: step.folder.take()?,
+            git_branch,
+        })
     }
 }
 
@@ -148,16 +209,31 @@ impl BranchRecord {
     /// Whether something came up when it was to be merged that only shows with what is
     /// new in the project.
     pub(super) fn needs_joining(&self) -> bool {
-        !self.conflicts.is_empty() || self.fails_joined
+        !self.conflicts.is_empty() || self.fails_joined_in.is_some()
+    }
+
+    /// Whoever proposed the plan knows them now, or does not need them any more.
+    pub(super) fn forget_changes(&mut self) {
+        for step in self.steps.values_mut() {
+            step.changed.clear();
+        }
     }
 
     pub(super) fn forget_obstacles(&mut self) {
         self.conflicts.clear();
-        self.fails_joined = false;
+        self.fails_joined_in = None;
     }
 }
 
 impl Talk {
+    /// The oldest letters have reached whoever sits there.
+    pub(super) fn has_given(&mut self, count: usize) {
+        let given = self.letters.drain(..count.min(self.letters.len()));
+        self.given.extend(given);
+        let excess = self.given.len().saturating_sub(GIVEN_KEPT);
+        self.given.drain(..excess);
+    }
+
     /// Whoever was here is gone. The next one gets what this one was not told.
     pub(super) fn vacate(&mut self) {
         self.takes_over |= self.has_begun;
@@ -176,6 +252,7 @@ impl SavedPlan {
             branches: BTreeMap::new(),
             letters: Vec::new(),
             leftovers: Vec::new(),
+            is_try_out: false,
         };
         saved.match_records();
         saved
@@ -231,18 +308,6 @@ impl SavedPlan {
             steps.find(|step| step.draft.id == *id)?,
             record.steps.get_mut(id)?,
         ))
-    }
-
-    /// For the reviewer of a step: what the manager told whoever did it, if anything.
-    pub(super) fn told_by_manager(&self, branch: &BranchId, step: &StepId) -> String {
-        let heard = self.step(branch, step).map(|(_, record)| &record.heard);
-        match heard {
-            Some(heard) if !heard.is_empty() => format!(
-                "\n\nThe manager told whoever did it the following. Go by it too:\n{}",
-                heard.join("\n\n")
-            ),
-            _ => String::new(),
-        }
     }
 
     /// The address of whoever sits there. `None` also for the seat of another plan.
@@ -328,8 +393,25 @@ pub(super) fn reviews_of(branch: &Branch, step: &StepId) -> Vec<StepId> {
 pub(super) fn reviewed_by(step: &Step) -> Option<&StepId> {
     match &step.draft.kind {
         StepKind::Review { reviews } => Some(reviews),
-        StepKind::Write { .. } | StepKind::Read => None,
+        StepKind::Write { .. } | StepKind::Test | StepKind::Read => None,
     }
+}
+
+/// Whether `later` begins after `earlier` is done, if only because of others between them.
+pub(super) fn comes_after(branch: &Branch, later: &StepId, earlier: &StepId) -> bool {
+    let mut known = BTreeSet::new();
+    let mut open = vec![later];
+    while let Some(step) = open.pop().and_then(|id| branch.step(id)) {
+        for before in step.draft.after.iter().chain(reviewed_by(step)) {
+            if before == earlier {
+                return true;
+            }
+            if known.insert(before) {
+                open.push(before);
+            }
+        }
+    }
+    false
 }
 
 /// Whether others can go on from it. A review has its say while the work is not

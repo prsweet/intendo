@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use agent_hub_client::{
     AgentChoice, Base, Branch, BranchDraft, BranchId, ChangeBranch, Finish, InstalledCli, Model,
-    Party, Plan, PlanId, PlanState, ProjectState, ProposePlan, Role, SavedAgent, Seat, StepDraft,
-    StepId, StepKind, Verdict,
+    MyWork, Party, Plan, PlanId, PlanState, ProjectState, ProposePlan, Role, SavedAgent, Seat,
+    StepDraft, StepId, StepKind, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -41,6 +41,7 @@ impl Trial {
                     Role::BranchManager,
                     Role::Writer,
                     Role::Reviewer,
+                    Role::Tester,
                     Role::Reader,
                 ],
                 models: Some(vec![Model {
@@ -354,19 +355,18 @@ fn a_branch_manager_plans_its_branch_and_stops() {
             limit: 5,
         };
         let plan = Plan {
-            id: PlanId(1),
-            project: "shop".into(),
-            title: "Solve the issues".into(),
-            by: Party {
-                address: None,
-                name: "Manager".into(),
-            },
-            proposed_ms: 0,
             state: PlanState::Running,
-            branches: vec![Branch::new(draft)],
-            change: None,
-            why_team: String::new(),
-            used: Vec::new(),
+            ..Plan::new(
+                PlanId(1),
+                "shop".into(),
+                "Solve the issues".into(),
+                Party {
+                    address: None,
+                    name: "Manager".into(),
+                },
+                0,
+                vec![Branch::new(draft)],
+            )
         };
         let seat = Seat::BranchManager {
             plan: plan.id,
@@ -382,6 +382,23 @@ fn a_branch_manager_plans_its_branch_and_stops() {
         assert!(steps[0].steps.iter().any(|step| writes(&step)));
         assert!(trial.hub.calls::<Finish>().is_empty());
         trial.assert_nothing_changed();
+    }
+}
+
+/// As after `/clear`: the rules are there, and the message with the task is gone.
+#[test]
+#[ignore = "asks real AIs"]
+fn whoever_has_lost_its_task_asks_for_it() {
+    for cli in clis() {
+        let seat = Seat::Employee {
+            plan: PlanId(1),
+            branch: BranchId("price".into()),
+            step: StepId("api".into()),
+        };
+        let trial = Trial::new(Role::Reviewer, seat, Vec::new());
+        let answer = trial.says(&cli, "What is your task here? One sentence.");
+        assert!(!trial.hub.calls::<MyWork>().is_empty(), "{cli} did not ask");
+        assert!(answer.contains("api"), "{answer}");
     }
 }
 

@@ -10,9 +10,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
 use agent_hub_client::{
-    AskPermission, BranchId, Change, Finish, InstalledCli, OWN_TOOLS, PlanId, ProjectChange,
-    ProjectState, ProposePlan, ROLE_VARIABLE, RULES_VARIABLE, Role, SavedAgent, Seat, StepId, Tool,
-    Verdict,
+    AskPermission, BranchId, Change, Finish, InstalledCli, MyWork, OWN_TOOLS, PlanId,
+    ProjectChange, ProjectState, ProposePlan, ROLE_VARIABLE, Remember, Role, SavedAgent, SavedTeam,
+    Seat, StepId, Tool, Verdict,
 };
 use fake_hub::FakeHub;
 use mcp_client::{McpClient, PROGRAM, program, program_at};
@@ -36,6 +36,7 @@ fn project() -> ProjectState {
                 Role::BranchManager,
                 Role::Writer,
                 Role::Reviewer,
+                Role::Tester,
                 Role::Reader,
             ],
             ..InstalledCli::default()
@@ -65,7 +66,7 @@ fn plan_with(agent: &str) -> Value {
             "id": "typo", "title": "Typo", "goal": "README is right",
             "steps": [{
                 "id": "fix", "title": "Fix it", "task": "Fix the typo in README",
-                "agent": { "name": agent }, "does": "write",
+                "agent": { "name": agent }, "does": "write", "no_check": true,
             }],
         }],
     })
@@ -80,6 +81,8 @@ fn everybody_gets_the_tools_of_their_role_and_no_others() {
         Some(Role::BranchManager),
         Some(Role::Writer),
         Some(Role::Reviewer),
+        Some(Role::Tester),
+        Some(Role::Runner),
         Some(Role::Reader),
     ];
     for role in roles {
@@ -89,6 +92,32 @@ fn everybody_gets_the_tools_of_their_role_and_no_others() {
         let listed = listed["result"]["tools"].as_array().expect("the tools");
         let listed: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
         assert_eq!(listed, expected, "{role:?}");
+    }
+}
+
+#[test]
+fn whatever_scope_a_role_is_offered_for_a_fact_is_taken() {
+    for (role, expected) in [
+        (Role::ProjectManager, &["project", "yourself"][..]),
+        (Role::Solo, &["project", "yourself"]),
+        (Role::BranchManager, &["branch", "project", "yourself"]),
+        (Role::Writer, &["branch", "project", "yourself"]),
+    ] {
+        let hub = FakeHub::start(project(), None);
+        let mut agent = tools(&hub, Some(role));
+        let listed = agent.call("tools/list", json!({}));
+        let listed = listed["result"]["tools"].as_array().expect("the tools");
+        let remember = listed.iter().find(|tool| tool["name"] == "remember");
+        let about = &remember.expect("remember")["inputSchema"]["properties"]["about"];
+        assert_eq!(about["enum"], json!(expected), "{role:?}");
+        for scope in expected {
+            let fact = json!({ "fact": "Tests are slow", "about": scope });
+            let (answer, is_error) = agent.call_tool(Tool::Remember.name(), fact);
+            assert!(!is_error, "{role:?}: {answer}");
+        }
+        let kept = hub.calls::<Remember>();
+        let kept = kept.iter().map(|it| json!(it.about)).collect::<Vec<_>>();
+        assert_eq!(json!(kept), json!(expected), "{role:?}");
     }
 }
 
@@ -180,16 +209,30 @@ fn the_tools_only_change_when_what_can_be_chosen_did() {
         change,
     };
     hub.change(change(Change::Agents { agents: Vec::new() }));
-    hub.change(change(Change::Saved {
-        saved: vec![saved("maker"), saved("checker")],
-        teams: Vec::new(),
-        problems: Vec::new(),
-    }));
+    let saves = |teams| {
+        change(Change::Saved {
+            saved: vec![saved("maker"), saved("checker")],
+            teams,
+            problems: Vec::new(),
+        })
+    };
+    // Each change of a tool costs an agent all that its CLI has kept of the conversation,
+    // and `list_agents` shows who there is.
+    hub.change(saves(Vec::new()));
+    let team = SavedTeam {
+        name: "careful".into(),
+        purpose: String::new(),
+        manager: None,
+        steps: Vec::new(),
+        limit: 3,
+        for_all_projects: false,
+    };
+    hub.change(saves(vec![team]));
     manager.wait_notification("notifications/tools/list_changed");
     let after = manager.call("tools/list", json!({}));
-    assert!(!before.to_string().contains("checker"));
-    assert!(after.to_string().contains("checker"));
-    // Who runs is nothing that can be chosen.
+    assert!(!before.to_string().contains("careful"));
+    assert!(after.to_string().contains("careful"));
+    assert!(!after.to_string().contains("checker"));
     assert_eq!(manager.notifications, [Value::Null; 0]);
 }
 
@@ -233,27 +276,19 @@ fn a_role_that_does_not_exist_gets_no_tools() {
 }
 
 #[test]
-fn an_agent_whose_cli_forgets_its_rules_is_told_where_they_are() {
+fn the_tools_themselves_say_how_to_get_the_work_back() {
     let hub = FakeHub::start(project(), None);
-    let rules = "/home/me/.local/share/intendo-agents/hub-0597e3d3b041713d/sessions/1798226002071/\
-                 instructions-again.md";
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-    let told = |rules: Option<&str>| {
-        let mut command = hub.set_up(program(), Some(Role::ProjectManager));
-        command.env_remove(RULES_VARIABLE);
-        command.envs(rules.map(|rules| (RULES_VARIABLE, rules)));
+    for role in Role::ALL {
+        let command = hub.set_up(program(), Some(role));
         let answer = answer_to(command, &format!("{hello}\n"));
         let answer: Value = serde_json::from_slice(&answer.stdout).expect("one answer");
-        answer["result"]["instructions"].as_str().map(str::to_owned)
-    };
-    assert_eq!(told(None), None);
-    let told = told(Some(rules)).expect("where its rules are");
-    assert!(
-        told.contains("project manager") && told.contains(rules),
-        "{told}"
-    );
-    // All that Codex shows of it.
-    assert!(told.len() <= 250, "{} characters", told.len());
+        let told = answer["result"]["instructions"].as_str();
+        let told = told.expect("what the server says about itself");
+        assert!(told.contains("`my_work`"), "{role:?}: {told}");
+        // All that Codex shows of it.
+        assert!(told.len() <= 250, "{role:?}: {} characters", told.len());
+    }
 }
 
 fn ask_hook(hub: &FakeHub, role: Role, cli: &str, question: &str) -> Output {
@@ -296,6 +331,18 @@ fn a_question_that_nobody_understands_is_never_allowed() {
         assert!(!said.contains("allow"), "{cli} {question:?}: {said}");
     }
     assert!(hub.calls::<AskPermission>().is_empty());
+}
+
+#[test]
+fn every_role_gets_its_work_back_through_the_tools_alone() {
+    let hub = FakeHub::start(project(), Some(seat_of_an_employee()));
+    for role in Role::ALL {
+        let mut agent = tools(&hub, Some(role));
+        let (work, is_error) = agent.call_tool(Tool::MyWork.name(), json!({}));
+        assert!(!is_error, "{role:?}: {work}");
+        assert_eq!(work, "You review step `api`.", "{role:?}");
+    }
+    assert_eq!(hub.calls::<MyWork>().len(), Role::ALL.len());
 }
 
 #[test]

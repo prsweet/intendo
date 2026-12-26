@@ -4,6 +4,7 @@ may do. Only it does not think. It does what the lines that begin with `> ` say,
 after the other, and nothing else:
 
     > write src/cart.py: total = 1\\ntotal += 1
+    > read src/cart.py
     > run python3 test.py
     > call finish {"answer": "The cart adds up"}
     > wait for /tmp/go
@@ -34,7 +35,7 @@ import time
 import tty
 from pathlib import Path
 
-ROLES = "project-manager|branch-manager|writer|reviewer|reader"
+ROLES = "project-manager|branch-manager|writer|reviewer|tester|runner|reader"
 PASTE_BEGINS, PASTE_ENDS = b"\x1b[200~", b"\x1b[201~"
 
 
@@ -180,6 +181,8 @@ class Agent:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text.replace("\\n", "\n") + "\n")
             return ""
+        if verb == "read":
+            return Path(rest).read_text()
         if verb == "run":
             self.need_permission("Bash", {"command": rest})
             ran = subprocess.run(rest, shell=True, text=True, stdin=subprocess.DEVNULL,

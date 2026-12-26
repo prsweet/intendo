@@ -1,9 +1,19 @@
 //! What clients ask for.
 
-use agent_hub_client::{ChooseAgent, HearUser, SaveRunCommand, StepDraft, StepKind};
+use agent_files::Memory;
+use agent_hub_client::{
+    About, ChooseAgent, HearUser, MyWork, SaveRunCommand, SetBudget, StepDraft, StepKind, Work,
+};
 
 use super::*;
-use crate::checks;
+use crate::core::Memories;
+use crate::{checks, launch};
+
+/// The user may have opened an old conversation in this agent, which began with other
+/// rules or none.
+const RULES_HOLD: &str = "These are your rules. They hold from now on, also where you worked \
+                          differently in this conversation before. Tools that you used before may be \
+                          missing. That is on purpose, so don't look for a way around it.";
 
 impl Hub {
     pub(super) fn call(&mut self, id: ClientId, message: Message, now_ms: u64) -> Result<Answer> {
@@ -96,6 +106,9 @@ impl Hub {
                 }
                 now::<DecidePlan>(self.core.decide_plan(&caller, decide, now_ms)?)
             }
+            SetBudget::METHOD => {
+                now::<SetBudget>(self.core.set_budget(&caller, read(params)?, now_ms)?)
+            }
             ChooseAgent::METHOD => {
                 let choose = read::<ChooseAgent>(params)?;
                 let agents = self.core.agent_of_choice(&caller, &choose)?;
@@ -132,6 +145,12 @@ impl Hub {
             DecideStep::METHOD => {
                 now::<DecideStep>(self.core.decide_step(&caller, read(params)?, now_ms)?)
             }
+            TryOut::METHOD => {
+                let try_out = read::<TryOut>(params)?;
+                let (root, agents) = self.core.agents_to_try(&caller, &try_out)?;
+                self.save_agents(&root, agents)?;
+                now::<TryOut>(self.core.try_out(&caller, try_out, now_ms)?)
+            }
             Finish::METHOD => now::<Finish>(self.core.finish(&caller, read(params)?, now_ms)?),
             AskManager::METHOD => {
                 now::<AskManager>(self.core.ask_manager(&caller, read(params)?, now_ms)?)
@@ -139,9 +158,36 @@ impl Hub {
             Tell::METHOD => now::<Tell>(self.core.tell(&caller, read(params)?, now_ms)?),
             Remember::METHOD => {
                 let remember = read::<Remember>(params)?;
-                let (root, name) = self.core.memory_of(&caller, &remember)?;
-                files::project(&root)?.remember(&name, &remember.fact)?;
+                self.core.remember(&caller, &remember)?;
+                let memories = self.core.memories(&caller)?;
+                let memories = memories.context("only a saved agent remembers")?;
+                let memory = match remember.about {
+                    About::Branch => None,
+                    About::Project => Some(Memory::Project),
+                    About::Yourself => Some(Memory::Agent(&memories.name)),
+                };
+                if let Some(memory) = memory {
+                    files::project(&memories.root)?.remember(memory, &remember.fact)?;
+                }
                 now::<Remember>(())
+            }
+            MyWork::METHOD => {
+                read::<MyWork>(params)?;
+                let mut parts = self.core.recall(&caller)?;
+                if let Some(Memories { root, name, start }) = self.core.memories(&caller)? {
+                    let directory = self.location.directory();
+                    let session = start.map(|start| launch::session(directory, start));
+                    let files = files::project(&root)?;
+                    parts.extend(launch::learned_since(&files, &name, session.as_deref())?);
+                    let rules = session.and_then(|session| launch::rules_of(&session));
+                    parts.splice(..0, rules.map(|rules| format!("{RULES_HOLD}\n\n{rules}")));
+                }
+                if parts.is_empty() {
+                    parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());
+                }
+                now::<MyWork>(Work {
+                    text: parts.join("\n\n"),
+                })
             }
             AskPermission::METHOD => {
                 let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;

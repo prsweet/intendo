@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use agent_hub_client::WatchProject;
+use agent_hub_client::{Budget, SetBudget, WatchProject};
 
 use crate::orders::{branch, finish, plan, write};
 use crate::world::World;
@@ -27,8 +27,22 @@ fn the_hub_answers_while_twelve_branches_work() {
         })
         .collect::<Vec<_>>();
     let proposed = world.propose(plan(&branches));
+    let at_first = proposed.budget;
+    assert!(at_first.at_once < 12, "{at_first:?}");
     let approved = Instant::now();
     world.approve(&proposed);
+    let expected = at_first.at_once as usize;
+    world.wait("as many are at it as may be", |world| {
+        (world.told("writer").len() == expected).then_some(())
+    });
+    let budget = Budget {
+        at_once: 12,
+        ..at_first
+    };
+    let plan = proposed.id;
+    world
+        .call(SetBudget { plan, budget })
+        .expect("allow twelve");
 
     let mut slowest = Duration::ZERO;
     world.wait("all twelve are at it", |world| {

@@ -1,5 +1,8 @@
 //! What each agent of a plan used, for the user to see and for the next estimate.
 
+use std::collections::BTreeMap;
+
+use agent_files::Program;
 use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Spent, Typical, Used};
 use agent_launch::AgentCli;
 
@@ -16,6 +19,27 @@ pub struct SeatStart {
     /// Names the folder with its files too.
     pub start: Ticket,
     pub cli: &'static AgentCli,
+}
+
+/// How large a project is and how heavy its rules are has much to do with what agents use.
+#[derive(Default)]
+pub(super) struct TypicalByProject {
+    projects: BTreeMap<String, Vec<Typical>>,
+    all: Vec<Typical>,
+}
+
+impl TypicalByProject {
+    /// What is known from the project itself, and from all others only for the roles that
+    /// nobody had there yet.
+    pub(super) fn of(&self, project: &str) -> Vec<Typical> {
+        let mut typical = self.projects.get(project).cloned().unwrap_or_default();
+        let elsewhere = self.all.iter().filter(|other| {
+            let mut here = self.projects.get(project).into_iter().flatten();
+            !here.any(|typical| typical.role == other.role)
+        });
+        typical.extend(elsewhere.cloned());
+        typical
+    }
 }
 
 impl Core {
@@ -36,7 +60,9 @@ impl Core {
             Some(plan) => vec![plan],
             None => {
                 let led = self.plans.iter().filter(|(_, saved)| {
-                    saved.plan.state.is_open() && saved.plan.by.address.as_deref() == Some(address)
+                    saved.plan.state.is_open()
+                        && !saved.is_try_out
+                        && saved.plan.by.address.as_deref() == Some(address)
                 });
                 led.map(|(id, _)| *id).collect()
             }
@@ -73,7 +99,7 @@ impl Core {
         } = start;
         let runs_on = self.plans.get(&plan).and_then(|saved| {
             let (role, choice) = who_sits(saved, &seat)?;
-            let model = choice.and_then(|choice| self.model_of(&saved.plan.project, choice));
+            let model = choice.and_then(|choice| self.runs_on(&saved.plan.project, choice).model);
             Some((role, model))
         });
         self.change_plan_of(plan, |_, saved| {
@@ -97,15 +123,26 @@ impl Core {
     }
 
     pub(super) fn learn_what_is_typical(&mut self) {
-        let used = self.plans.values().flat_map(|saved| {
+        let mut projects = BTreeMap::<&str, Vec<&Used>>::new();
+        for saved in self.plans.values() {
             let is_running = saved.plan.state.is_open();
             // Those who still work have not used all of it.
-            saved.plan.used.iter().filter(move |used| {
+            let used = saved.plan.used.iter().filter(|used| {
                 !is_running
                     || (used.seat != Seat::ProjectManager && saved.address_in(&used.seat).is_none())
-            })
-        });
-        self.typical = Typical::of(used);
+            });
+            projects
+                .entry(&saved.plan.project)
+                .or_default()
+                .extend(used);
+        }
+        self.typical = TypicalByProject {
+            all: Typical::of(projects.values().flatten().copied()),
+            projects: projects
+                .into_iter()
+                .map(|(project, used)| (project.to_owned(), Typical::of(used.into_iter())))
+                .collect(),
+        };
     }
 
     /// When the turn began that an agent is in.
@@ -117,23 +154,38 @@ impl Core {
         (terminal.activity() == Activity::Working).then_some(terminal.record.status_ms?)
     }
 
-    fn model_of(&self, project: &str, choice: &AgentChoice) -> Option<String> {
+    pub(super) fn runs_on(&self, project: &str, choice: &AgentChoice) -> RunsOn {
         match choice {
-            AgentChoice::New(agent) => agent.model.clone(),
+            AgentChoice::New(agent) => RunsOn {
+                cli: Some(agent.cli.clone()),
+                model: agent.model.clone(),
+            },
             AgentChoice::Saved { name, model, .. } => {
-                model
-                    .clone()
-                    .or_else(|| match &self.find_saved(project, name)?.program {
-                        agent_files::Program::Cli { model, .. } => model.clone(),
-                        agent_files::Program::Command(_) => None,
-                    })
+                let program = self.find_saved(project, name).map(|agent| &agent.program);
+                let (cli, usual_model) = match program {
+                    Some(Program::Cli { id, model, .. }) => (Some(id.clone()), model.clone()),
+                    Some(Program::Command(_)) | None => (None, None),
+                };
+                RunsOn {
+                    cli,
+                    model: model.clone().or(usual_model),
+                }
             }
         }
     }
 }
 
+/// The CLI and the model of an agent, as far as they are chosen.
+pub(super) struct RunsOn {
+    pub(super) cli: Option<String>,
+    pub(super) model: Option<String>,
+}
+
 /// What somebody in this seat does, and who that is by the plan.
-fn who_sits<'a>(saved: &'a SavedPlan, seat: &Seat) -> Option<(Role, Option<&'a AgentChoice>)> {
+pub(super) fn who_sits<'a>(
+    saved: &'a SavedPlan,
+    seat: &Seat,
+) -> Option<(Role, Option<&'a AgentChoice>)> {
     Some(match seat {
         Seat::ProjectManager => (Role::ProjectManager, None),
         Seat::BranchManager { branch, .. } => {
@@ -141,8 +193,32 @@ fn who_sits<'a>(saved: &'a SavedPlan, seat: &Seat) -> Option<(Role, Option<&'a A
             (Role::BranchManager, Some(&manager.choice))
         }
         Seat::Employee { branch, step, .. } => {
-            let draft = &saved.plan.branch(branch)?.step(step)?.draft;
-            (draft.kind.role(), Some(&draft.who))
+            let step = saved.plan.branch(branch)?.step(step)?;
+            (saved.role_of(step), Some(&step.draft.who))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_told_from_its_own_agents_first() {
+        let typical = |role, tokens| Typical {
+            role,
+            cli: "claude".into(),
+            model: None,
+            tokens,
+            seats: 1,
+        };
+        let own = typical(Role::Writer, 90_000);
+        let reviewer = typical(Role::Reviewer, 20_000);
+        let known = TypicalByProject {
+            projects: [("large".to_owned(), vec![own.clone()])].into(),
+            all: vec![typical(Role::Writer, 40_000), reviewer.clone()],
+        };
+        assert_eq!(known.of("large"), [own, reviewer]);
+        assert_eq!(known.of("new"), known.all);
+    }
 }

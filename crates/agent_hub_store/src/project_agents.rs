@@ -290,17 +290,16 @@ mod tests {
     #[test]
     fn a_plan_makes_news_when_the_user_is_needed() {
         let branch = BranchId("pr-1".into());
-        let mut plan = Plan {
-            id: PlanId(8),
-            project: "app".into(),
-            title: "Build".into(),
-            by: Party {
+        let mut plan = Plan::new(
+            PlanId(8),
+            "app".into(),
+            "Build".into(),
+            Party {
                 address: None,
                 name: "manager".into(),
             },
-            proposed_ms: 0,
-            state: PlanState::Proposed,
-            branches: vec![Branch::new(BranchDraft {
+            0,
+            vec![Branch::new(BranchDraft {
                 id: branch.clone(),
                 title: "API".into(),
                 goal: "An API".into(),
@@ -322,10 +321,7 @@ mod tests {
                 from: Base::Project,
                 limit: 3,
             })],
-            change: None,
-            why_team: String::new(),
-            used: Vec::new(),
-        };
+        );
         let mut known = ProjectState::default();
         let mut news = |plan: &Plan| {
             let current = ProjectState {
@@ -351,9 +347,7 @@ mod tests {
         assert_eq!(news(&plan), failed);
         assert_eq!(news(&plan), []);
 
-        plan.branches[0].steps[0].state = StepState::Done {
-            answer: "ok".into(),
-        };
+        plan.branches[0].steps[0].state = StepState::done("ok");
         plan.branches[0].state = BranchState::ready("ok");
         let ready = [ProjectAgentsEvent::BranchReady(plan.id, branch.clone())];
         assert_eq!(news(&plan), ready);

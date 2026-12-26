@@ -217,6 +217,24 @@ impl AgentPanel {
         self.herdr.agent_tiles.get(&terminal_id) == Some(&AgentTile::ShowsPlanAgent)
     }
 
+    /// Whether `terminal_id` shows somebody of a plan whose program has ended.
+    pub(super) fn is_ended_plan_agent(&self, terminal_id: TerminalId, cx: &App) -> bool {
+        self.shows_plan_agent(terminal_id) && self.agent_address(terminal_id, cx).is_none()
+    }
+
+    /// Nobody can open them again, and a plan has many. Without this they would take up
+    /// memory for as long as the window is open.
+    pub(super) fn forget_ended_plan_agents(&mut self, cx: &App) {
+        let shown = self.terminals.keys().copied();
+        let ended = shown
+            .filter(|terminal_id| self.is_ended_plan_agent(*terminal_id, cx))
+            .collect::<Vec<_>>();
+        for terminal_id in ended {
+            self.terminals.remove(&terminal_id);
+            self.herdr.agent_tiles.remove(&terminal_id);
+        }
+    }
+
     /// Whether `terminal_id` was to show an agent, which then turned out to have
     /// ended.
     pub(in crate::agent_panel) fn agent_ended(

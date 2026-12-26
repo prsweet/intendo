@@ -113,10 +113,13 @@ fn heading(title: &'static str) -> Div {
 }
 
 impl Opens {
-    fn id(&self) -> String {
+    /// No two rows of a project may have the same: they would share whether the pointer
+    /// is over them.
+    pub(super) fn id(&self) -> String {
         match self {
             Self::ProjectManager => "manager".into(),
             Self::Branch(plan, branch) => format!("branch-{plan}-{branch}"),
+            Self::TryOut { id, .. } => format!("try-out-{id}"),
             Self::Agent { address } => format!("agent-{address}"),
         }
     }
@@ -125,6 +128,7 @@ impl Opens {
         match self {
             Self::ProjectManager => IconName::ListTree,
             Self::Branch(..) => IconName::GitBranch,
+            Self::TryOut { .. } => IconName::PlayOutlined,
             Self::Agent { .. } if depth == 0 => IconName::Terminal,
             Self::Agent { .. } => IconName::ForwardArrow,
         }
@@ -153,9 +157,15 @@ impl Sidebar {
             return;
         };
         panel.update(cx, |panel, cx| match &row.opens {
-            Opens::ProjectManager => panel.show_manager(window, cx),
+            Opens::ProjectManager | Opens::TryOut { runner: None, .. } => {
+                panel.show_manager(window, cx)
+            }
             Opens::Branch(plan, branch) => panel.show_branch(*plan, branch, window, cx),
-            Opens::Agent { address } => panel.show_agent(address, window, cx),
+            Opens::Agent { address }
+            | Opens::TryOut {
+                runner: Some(address),
+                ..
+            } => panel.show_agent(address, window, cx),
         });
         workspace.update(cx, |workspace, cx| {
             workspace.focus_panel::<AgentPanel>(window, cx);
@@ -191,8 +201,6 @@ impl Sidebar {
             }),
             cx,
         );
-        // Branches are the project manager's, so they sit below it.
-        let level = row.depth + usize::from(matches!(row.opens, Opens::Branch(..)));
         v_flex()
             .w_full()
             .when(row.starts_section, |this| {
@@ -202,7 +210,7 @@ impl Sidebar {
             .child(
                 div()
                     .w_full()
-                    .pl(INDENT * level.min(MAX_INDENTED) as f32)
+                    .pl(INDENT * row.depth.min(MAX_INDENTED) as f32)
                     .child(shown),
             )
             .children(row.ends_team.then(|| heading("Your agents")))
@@ -237,7 +245,14 @@ impl Sidebar {
             (Opens::Branch(plan, branch), Some(ShownAgents::Branch(shown_plan, shown))) => {
                 *plan == shown_plan && *branch == shown
             }
-            (Opens::Agent { address }, Some(ShownAgents::Own)) => {
+            (
+                Opens::Agent { address }
+                | Opens::TryOut {
+                    runner: Some(address),
+                    ..
+                },
+                Some(ShownAgents::Own),
+            ) => {
                 let Some(ActiveEntry::Terminal { terminal_id, .. }) = &self.active_entry else {
                     return false;
                 };

@@ -28,7 +28,7 @@ fn column_of(standing: Standing) -> usize {
         Standing::Working | Standing::Checking => 1,
         Standing::NeedsYou | Standing::Failed => 2,
         Standing::InReview | Standing::Ready => 3,
-        Standing::Done | Standing::Dropped => 4,
+        Standing::Found | Standing::Done | Standing::Dropped => 4,
     }
 }
 

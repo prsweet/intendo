@@ -72,9 +72,31 @@ fn a_branch_without_checks_is_merged_at_once() {
     assert_eq!(world.merge_jobs(), ["merge"]);
 }
 
+/// What was brought into the folder that was made last.
+fn brought_in(world: &World) -> Option<(String, Option<String>)> {
+    world.jobs.iter().rev().find_map(|job| match job {
+        Job::StartStep { id, bring_in, .. } => Some((id.clone(), bring_in.clone())),
+        _ => None,
+    })
+}
+
 #[test]
 fn a_check_that_fails_on_the_result_goes_back_with_what_it_printed_and_what_is_new() {
-    let (mut world, plan) = ready(true);
+    let mut world = World::new();
+    let steps = vec![
+        writes("api", Some("cargo test")),
+        reviews("look", "api"),
+        step("docs", StepKind::Write { check: None }, &["api"]),
+    ];
+    let plan = world
+        .propose(vec![branch("pr-1", true, steps)])
+        .expect("propose");
+    world.approve(plan);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let good = Some(Verdict::Good);
+    world.finish("pr-1-look", "fine", good).expect("finish");
+    world.finish("pr-1-docs", "written", None).expect("finish");
+    world.finish("pr-1", "all there", None).expect("finish");
     world.trials = [failed("two tests failed")].into();
     let refused = world.merge(plan, "pr-1").expect_err("refused");
     assert!(refused.contains("the check of `api`"), "{refused}");
@@ -84,31 +106,67 @@ fn a_check_that_fails_on_the_result_goes_back_with_what_it_printed_and_what_is_n
     };
     assert_eq!(refusal.printed.as_deref(), Some("two tests failed"));
 
+    let manager = world.address_of("pr-1");
+    let before = world.typed_to(&manager);
+    let started = world.started().len();
     let note = "Please sort it out".into();
     world
         .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
         .expect("send back");
     assert_eq!(world.state(plan, "pr-1"), BranchState::Working);
-    let manager = world.address_of("pr-1");
-    let told = world.typed_to(&manager);
-    assert!(
-        told.contains("Please sort it out") && told.contains("two tests failed"),
-        "{told}"
+    assert_eq!(
+        world.typed_to(&manager),
+        before,
+        "the manager is left alone"
     );
-    let steps = ChangeBranch {
-        steps: vec![writes("api", Some("cargo test")), writes("join", None)],
-        why: "The tests fail with what is new".into(),
-    };
+    let told = world.message_of("pr-1-api");
+    for part in ["Please sort it out", "two tests failed", "what is new"] {
+        assert!(told.contains(part), "{told}");
+    }
+    let expected = ("api".to_owned(), Some("main".to_owned()));
+    assert_eq!(brought_in(&world), Some(expected));
+
     world
-        .core
-        .change_branch(&Caller::Agent(manager), steps, world.now_ms)
-        .expect("plan");
-    world.settle();
-    let brought_in = world.jobs.iter().rev().find_map(|job| match job {
-        Job::StartStep { id, bring_in, .. } if id == "join" => bring_in.clone(),
-        _ => None,
-    });
-    assert_eq!(brought_in.as_deref(), Some("main"));
+        .finish("pr-1-api", "sorted out", None)
+        .expect("finish");
+    assert_eq!(
+        world.started().len(),
+        started + 1,
+        "its manager looks at it, so nobody reviews it again"
+    );
+    let told = world.typed_to(&manager).split_off(before.len());
+    for part in [
+        "Please sort it out",
+        "the check of `api`",
+        "`api`: sorted out",
+        "You know of `look`, `docs` already",
+    ] {
+        assert!(told.contains(part), "{told}");
+    }
+}
+
+#[test]
+fn a_branch_without_a_manager_is_reviewed_again_after_it_was_sorted_out() {
+    let mut world = World::new();
+    let steps = vec![writes("api", Some("cargo test")), reviews("look", "api")];
+    let plan = world
+        .propose(vec![branch("pr-1", false, steps)])
+        .expect("propose");
+    world.approve(plan);
+    let good = Some(Verdict::Good);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    world.finish("pr-1-look", "fine", good).expect("finish");
+    world.trials = [failed("two tests failed")].into();
+    world.merge(plan, "pr-1").expect_err("refused");
+    let note = "Please sort it out".into();
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
+        .expect("send back");
+    world
+        .finish("pr-1-api", "sorted out", None)
+        .expect("finish");
+    assert_eq!(world.started().last(), Some(&"pr-1-look"));
+    assert_eq!(world.state(plan, "pr-1"), BranchState::Working);
 }
 
 #[test]

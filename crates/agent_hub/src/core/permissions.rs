@@ -8,7 +8,6 @@ use anyhow::{Result, bail};
 
 use super::delivery::BEGIN_LIMIT_MS;
 use super::terminals::Activity;
-use super::terminals::ErrorReport;
 use super::{Answer, Caller, Core, Effect, Ticket};
 
 /// How long an agent may take to say anything before it is taken to ask something first.
@@ -22,9 +21,6 @@ pub(super) struct Asked {
     until_ms: u64,
     was_blocked: bool,
 }
-
-/// How much of a screen is passed on with an error.
-const ERROR_LINES: usize = 5;
 
 impl Core {
     pub fn ask_permission(
@@ -175,52 +171,5 @@ impl Core {
         };
         self.wake_at(at_ms);
         None
-    }
-
-    /// Reads what went wrong off the screen of an agent of a plan, once each time
-    /// that its CLI reports an error, to tell whoever leads it.
-    pub(super) fn notice_error(&mut self, address: &str) {
-        if self.plan_of_seat(address).is_none() {
-            return;
-        }
-        if let Some(terminal) = self.terminals.get_mut(address)
-            && terminal.has_error()
-            && terminal.error == ErrorReport::Nothing
-        {
-            terminal.error = ErrorReport::ReadingScreen;
-            self.effects.push(Effect::ReadScreen(address.to_owned()));
-        }
-    }
-
-    pub(super) fn tell_of_error(&mut self, address: &str, screen: &str) {
-        let Some(terminal) = self.terminals.get_mut(address) else {
-            return;
-        };
-        if terminal.error != ErrorReport::ReadingScreen {
-            return;
-        }
-        terminal.error = ErrorReport::Told;
-        let name = terminal.party().name;
-        let Some((plan, seat)) = self.plan_of_seat(address) else {
-            return;
-        };
-        let lines = screen.lines().rev().filter(|line| !line.trim().is_empty());
-        let mut lines = lines.take(ERROR_LINES).collect::<Vec<_>>();
-        lines.reverse();
-        let letter = format!(
-            "{name} reports an error and can't go on. The end of its screen:\n{}\n\nThe user can \
-             put it right in its terminal. If another agent or model would help, change the plan.",
-            lines.join("\n")
-        );
-        self.change_plan_of(plan, |_, saved| match seat {
-            Seat::Employee { branch, .. } => {
-                let manager = saved.manager_seat(&branch);
-                if let Some(talk) = saved.talk_mut(&manager) {
-                    talk.letters.push(letter);
-                }
-            }
-            Seat::BranchManager { .. } => saved.letters.push(letter),
-            Seat::ProjectManager => {}
-        });
     }
 }

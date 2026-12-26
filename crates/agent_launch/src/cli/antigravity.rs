@@ -307,13 +307,20 @@ fn model_and_effort(model: &str, effort: Option<&str>) -> String {
     }
 }
 
+/// Such as `gemini` of `Gemini Models`, as in the ids of these models.
+fn words_of(models: &str) -> Vec<String> {
+    let words = models.split_whitespace().map(str::to_lowercase);
+    let words = words.filter(|word| !matches!(word.as_str(), "models" | "and"));
+    words.collect()
+}
+
 /// Lines of what is limited, which limit, how much is left and when it begins anew.
 fn read_limits(output: &str, offer: &mut Offer) -> Result<()> {
     let limits = output
         .lines()
         .filter_map(|line| {
             let mut columns = line.split('\t').map(str::trim);
-            let (_, name, left) = (columns.next()?, columns.next()?, columns.next()?);
+            let (models, name, left) = (columns.next()?, columns.next()?, columns.next()?);
             let left = left.strip_suffix('%')?.parse::<f64>().ok()?;
             let name = match name.trim_end_matches(" Limit Remaining") {
                 "Weekly" => "week".to_owned(),
@@ -324,6 +331,7 @@ fn read_limits(output: &str, offer: &mut Offer) -> Result<()> {
                 name,
                 used_percent: percent(100. - left),
                 resets_ms: columns.next().and_then(time_ms),
+                only_models: words_of(models),
             })
         })
         .collect::<Vec<_>>();

@@ -1,7 +1,7 @@
 use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchState,
     InstalledCli, Limit, Merging, Model, Need, NewAgent, Outcome, Overlap, Party, Plan, PlanId,
-    PlanState, ProjectState, Refusal, Request, RequestId, Role, SavedAgent, SavedTeam, Seat,
+    PlanState, ProjectState, Refusal, Request, RequestId, Role, Rules, SavedAgent, SavedTeam, Seat,
     StepDraft, StepId, StepKind, StepState, Tool, Typical,
 };
 use serde_json::{Value, json};
@@ -38,6 +38,7 @@ fn project() -> ProjectState {
         Role::BranchManager,
         Role::Writer,
         Role::Reviewer,
+        Role::Tester,
         Role::Reader,
     ];
     ProjectState {
@@ -117,6 +118,9 @@ fn step(value: Value) -> Value {
         "does": "write",
     }));
     step.extend(arguments(value));
+    if step["does"] == "write" && !step.contains_key("check") {
+        step.entry("no_check").or_insert(json!(true));
+    }
     Value::Object(step)
 }
 
@@ -273,7 +277,7 @@ fn all_mistakes_are_said_at_once_with_their_place_and_what_is_possible() {
         ])),
         [
             "branches[0].goal: is missing",
-            "branches[0].steps[1].does: there is no \"judge\". Choose from: write, review, read",
+            "branches[0].steps[1].does: there is no \"judge\". Choose from: write, review, test, read",
             "branches[0].colour: does not exist. What can be set here: id, title, goal, staffing, \
              manager, steps, team, after, starts_from, employees_at_once",
             "branches[1].id: pr-1 is used twice",
@@ -281,7 +285,7 @@ fn all_mistakes_are_said_at_once_with_their_place_and_what_is_possible() {
             "branches[0].steps[0].after[0]: there is no \"later\". There is: code, look",
             "branches[0].steps[0].agent: there is no agent \"nobody\". These are saved: lead, maker, \
              checker, script. Describe a new one in `new`",
-            "branches[0].steps[2].reviews: is missing: the id of the step whose work it reads",
+            "branches[0].steps[2].reviews: is missing: the id of the step whose work it judges",
             "branches[0].steps[2].agent: it runs on codex, which can't be set up to review. What can \
              review: claude",
             "branches[1].after[0]: there is no \"pr-9\". There is: pr-1",
@@ -346,6 +350,11 @@ fn an_agent_has_to_be_able_to_do_its_step() {
         (
             json!({ "does": "read", "agent": { "name": "checker" }, "check": "ls" }),
             "check: only a step that writes has a check",
+        ),
+        (
+            json!({ "check": "", "no_check": false }),
+            "check: is missing: the shell command that shows that the work is right. Set \
+             `no_check` if nothing can be run for it",
         ),
         (
             json!({ "reviews": "code" }),
@@ -470,16 +479,15 @@ fn running_plan() -> Plan {
         branch(json!({ "id": "pr-2", "manager": { "name": "lead" }, "after": ["pr-1"] })),
     ])));
     Plan {
-        id: PlanId(3),
-        project: "shop".into(),
-        title: "Work".into(),
-        by: party("t1", "manager"),
-        proposed_ms: 0,
         state: PlanState::Running,
-        branches: branches.unwrap().into_iter().map(Branch::new).collect(),
-        change: None,
-        why_team: String::new(),
-        used: Vec::new(),
+        ..Plan::new(
+            PlanId(3),
+            "shop".into(),
+            "Work".into(),
+            party("t1", "manager"),
+            0,
+            branches.unwrap().into_iter().map(Branch::new).collect(),
+        )
     }
 }
 
@@ -556,7 +564,7 @@ fn a_branch_manager_changes_single_steps() {
 }
 
 #[test]
-fn only_a_reviewer_gives_a_verdict_and_always_does() {
+fn whoever_judges_gives_a_verdict_and_nobody_else_does() {
     let project = project();
     let finish = |role: Role| {
         let tools = definitions::definitions(Some(role), role.tools(), &project);
@@ -567,20 +575,22 @@ fn only_a_reviewer_gives_a_verdict_and_always_does() {
             .find(|it| it["name"] == "finish");
         finish.unwrap()["inputSchema"].clone()
     };
-    assert_eq!(
-        finish(Role::Reviewer)["required"],
-        json!(["verdict", "answer"])
-    );
-    assert_eq!(
-        finish(Role::Reviewer)["properties"]["verdict"]["enum"],
-        json!(["good", "needs_changes"])
-    );
+    for role in [Role::Reviewer, Role::Tester] {
+        assert_eq!(finish(role)["required"], json!(["verdict", "answer"]));
+        assert_eq!(
+            finish(role)["properties"]["verdict"]["enum"],
+            json!(["good", "needs_changes"])
+        );
+    }
+    let is_so = &finish(Role::Runner)["properties"]["is_so"];
+    assert_eq!(is_so["enum"], json!(["yes", "no", "unclear"]));
+    assert_eq!(finish(Role::Runner)["required"], json!(["is_so", "answer"]));
     for role in [Role::Writer, Role::Reader, Role::BranchManager] {
         assert_eq!(finish(role)["required"], json!(["answer"]));
         assert!(finish(role)["properties"].get("verdict").is_none());
     }
     let review = json!({ "verdict": "Needs changes", "answer": "a.rs:1 is wrong" });
-    let review = read::<input::FinishReview>(arguments(review), &project).unwrap();
+    let review = read::<input::FinishVerdict>(arguments(review), &project).unwrap();
     assert_eq!(
         review.verdict,
         Some(agent_hub_client::Verdict::NeedsChanges)
@@ -640,6 +650,9 @@ fn every_field_that_is_not_obvious_is_described() {
     }
     found.sort();
     found.dedup();
+    // What a branch and an agent are stands in `propose_plan`.
+    let elsewhere = ["change_plan.branches.", "try_out.agent."];
+    found.retain(|it| !elsewhere.iter().any(|known| it.starts_with(known)));
     assert_eq!(found, ["propose_plan.branches", "tell.message"]);
 }
 
@@ -649,13 +662,8 @@ fn only_what_is_saved_or_installed_changes_the_tools() {
     let mut project = project();
     let before = definitions(&project);
     let text = before.to_string();
-    assert!(text.contains("maker (codex): Writes code"), "{text}");
-    assert!(text.contains("careful (lead): For risky changes"), "{text}");
-    assert!(
-        text.contains("claude (models: opus, haiku; efforts: low, high)"),
-        "{text}"
-    );
-    assert!(text.contains("codex (can only write)"), "{text}");
+    assert!(text.contains("started when asked: lead, maker"), "{text}");
+    assert!(text.contains(r#""enum":["careful"]"#), "{text}");
 
     project.agents.push(Agent::default());
     project.plans.push(running_plan());
@@ -717,12 +725,13 @@ fn the_list_shows_everything_that_matters() {
             name: "5 hours".into(),
             used_percent: 23,
             resets_ms: Some(2 * 60 * 60 * 1_000),
+            only_models: Vec::new(),
         }],
     });
     let models = claude.models.as_mut().unwrap();
     models[0].about = Some("For hard work".into());
     assert_eq!(
-        words::everybody(&project, project.agent("t1"), 0),
+        words::everybody(&project, project.agent("t1"), None, 0),
         "Running in this project:\n\
          - orc (t1, claude, working, you)\n\
          - pr-1 (t2, claude, needs the user, who has to answer in its terminal, manages pr-1 of \
@@ -749,18 +758,79 @@ fn the_list_shows_everything_that_matters() {
          Worked on by more than one agent and not committed or merged yet:\n\
          - src/a.rs (orc, pr-1)"
     );
+
+    let shown = |role| words::everybody(&project, project.agent("t2"), Some(role), 0);
+    let above = shown(Role::ProjectManager);
+    assert!(above.contains("Running in this project"), "{above}");
+    assert!(!above.contains("amp"), "it can't be in a plan: {above}");
+    let below = shown(Role::BranchManager);
+    for left_out in ["Running in this", "Open requests", "Worked on by", "amp"] {
+        assert!(!below.contains(left_out), "{below}");
+    }
+    assert!(
+        below.contains("write on claude, opus: 64k tokens"),
+        "{below}"
+    );
+
+    let mut heavy = project.clone();
+    heavy.rules = Some(Rules {
+        file: "CLAUDE.md".into(),
+        tokens: 19_500,
+    });
+    let told = words::everybody(&heavy, None, Some(Role::ProjectManager), 0);
+    assert!(told.contains("CLAUDE.md is about 20k tokens"), "{told}");
+}
+
+#[test]
+fn models_that_are_good_for_the_same_are_named_together() {
+    let mut project = project();
+    let model = |id: &str, efforts: &[&str], about: &str| Model {
+        id: id.into(),
+        name: String::new(),
+        efforts: efforts.iter().map(|it| (*it).to_owned()).collect(),
+        about: Some(about.into()),
+    };
+    project.clis[0].models = Some(vec![
+        model("opus", &["low", "high"], "For hard work"),
+        model("haiku", &["low", "high"], "Fast"),
+        model("opus-5", &["low", "high"], "For hard work"),
+        model("opus-4", &["low"], "For hard work"),
+    ]);
+    let list = words::everybody(&project, None, None, 0);
+    assert!(
+        list.contains(
+            "- model opus or opus-5 (efforts: low, high): For hard work\n  \
+             - model haiku (efforts: low, high): Fast\n  \
+             - model opus-4 (efforts: low): For hard work\n"
+        ),
+        "{list}"
+    );
+}
+
+#[test]
+fn a_change_does_not_explain_again_what_a_proposal_does() {
+    let length = |tool: Tool| {
+        let role = Role::ProjectManager;
+        let all = definitions::definitions(Some(role), &[tool], &project());
+        all[0]["inputSchema"].to_string()
+    };
+    let (proposal, change) = (length(Tool::ProposePlan), length(Tool::ChangePlan));
+    assert!(change.len() * 2 < proposal.len(), "{change}");
+    assert!(change.contains("Only what is new or different"), "{change}");
+    for part in ["goal", "check", "reviews", "careful", "required"] {
+        assert!(change.contains(part), "{change}");
+    }
 }
 
 #[test]
 fn a_report_says_how_everything_stands_and_what_to_do() {
     let mut plan = running_plan();
+    let project = ProjectState::default();
     let tools = Role::ProjectManager.tools();
     plan.branches[0].state = BranchState::Working;
-    plan.branches[0].steps[0].state = StepState::Done {
-        answer: "Added\nit".into(),
-    };
+    plan.branches[0].steps[0].state = StepState::done("Added\nit");
     assert_eq!(
-        reports::report_plan(&plan, &[], tools),
+        reports::report_plan(&plan, &project, tools),
         "Plan 3, \"Work\", is running.\n\
          - pr-1, \"One\": working\n  \
            - code: done\n  \
@@ -780,9 +850,7 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
     );
 
     let long = "word ".repeat(200);
-    plan.branches[0].steps[0].state = StepState::Done {
-        answer: long.clone(),
-    };
+    plan.branches[0].steps[0].state = StepState::done(long.clone());
     let step = &plan.branches[0].steps[0];
     assert!(reports::report_step(step, &[]).ends_with(&long));
     let short = reports::report_branch(plan.id, &plan.branches[0], &[]);
@@ -797,12 +865,12 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
             printed: None,
         })),
     };
-    let report = reports::report_plan(&plan, &[], tools);
+    let report = reports::report_plan(&plan, &project, tools);
     let refused = "Nothing was merged: a check does not pass\n";
     assert!(report.contains(refused), "{report}");
 
     plan.branches[0].state = BranchState::ready("All there");
-    let report = reports::report_plan(&plan, &[], tools);
+    let report = reports::report_plan(&plan, &project, tools);
     assert!(
         report.contains("- pr-1, \"One\": ready. All there\n"),
         "{report}"
@@ -811,8 +879,36 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
         report.contains("Compare pr-1 with what the user asked for"),
         "{report}"
     );
-    let own = reports::report_plan(&plan, &[], OWN_TOOLS);
+    let own = reports::report_plan(&plan, &project, OWN_TOOLS);
     assert!(!own.contains("send_back"), "{own}");
+}
+
+#[test]
+fn a_report_says_what_a_plan_waits_for() {
+    let mut plan = running_plan();
+    let mut project = project();
+    let tools = Role::ProjectManager.tools();
+    project.clis[0].account = Some(Account {
+        plan: None,
+        limits: vec![Limit {
+            name: "5 hours".into(),
+            used_percent: 100,
+            resets_ms: Some(now_ms() + 3 * 60 * 60 * 1_000),
+            only_models: Vec::new(),
+        }],
+    });
+    let report = reports::report_plan(&plan, &project, tools);
+    let claude =
+        "for Claude Code is used up (5 hours, 100% used, new in 3 h). Whoever needs it begins";
+    assert!(report.contains(claude), "{report}");
+    assert!(!report.contains("Nothing new begins"), "{report}");
+
+    plan.budget.tokens = Some(0);
+    let report = reports::report_plan(&plan, &project, tools);
+    assert!(
+        report.contains("has used up its 0 tokens. Only the user"),
+        "{report}"
+    );
 }
 
 #[test]

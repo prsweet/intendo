@@ -1,6 +1,7 @@
 # Demo: two issues, one surprise
 
-One real run on 26 December 2026, with nothing staged but the surprise in step 5. The project is a tiny shop in
+One real run on 26 December 2026, with nothing staged but the surprise in step 5. The repair and the numbers
+at the end are from a later run on the same day, after managing became cheaper. The project is a tiny shop in
 Python with two open issues. The project manager is Claude Code, everybody else is Claude Haiku.
 
 ## 1. Start a project manager
@@ -49,12 +50,11 @@ as it was.
 
 ## 6. Send it back
 
-**Send back to sort it out** gives the reason to the branch manager. It plans one more step, and a developer
-adds the missing lines.
+**Send back to sort it out** gives the reason to the developer who wrote it, together with what is new in the
+project. The developer adds the missing line. Then the branch manager is shown what was changed, and hands
+the branch in again.
 
-![The repair](./pictures/repair.webp)
-
-Less than half a minute later the branch is ready again, and says what was wrong.
+Less than a minute later it is ready, and says what was wrong.
 
 ![Ready again](./pictures/ready-again.webp)
 
@@ -68,13 +68,15 @@ Both branches are merged, all 8 tests of the project pass, and the folders of th
 
 | Who | Tokens |
 | --- | --- |
-| Project manager | 57k |
-| Branch 1, developer | 31k |
-| Branch 2, manager | 96k |
-| Branch 2, developer | 32k |
-| Branch 2, reviewer | 23k |
-| Branch 2, the repair | 21k |
-| **Together** | **260k** (295k were expected, without the repair) |
+| Project manager | 48k |
+| Branch 1, developer | 17k |
+| Branch 2, manager | 45k |
+| Branch 2, developer | 28k |
+| Branch 2, reviewer | 30k |
+| Branch 2, the repair | 19k |
+| **Together** | **187k** |
 
-More than half went into managing, for two very small issues. That is why a small job gets no branch
-manager: branch 1 needed 31k in all. [decisions.md](./decisions.md) has more about this.
+The first run used 260k, and 153k of that went into managing. Now it is 94k, because managers are shown
+what was changed, and no longer look it up. It is still half of the whole, for two very small issues. That is why
+a small job gets no branch manager: branch 1 needed 17k in all. [decisions.md](./decisions.md) has more about
+this.

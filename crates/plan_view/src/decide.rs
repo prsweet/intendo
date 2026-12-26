@@ -11,7 +11,7 @@ use crate::note::{Note, SendNote};
 use crate::sending::{Sending, send};
 use crate::tree::{Mark, Tree};
 use crate::usage::{LimitsLeft, used_so_far};
-use crate::words::{agents, in_one_line, steps};
+use crate::words::{in_one_line, steps};
 
 /// What the user is about to decide about one plan.
 #[derive(Default)]
@@ -29,6 +29,7 @@ pub(crate) enum Decides {
     Cancel,
     /// Somebody else for what has not begun in a plan that runs.
     ChooseAgent,
+    Budget,
 }
 
 impl Draft {
@@ -145,8 +146,6 @@ impl PlanView {
             1 => Some("You changed 1 thing".to_owned()),
             count => Some(format!("You changed {count} things")),
         };
-        let at_work = format!("Up to {} at work at once", agents(self.most_at_once));
-        let facts = edits.into_iter().chain([at_work]).collect::<Vec<_>>();
         // Of a change, whoever proposed it says why.
         let why = change.map_or(&tree.plan.why_team, |change| &change.why);
         let expected = self.expected_of(proposal);
@@ -170,8 +169,10 @@ impl PlanView {
                 v_flex()
                     .debug_selector(|| "expected".into())
                     .child(muted(expected))
-                    .children(render_limits(self.limits_left(proposal, now_ms()))),
+                    .children(render_limits(self.limits_left(proposal, now_ms())))
+                    .children(self.heavy_rules().map(muted)),
             )
+            .child(self.render_budget(tree, cx))
             .when(self.leaves_changes_out(tree), |this| {
                 this.child(
                     h_flex()
@@ -198,7 +199,7 @@ impl PlanView {
                     .gap_x_3()
                     .gap_y_1()
                     .child(self.render_buttons(change.is_some(), cx))
-                    .child(muted(facts.join(" · ")))
+                    .children(edits.map(muted))
                     .into_any_element(),
             })
     }
@@ -269,6 +270,7 @@ impl PlanView {
                     v_flex()
                         .min_w_0()
                         .child(muted(facts))
+                        .child(self.render_budget(tree, cx))
                         .children(render_limits(limits)),
                 )
                 .child(findable("stop-plan", stop));

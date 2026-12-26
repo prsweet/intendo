@@ -22,7 +22,11 @@ impl Core {
             .talk(&seat)
             .is_some_and(|talk| !talk.letters.is_empty());
         let is_wanted = branch.state == BranchState::Working || has_letters;
-        if manager.agent.is_some() || !is_wanted || !self.may_appoint(&seat, now_ms) {
+        if manager.agent.is_some()
+            || !is_wanted
+            || !self.may_appoint(&seat, now_ms)
+            || !self.has_limits_left(&saved.plan.project, &manager.choice, now_ms)
+        {
             return;
         }
         let appointment = Appointment {
@@ -60,7 +64,7 @@ impl Core {
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
-        let Some(step) = branch.step(step_id) else {
+        let Some((step, record)) = saved.step(id, step_id) else {
             return;
         };
         if branch.state != BranchState::Working
@@ -71,15 +75,17 @@ impl Core {
         }
         let folder = match &step.draft.kind {
             StepKind::Write { .. } => step.folder.clone(),
-            StepKind::Review { reviews } => branch
-                .step(reviews)
-                .and_then(|reviewed| reviewed.folder.clone()),
+            StepKind::Review { .. } | StepKind::Test => {
+                step.folder.clone().filter(|_| record.has_copy())
+            }
             StepKind::Read => branch.place.as_ref().map(|place| place.folder.clone()),
         };
         let Some(folder) = folder else {
             return;
         };
-        if !self.may_appoint(&seat, now_ms) {
+        if !self.may_appoint(&seat, now_ms)
+            || !self.has_limits_left(&saved.plan.project, &step.draft.who, now_ms)
+        {
             return;
         }
         let manager = branch.manager.as_ref().and_then(|it| it.agent.as_ref());
@@ -87,7 +93,7 @@ impl Core {
         let appointment = Appointment {
             project: saved.plan.project.clone(),
             choice: step.draft.who.clone(),
-            role: step.draft.kind.role(),
+            role: saved.role_of(step),
             name: format!("{id}-{step_id}"),
             directory: folder,
             leader: leader.and_then(|leader| leader.address.clone()),

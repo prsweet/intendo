@@ -2,15 +2,21 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use futures::io::{AsyncBufReadExt as _, BufReader};
+use smol::channel::Receiver;
+use smol::lock::Semaphore;
 use util::command::new_std_command;
 use util::process::Child;
 
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const LINES: usize = 200;
+/// One check often keeps all cores busy. With many at once none ends in time, and the
+/// user can't work beside them.
+const AT_ONCE: usize = 2;
 
 /// What a shell knows without looking for a program.
 const BUILT_IN: &[&str] = &[
@@ -43,20 +49,47 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// `stopped` ends the check once its sender is dropped.
-pub async fn run(
-    directory: &Path,
-    command: &str,
-    stopped: Option<smol::channel::Receiver<()>>,
-) -> Result<()> {
-    run_with_limit(directory, command, LIMIT, stopped).await
+/// Runs checks, a few at a time. The others wait for their turn.
+#[derive(Clone)]
+pub struct Checks {
+    places: Arc<Semaphore>,
+}
+
+impl Checks {
+    pub fn new() -> Self {
+        Self {
+            places: Arc::new(Semaphore::new(AT_ONCE)),
+        }
+    }
+
+    /// `stopped` ends the check once its sender is dropped, also while it waits.
+    pub async fn run(
+        &self,
+        directory: &Path,
+        command: &str,
+        stopped: Option<Receiver<()>>,
+    ) -> Result<()> {
+        let place = async { Ok(self.places.acquire().await) };
+        let _place = smol::future::race(place, until_stopped(stopped.clone())).await?;
+        run_with_limit(directory, command, LIMIT, stopped).await
+    }
+}
+
+async fn until_stopped<T>(stopped: Option<Receiver<()>>) -> Result<T> {
+    match stopped {
+        // Nothing is ever sent: it ends when the sender is dropped.
+        Some(stopped) => match stopped.recv().await {
+            Ok(()) | Err(_) => bail!("the check was stopped"),
+        },
+        None => smol::future::pending().await,
+    }
 }
 
 async fn run_with_limit(
     directory: &Path,
     command: &str,
     limit: Duration,
-    stopped: Option<smol::channel::Receiver<()>>,
+    stopped: Option<Receiver<()>>,
 ) -> Result<()> {
     let mut shell = new_std_command("/bin/sh");
     // Merge before reading so the tail retains the order of diagnostics.
@@ -91,15 +124,7 @@ async fn run_with_limit(
                 smol::Timer::after(limit).await;
                 bail!("the check timed out after {} seconds", limit.as_secs())
             },
-            async {
-                match stopped {
-                    // Nothing is ever sent: it ends when the sender is dropped.
-                    Some(stopped) => match stopped.recv().await {
-                        Ok(()) | Err(_) => bail!("the check was stopped"),
-                    },
-                    None => smol::future::pending().await,
-                }
-            },
+            until_stopped(stopped),
         ),
     )
     .await;
@@ -150,13 +175,34 @@ mod tests {
     fn checks_run_in_the_step_folder_and_keep_the_last_200_lines() {
         let directory = tempfile::tempdir().unwrap();
         smol::block_on(async {
-            run(directory.path(), "touch marker", None).await.unwrap();
+            let checks = Checks::new();
+            let run = async |command| checks.run(directory.path(), command, None).await;
+            run("touch marker").await.unwrap();
             assert!(directory.path().join("marker").exists());
-            let error = run(directory.path(), "i=0; while [ $i -lt 201 ]; do echo line-$i; i=$((i+1)); done; echo last >&2; exit 2", None).await.unwrap_err().to_string();
+            let error = run("i=0; while [ $i -lt 201 ]; do echo line-$i; i=$((i+1)); done; echo last >&2; exit 2").await.unwrap_err().to_string();
             let lines = error.lines().skip(1).collect::<Vec<_>>();
             assert_eq!(lines.len(), 200);
             assert_eq!(lines[0], "line-2");
             assert_eq!(lines[199], "last");
+        });
+    }
+
+    #[test]
+    fn a_check_waits_for_its_turn_and_can_be_stopped_while_it_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let checks = Checks::new();
+        smol::block_on(async {
+            let places = [checks.places.acquire().await, checks.places.acquire().await];
+            let (stop, stopped) = smol::channel::bounded(1);
+            drop(stop);
+            let waits = checks.run(directory.path(), "touch marker", Some(stopped));
+            assert!(waits.await.unwrap_err().to_string().contains("was stopped"));
+            assert!(!directory.path().join("marker").exists());
+
+            drop(places);
+            let runs = checks.run(directory.path(), "touch marker", None);
+            runs.await.unwrap();
+            assert!(directory.path().join("marker").exists());
         });
     }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use agent_hub_client::{Base, BranchPlace, Permitted, Plan, Pushed, RequestId, StartedAgent};
 use agent_launch::AgentCli;
-use agent_worktrees::{BroughtIn, StepPlace};
+use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
 
 use super::merging::StepCheck;
 use super::{Launch, SavedHub, SavedPlan, SavedRequest, SeatStart, Ticket};
@@ -24,6 +24,25 @@ pub enum Job {
         id: String,
         /// Brought in as soon as the folder is there.
         bring_in: Option<String>,
+        /// That of a step before it, which nobody needs any more. It becomes the folder
+        /// of this one, with all that was built there.
+        goes_on_in: Option<StepPlace>,
+    },
+    /// Puts a copy of the work that a step judges beside the branch, or what is new into
+    /// the one that is there.
+    Copy {
+        branch: BranchPlace,
+        id: String,
+        /// The folder of what is judged: that of a step, or of the branch itself.
+        work: PathBuf,
+        /// The commit that is in the copy, if there is one.
+        before: Option<String>,
+    },
+    /// Puts a copy of the project as it is now into a folder of its own.
+    CopyProject {
+        /// Of the folder around it, among those of the branches.
+        folder_name: String,
+        id: String,
     },
     Commit {
         folder: PathBuf,
@@ -66,6 +85,10 @@ pub enum Job {
         branch: BranchPlace,
         step: StepPlace,
     },
+    /// With whatever was done in it.
+    RemoveCopy {
+        folder: PathBuf,
+    },
     RemoveBranch {
         branch: BranchPlace,
     },
@@ -88,11 +111,23 @@ pub enum Done {
         /// Files with both versions in them, to be sorted out.
         conflicts: Vec<PathBuf>,
     },
+    Copied {
+        copy: WorkCopy,
+        /// All that is new in the work.
+        changed: Vec<Changed>,
+        /// What is new since the commit that was there before, if one was.
+        since: Vec<Changed>,
+    },
     Committed,
     BroughtIn(BroughtIn),
     Passed,
-    /// With the commit in the branch, if it changed anything.
-    Accepted(Option<String>),
+    Accepted {
+        /// The one in the branch, if the step changed anything.
+        commit: Option<String>,
+        changed: Vec<Changed>,
+        /// See [`BranchPlace::started_from`].
+        started_from: String,
+    },
     /// The branch had news. Nothing was accepted.
     Moved(BroughtIn),
     Tried(Trial),
@@ -153,6 +188,11 @@ pub enum Effect {
     /// A call that was answered later is over.
     Answer(Ticket, Result<Answer, String>),
     ReadScreen(String),
+    /// Reads it too, after its CLI said what is left of the user's limits.
+    LookWhyStopped {
+        address: String,
+        cli: Option<String>,
+    },
     /// Find out what an agent has used since then.
     ReadUse {
         start: SeatStart,

@@ -1,5 +1,5 @@
-use gpui::{Div, Role};
-use ui::{CommonAnimationExt as _, prelude::*};
+use gpui::{ClickEvent, Div, Role};
+use ui::{CommonAnimationExt as _, Tooltip, prelude::*};
 
 use crate::sending::Sending;
 
@@ -79,6 +79,25 @@ pub(crate) fn primary<B: Copy + PartialEq>(
 ) -> impl IntoElement {
     let is_sending = sending.is_sending(button);
     primary_button(id, label, is_sending, sending.is_busy(), on_click, cx)
+}
+
+/// Makes a number that stands beside it smaller or bigger. Tests find it by `selector`.
+pub(crate) fn step_button(
+    id: &'static str,
+    selector: String,
+    icon: IconName,
+    label: &'static str,
+    is_possible: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let button = IconButton::new(id, icon)
+        .icon_size(IconSize::XSmall)
+        .aria_label(label)
+        .tooltip(Tooltip::text(label))
+        .disabled(!is_possible)
+        .tab_index(0_isize)
+        .on_click(on_click);
+    div().debug_selector(move || selector).child(button)
 }
 
 /// Tests find it by its id.

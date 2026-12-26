@@ -9,8 +9,8 @@ use agent_hub_client::BranchPlace;
 use agent_worktrees::{BroughtIn, Joint, Merged, Outcome, Repository};
 use anyhow::{Context as _, Result};
 
-use crate::checks;
-use crate::core::{Done, Job, Merge, StepCheck, Trial};
+use crate::checks::Checks;
+use crate::core::{Done, Job, Merge, SHOWN_AT_MOST, StepCheck, Trial};
 
 #[derive(Clone)]
 pub struct Repositories {
@@ -18,6 +18,8 @@ pub struct Repositories {
     home: Home,
     /// One [`Repository`] for each project, shared, so that they wait for each other.
     known: Arc<smol::lock::Mutex<HashMap<PathBuf, Repository>>>,
+    /// Of all projects together.
+    checks: Checks,
 }
 
 impl Repositories {
@@ -25,6 +27,7 @@ impl Repositories {
         Self {
             home,
             known: Default::default(),
+            checks: Checks::new(),
         }
     }
 
@@ -41,10 +44,7 @@ impl Repositories {
                 from,
                 builds_on,
             } => {
-                let worktrees = {
-                    let (home, root) = (self.home.clone(), root.to_owned());
-                    smol::unblock(move || home.project(&root)?.worktrees()).await?
-                };
+                let worktrees = self.worktrees(root).await?;
                 let place = repository
                     .start_branch(&worktrees, &name, &from, &builds_on)
                     .await?;
@@ -55,8 +55,10 @@ impl Repositories {
                 branch,
                 id,
                 bring_in,
+                goes_on_in,
             } => {
-                let place = repository.start_step(&branch, &id).await?;
+                let place = repository.start_step(&branch, &id, goes_on_in.as_ref());
+                let place = place.await?;
                 let conflicts = match bring_in {
                     Some(git_branch) => {
                         match repository.bring_in(&place.folder, &git_branch).await? {
@@ -69,6 +71,42 @@ impl Repositories {
                 self.set_up(root, &place.folder).await?;
                 Done::StepStarted { place, conflicts }
             }
+            Job::Copy {
+                branch,
+                id,
+                work,
+                before,
+            } => {
+                let copy = repository.copy_work(&branch, &id, &work).await?;
+                let changes = async |earlier: &str| {
+                    let changes = repository.changes_since(earlier, &copy.commit, SHOWN_AT_MOST);
+                    changes.await
+                };
+                let changed = changes(&copy.started_from).await?;
+                let since = match &before {
+                    Some(before) => changes(before).await?,
+                    None => {
+                        self.set_up(root, &copy.folder).await?;
+                        Vec::new()
+                    }
+                };
+                Done::Copied {
+                    copy,
+                    changed,
+                    since,
+                }
+            }
+            Job::CopyProject { folder_name, id } => {
+                let worktrees = self.worktrees(root).await?;
+                let copy = repository.copy_project(&worktrees, &folder_name, &id);
+                let copy = copy.await?;
+                self.set_up(root, &copy.folder).await?;
+                Done::Copied {
+                    copy,
+                    changed: Vec::new(),
+                    since: Vec::new(),
+                }
+            }
             Job::Commit { folder, message } => {
                 repository.commit(&folder, &message).await?;
                 Done::Committed
@@ -77,7 +115,7 @@ impl Repositories {
                 Done::BroughtIn(repository.bring_in(&folder, &git_branch).await?)
             }
             Job::Check { folder, command } => {
-                let checked = checks::run(&folder, &command, Some(stopped)).await;
+                let checked = self.checks.run(&folder, &command, Some(stopped)).await;
                 // What a check leaves behind is not part of the work.
                 let cleared = repository.discard_uncommitted(&folder).await;
                 checked?;
@@ -93,7 +131,21 @@ impl Repositories {
                 .await?
             {
                 BroughtIn::NothingNew => {
-                    Done::Accepted(repository.accept(&branch, &step, &message).await?)
+                    let commit = repository.accept(&branch, &step, &message).await?;
+                    // The work is in the branch, so it can only be looked up there now.
+                    let changed = match &commit {
+                        Some(commit) => repository.changes_of(commit, SHOWN_AT_MOST).await,
+                        None => Ok(Vec::new()),
+                    };
+                    let changed = changed.unwrap_or_else(|error| {
+                        log::error!("reading what `{message}` changed: {error:#}");
+                        Vec::new()
+                    });
+                    Done::Accepted {
+                        commit,
+                        changed,
+                        started_from: repository.starting_point(&branch).await?,
+                    }
                 }
                 moved => Done::Moved(moved),
             },
@@ -129,13 +181,16 @@ impl Repositories {
                 repository.remove_step(&branch, &step).await?;
                 Done::Removed
             }
+            Job::RemoveCopy { folder } => {
+                repository.remove_copy(&folder).await?;
+                Done::Removed
+            }
             Job::RemoveBranch { branch } => {
                 repository.remove_branch(&branch).await?;
                 Done::Removed
             }
             Job::RemoveAbandoned { folder_name, name } => {
-                let (home, root) = (self.home.clone(), root.to_owned());
-                let worktrees = smol::unblock(move || home.project(&root)?.worktrees()).await?;
+                let worktrees = self.worktrees(root).await?;
                 // Git knows its worktrees by their real paths. One that is not
                 // there has no real path, and nothing to remove.
                 let folder = worktrees.join(folder_name).join(name);
@@ -145,6 +200,12 @@ impl Repositories {
                 Done::Removed
             }
         })
+    }
+
+    /// Where the folders of a project's branches are.
+    async fn worktrees(&self, root: &Path) -> Result<PathBuf> {
+        let (home, root) = (self.home.clone(), root.to_owned());
+        smol::unblock(move || home.project(&root)?.worktrees()).await
     }
 
     /// Runs checks on a branch as it would be in the project. Nothing else has to wait
@@ -166,7 +227,8 @@ impl Repositories {
         let tried = async {
             self.set_up(repository.root(), &folder).await?;
             for check in checks {
-                let ran = checks::run(&folder, &check.command, Some(stopped.clone())).await;
+                let stopped = Some(stopped.clone());
+                let ran = self.checks.run(&folder, &check.command, stopped).await;
                 if let Err(error) = ran {
                     return Ok(Trial::Failed {
                         check: check.clone(),
@@ -198,7 +260,8 @@ impl Repositories {
         let (home, root) = (self.home.clone(), root.to_owned());
         let command = smol::unblock(move || home.project(&root)?.setup()).await?;
         if let Some(command) = command {
-            checks::run(folder, &command, None)
+            self.checks
+                .run(folder, &command, None)
                 .await
                 .context("preparing the new folder")?;
         }

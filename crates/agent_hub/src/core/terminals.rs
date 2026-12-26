@@ -63,15 +63,17 @@ pub(super) struct Terminal {
     pub(super) is_ending: bool,
     /// Whether a question stood on its screen when something was to be typed.
     pub(super) is_asking: bool,
-    pub(super) error: ErrorReport,
+    pub(super) stop: StopReport,
 }
 
-/// What was done about the error that its CLI reports now.
+/// What was found out about why it does nothing now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ErrorReport {
+pub(super) enum StopReport {
     Nothing,
-    ReadingScreen,
-    Told,
+    Looking,
+    Known,
+    /// The user's subscription is used up.
+    AtLimit,
 }
 
 impl Terminal {
@@ -91,7 +93,7 @@ impl Terminal {
             need: None,
             is_ending: false,
             is_asking: false,
-            error: ErrorReport::Nothing,
+            stop: StopReport::Nothing,
         };
         terminal.last_cli = terminal.cli();
         terminal
@@ -306,9 +308,7 @@ impl Core {
         // It went on, so the question was answered.
         if (&terminal.record.status, terminal.record.turn) != (&record.status, record.turn) {
             terminal.is_asking = false;
-        }
-        if record.status.as_deref() != Some("error") {
-            terminal.error = ErrorReport::Nothing;
+            terminal.stop = StopReport::Nothing;
         }
         terminal.record = record;
         terminal.project = project;

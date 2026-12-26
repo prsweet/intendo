@@ -32,6 +32,8 @@ The agents are the noisy part. The app around them is calm.
 - A step shows its title, who does it on which model, and how it stands. The whole task and the answer
   open on a click, and so does what only this step changed.
 - Whoever has not started can be changed right on the card, model and effort too.
+- Below the chart are the limits of the whole plan, before it is approved and while it runs. A branch that
+  one of them holds back says so on its card, never "About to start".
 - At the top right of a card are its tokens: "~52k" is expected, "58k" was used.
 - A new agent is marked "New", with the reason. A step that the branch's manager added after the plan was
   approved is marked "Added later", with the reason.
@@ -51,6 +53,7 @@ Only theme colours. Most things are text and muted text. The states are those of
 | Ready | `Color::Success` |
 | Working, checking, in review | `Color::Accent`, for the icon only |
 | Done | `Color::Success`, for the icon only |
+| Found a problem | `Color::Warning`, for the icon only |
 | Waiting, dropped | `Color::Muted` |
 | Selected | A neutral background (`element_selected`) with normal text. **Never accent text on an accent background**: themes make those the same colour |
 
@@ -63,7 +66,8 @@ One filled primary button per view.
 - An error says what happened and what to do next.
 - Say "project manager", "branch", "branch manager", "employee", "step", "plan", "agent", "team". Never
   "thread", "session", "MCP", "hc", "hub" or "worktree" to the user. A worktree is "its own folder".
-- The states: Waiting, Working, Checking, In review, Needs you, Failed, Ready, Done, Closed.
+- The states: Waiting, Working, Checking, In review, Needs you, Failed, Ready, Found a
+  problem (only a test or a review), Done, Closed.
 
 ## Behaviour
 

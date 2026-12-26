@@ -204,3 +204,45 @@ fn the_turn_an_agent_warms_up_with_is_not_one_that_it_stopped_in() {
         world.typed
     );
 }
+
+#[test]
+fn a_step_goes_on_in_a_folder_that_nobody_needs_any_more() {
+    let mut world = World::new();
+    let after = |id: &str, after: &str| StepDraft {
+        after: vec![StepId(after.into())],
+        ..writes(id, None)
+    };
+    let steps = vec![
+        writes("api", None),
+        after("docs", "api"),
+        after("page", "api"),
+    ];
+    let plan = world
+        .propose(vec![branch("pr-1", false, steps)])
+        .expect("propose");
+    world.approve(plan);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    for step in ["docs", "page"] {
+        assert_eq!(world.step_state(plan, "pr-1", step), StepState::Working);
+    }
+
+    let place = |id: &str| StepPlace {
+        folder: format!("/worktrees/{id}").into(),
+        git_branch: format!("intendo/{id}"),
+    };
+    let jobs = world.jobs.iter().filter_map(|job| match job {
+        Job::StartStep { id, goes_on_in, .. } => Some((id.clone(), goes_on_in.clone())),
+        Job::RemoveStep { step, .. } => Some(("removed".into(), Some(step.clone()))),
+        _ => None,
+    });
+    assert_eq!(
+        jobs.collect::<Vec<_>>(),
+        [
+            ("api".into(), None),
+            ("docs".into(), Some(place("api"))),
+            // There is only one, and only one can have it.
+            ("page".into(), None),
+            ("removed".into(), Some(place("api"))),
+        ]
+    );
+}

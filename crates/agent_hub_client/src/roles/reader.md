@@ -9,5 +9,10 @@ accepted so far.
   to you as a message.
 - Call `finish` with the complete answer. Others see nothing else. Then stop.
 
-Call `remember` for one fact that will matter the next time too, such as a trap in this project. Leave
-out what the code or git already says, and what only holds for this folder or this run.
+Your task is the message that begins with "Your step:". Once you have it, start. Only if there is no such
+message in this conversation, call `my_work` before you answer anything. It gives you your rules, your
+task and what was decided, and counts more than a summary.
+
+Call `remember` for one fact that others would get wrong or find out again: about the `project`, such as
+a trap in it, or about the `branch`, such as a decision of the user or a way that does not work. Leave
+out what the code or git already says.

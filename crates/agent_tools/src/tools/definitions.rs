@@ -4,8 +4,8 @@ use agent_hub_client::{ProjectState, Role, Tool};
 use serde_json::{Value, json};
 
 use super::input;
-use super::schema::{Choices, schema_of};
-use super::words::{who_can_be_asked, who_can_work};
+use super::schema::{Choices, schema_of, without_descriptions};
+use super::words::who_can_be_asked;
 
 pub fn definitions(role: Option<Role>, tools: &[Tool], project: &ProjectState) -> Value {
     let choices = Choices::of(project);
@@ -22,17 +22,41 @@ pub fn definitions(role: Option<Role>, tools: &[Tool], project: &ProjectState) -
 
 fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
     match tool {
-        Tool::ListAgents => schema_of::<input::Nothing>(choices),
+        Tool::MyWork | Tool::ListAgents => schema_of::<input::Nothing>(choices),
         Tool::ProposePlan => schema_of::<input::ProposePlan>(choices),
-        Tool::ChangePlan => schema_of::<input::ChangePlan>(choices),
+        Tool::ChangePlan => {
+            // Each request of an agent carries all of this, and whoever has this tool has
+            // `propose_plan` too, which explains what a branch is.
+            let mut schema = schema_of::<input::ChangePlan>(choices);
+            if let Some(branch) = schema.pointer_mut("/properties/branches/items") {
+                without_descriptions(branch);
+            }
+            schema
+        }
         Tool::CheckPlan => schema_of::<input::CheckPlan>(choices),
+        Tool::TryOut => {
+            let mut schema = schema_of::<input::TryOut>(choices);
+            if let Some(agent) = schema.pointer_mut("/properties/agent/properties") {
+                without_descriptions(agent);
+            }
+            schema
+        }
         Tool::PlanBranch => schema_of::<input::PlanBranch>(choices),
         Tool::CheckBranch => schema_of::<input::CheckBranch>(choices),
         Tool::SendBack => schema_of::<input::SendBack>(choices),
         Tool::Tell => schema_of::<input::Tell>(choices),
         Tool::AskManager => schema_of::<input::AskManager>(choices),
-        Tool::Finish if role == Some(Role::Reviewer) => schema_of::<input::FinishReview>(choices),
+        Tool::Finish if role.is_some_and(Role::judges) => {
+            schema_of::<input::FinishVerdict>(choices)
+        }
+        Tool::Finish if role == Some(Role::BranchManager) => {
+            schema_of::<input::FinishBranch>(choices)
+        }
+        Tool::Finish if role == Some(Role::Runner) => schema_of::<input::FinishTryOut>(choices),
         Tool::Finish => schema_of::<input::Finish>(choices),
+        Tool::Remember if role.is_some_and(Role::is_on_a_branch) => {
+            schema_of::<input::RememberOnBranch>(choices)
+        }
         Tool::Remember => schema_of::<input::Remember>(choices),
         Tool::AskAgent => schema_of::<input::AskAgent>(choices),
         Tool::CheckRequest => schema_of::<input::CheckRequest>(choices),
@@ -45,28 +69,36 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
 fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String {
     let leads_branch = role == Some(Role::BranchManager);
     let text = match tool {
+        Tool::MyWork => {
+            "Your rules, your task, what the user decided, what was learned and what is next, as \
+             they are now. Call it before anything else if your rules or your task are not in this \
+             conversation, or only in a summary of it. It counts more than the summary."
+        }
         Tool::ListAgents => {
             "Who works in this project and what they are doing, which agents and teams are saved, \
              and which models can be chosen."
         }
         Tool::ProposePlan => {
-            let who = who_can_work(project);
-            return format!(
-                "Shows the user a plan of work for other agents. The user approves it, and then \
-                 everybody in it is started. Returns at once.{who}"
-            );
+            "Shows the user a plan of work for other agents. The user approves it, and then \
+             everybody in it is started. Returns at once. `list_agents` shows who there is, so \
+             call that first."
         }
         Tool::ChangePlan => {
-            "Proposes a change to a plan that is running. The user has to approve it too. Agents \
-             are chosen as for propose_plan."
+            "Proposes a change to a plan that is running. The user has to approve it too. Branches \
+             are described as for `propose_plan`."
         }
         Tool::CheckPlan => "How far a plan is and how the answers begin. Returns at once.",
+        Tool::TryOut => {
+            "Has somebody find out by trying whether something is so in the project as it is now, \
+             for when the user says that it behaves otherwise than you read it, or when reading \
+             leaves it open. Nobody has to approve it, and it changes nothing: it happens in a \
+             copy that is thrown away. Returns at once, and the answer comes as a message. There \
+             is one at a time, and another one takes its place."
+        }
         Tool::PlanBranch => {
-            let who = who_can_work(project);
-            return format!(
-                "Plans the steps of your branch, or changes them. They start by themselves, \
-                 without anybody's approval. Returns at once.{who}"
-            );
+            "Plans the steps of your branch, or changes them. They start by themselves, without \
+             anybody's approval. Returns at once. `list_agents` shows who there is, so call that \
+             first."
         }
         Tool::CheckBranch => {
             "How far your branch is and how the answers begin, or one step with all of its answer. \
@@ -95,8 +127,9 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         }
         Tool::Finish => "Hands in your work once it is complete. End your turn after this.",
         Tool::Remember => {
-            "Keeps one fact for the next time that you work in this project, in another \
-             conversation. Not what only holds for this folder or this run."
+            "Keeps one fact that others would otherwise get wrong or find out again. Whoever has to \
+             know it is told when they start, and `my_work` gives it back to you. If something has \
+             changed, keep what is true now: the later one counts."
         }
         Tool::AskAgent => {
             let who = who_can_be_asked(project);
@@ -122,6 +155,6 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
 fn only_reads(tool: Tool) -> bool {
     matches!(
         tool,
-        Tool::ListAgents | Tool::CheckPlan | Tool::CheckBranch | Tool::CheckRequest
+        Tool::MyWork | Tool::ListAgents | Tool::CheckPlan | Tool::CheckBranch | Tool::CheckRequest
     )
 }

@@ -130,6 +130,8 @@ fn what_agents_used_is_kept_for_each_start_and_teaches_the_next_estimate() {
     let writers = state.typical.iter().find(|it| it.role == Role::Writer);
     let writers = writers.expect("known by now");
     assert_eq!((writers.tokens, writers.seats), (10_000, 2));
+    let elsewhere = world.core.project_state(Path::new("/another"));
+    assert_eq!(elsewhere.typical, state.typical, "there is nothing better");
 
     // It is saved with the plan, so another hub knows it too.
     world.replace_hub();

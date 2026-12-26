@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use agent_files::{Memory, ProjectFiles};
 use agent_hub_client::{HubLocation, Project, ROLE_VARIABLE, Role};
 use agent_launch::{Assignment, ToolServer};
 use anyhow::{Context as _, Result, bail};
@@ -12,6 +13,8 @@ use crate::core::{Launch, Program, Ticket};
 use crate::files;
 
 const SESSIONS_FOLDER: &str = "sessions";
+/// The facts that an agent was started with, to tell which came later.
+const KNOWN_FACTS: &str = "memory.md";
 
 pub struct Prepared {
     /// For the user's shell.
@@ -24,22 +27,29 @@ pub fn session(directory: &Path, ticket: Ticket) -> PathBuf {
     directory.join(SESSIONS_FOLDER).join(ticket.0.to_string())
 }
 
+/// The rules that an agent was started with, for as long as its session is there.
+pub fn rules_of(session: &Path) -> Option<String> {
+    let rules = std::fs::read_to_string(agent_launch::rules_path(session)).ok()?;
+    (!rules.trim().is_empty()).then_some(rules)
+}
+
 /// Reads and writes files, so it blocks.
 pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Result<Prepared> {
-    let (id, model, effort, role, instructions) = match &launch.program {
+    let recipe = match &launch.program {
         Program::Command(command) => {
             return Ok(Prepared {
                 line: command.clone(),
                 has_message: false,
             });
         }
-        Program::Cli { id, model, effort } => (
-            id.clone(),
-            model.clone(),
-            effort.clone(),
-            None,
-            String::new(),
-        ),
+        Program::Cli { id, model, effort } => Recipe {
+            cli: id.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            role: None,
+            instructions: String::new(),
+            facts: String::new(),
+        },
         Program::Agent {
             name,
             model,
@@ -47,6 +57,14 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
             role,
         } => saved_agent(launch, name, model.clone(), effort.clone(), *role)?,
     };
+    let Recipe {
+        cli: id,
+        model,
+        effort,
+        role,
+        instructions,
+        facts,
+    } = recipe;
     let cli = agent_launch::known_agents()
         .iter()
         .find(|cli| cli.id == id)
@@ -95,13 +113,23 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
     for (path, contents) in &start.files {
         write(path, contents)?;
     }
+    write(&session.join(KNOWN_FACTS), &facts)?;
     Ok(Prepared {
         line: start.line,
         has_message: start.has_message,
     })
 }
 
-type Recipe = (String, Option<String>, Option<String>, Option<Role>, String);
+struct Recipe {
+    /// Its id.
+    cli: String,
+    model: Option<String>,
+    effort: Option<String>,
+    role: Option<Role>,
+    instructions: String,
+    /// What it remembers, which is in its instructions too.
+    facts: String,
+}
 
 fn saved_agent(
     launch: &Launch,
@@ -126,24 +154,72 @@ fn saved_agent(
     else {
         bail!("{name} runs a command of its own, so it can't be set up for a role");
     };
+    let facts = facts_of(&files, name)?;
     let mut parts = vec![role.instructions().to_owned(), agent.instructions];
-    let memory = files.memory(name)?;
-    if !memory.trim().is_empty() {
-        parts.push(format!(
-            "What you learned in this project before:\n{memory}"
-        ));
-    }
+    parts.push(facts.clone());
     if role == Role::ProjectManager {
         parts.push(files.manager_notes()?);
     }
     parts.retain(|part| !part.trim().is_empty());
-    Ok((
-        id,
-        model.or(own_model),
-        effort.or(own_effort),
-        Some(role),
-        parts.join("\n\n"),
-    ))
+    Ok(Recipe {
+        cli: id,
+        model: model.or(own_model),
+        effort: effort.or(own_effort),
+        role: Some(role),
+        instructions: parts.join("\n\n"),
+        facts,
+    })
+}
+
+/// What the agent of this name remembers: of the project, and of its own.
+fn facts_of(files: &ProjectFiles, name: &str) -> Result<String> {
+    let memories = [
+        (
+            "What agents have learned in this project. If two of these differ, the later one counts:",
+            Memory::Project,
+        ),
+        (
+            "What you keep in mind in this project:",
+            Memory::Agent(name),
+        ),
+    ];
+    let mut parts = Vec::new();
+    for (title, memory) in memories {
+        let facts = files.memory(memory)?;
+        if !facts.trim().is_empty() {
+            parts.push(format!("{title}\n{facts}"));
+        }
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// The facts that the agent of this name was not started with. `session`: the folder with
+/// the files of its start, if that is known.
+pub fn learned_since(
+    files: &ProjectFiles,
+    name: &str,
+    session: Option<&Path>,
+) -> Result<Option<String>> {
+    // Whoever started before there was this file is told all of them.
+    let known = session.and_then(|it| std::fs::read_to_string(it.join(KNOWN_FACTS)).ok());
+    let known = known.unwrap_or_default();
+    let known = known.lines().collect::<BTreeSet<_>>();
+    let mut new = Vec::new();
+    for memory in [Memory::Project, Memory::Agent(name)] {
+        let facts = files.memory(memory)?;
+        let facts = facts.lines().filter(|line| !line.trim().is_empty());
+        new.extend(
+            facts
+                .filter(|line| !known.contains(line))
+                .map(str::to_owned),
+        );
+    }
+    Ok((!new.is_empty()).then(|| {
+        format!(
+            "What was learned in this project since you started:\n{}",
+            new.join("\n")
+        )
+    }))
 }
 
 fn write(path: &PathBuf, contents: &str) -> Result<()> {
@@ -166,5 +242,37 @@ pub fn clear_sessions(directory: &Path, in_use: &BTreeSet<Ticket>) {
         {
             log::warn!("removing {}: {error}", entry.path().display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use agent_files::Home;
+
+    use super::*;
+
+    #[test]
+    fn an_agent_is_told_again_only_what_it_was_not_started_with() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().join("shop");
+        std::fs::create_dir(&root).expect("the project");
+        let home = Home::at(folder.path().join("home"));
+        let files = home.project(&root).expect("its files");
+        let session = folder.path().join("session");
+        let remember = |memory, fact| files.remember(memory, fact).expect("a fact");
+
+        remember(Memory::Project, "Tests are slow");
+        remember(Memory::Agent("worker"), "Look at the theme too");
+        let known = facts_of(&files, "worker").expect("the facts");
+        write(&session.join(KNOWN_FACTS), &known).expect("the file");
+        let learned = |session| learned_since(&files, "worker", session).expect("the facts");
+        assert_eq!(learned(Some(session.as_path())), None);
+
+        remember(Memory::Project, "Use `just`");
+        remember(Memory::Agent("somebody-else"), "Mine");
+        let new = learned(Some(session.as_path())).expect("a new fact");
+        assert!(new.ends_with(":\n- Use `just`"), "{new}");
+        let all = learned(None).expect("all of them");
+        assert_eq!(all.lines().count(), 4);
     }
 }

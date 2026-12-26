@@ -11,6 +11,10 @@ agents reads as if one person wrote it.
   processes or UI, so they are tested without any. `agent_hub/src/core.rs` is the model.
 - **Make wrong states impossible.** An enum with data, not a struct with flags and `Option`s
   that must agree. No `bool` parameters that a reader has to look up.
+- **One way for every CLI.** What an agent has to know or do goes through our tools (`agent_tools`) or the
+  hub, so that it works the same in any CLI that knows MCP. A file in `agent_launch/src/cli` holds only what
+  has no common way: the command line, the models, and what keeps the CLI from writing. Never a second way in
+  one CLI for what our tools can do.
 - **The smallest thing that does the job.** No setting, trait, builder or layer for a second
   use that does not exist. Delete what a change makes unused.
 - **A real fix, or none.** No sleeps, retries, string matching or special cases to get around

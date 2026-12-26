@@ -27,4 +27,16 @@ code and a page disagree, one of them is a bug: fix it in the same change.
 
 What each agent is told about its role is in `crates/agent_hub_client/src/roles/`.
 
-`CLAUDE.md` at the top of the repository covers the editor that this is built into.
+## Keeping up with Zed
+
+The editor that this is built into is Zed's. These pages are long; read the one you need.
+
+| Page | Read it before |
+| --- | --- |
+| [fork.md](./maintaining/fork.md) | You change a file that is Zed's |
+| [merging-zed.md](./maintaining/merging-zed.md) | You merge Zed, or find a bug that is Zed's |
+| [writing.md](./maintaining/writing.md) | You change live preview, notebooks or the Document menu |
+| [shipping.md](./maintaining/shipping.md) | You add a setting, make a release, or change where files are kept |
+
+`CLAUDE.md` and `AGENTS.md` at the top of the repository are with every agent that works here,
+in each of its requests. Keep them short, and put what only some need on a page.

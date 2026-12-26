@@ -95,7 +95,7 @@ fn running(tree: &Tree) -> Now {
         };
         return say(Standing::Ready, &[&ready, others]);
     }
-    let at_work = match at_work.as_slice() {
+    let said = match at_work.as_slice() {
         [] => "The next step is about to start.".into(),
         [only] => format!("{only}."),
         [first, second] => format!("{first}, and {second}."),
@@ -104,7 +104,15 @@ fn running(tree: &Tree) -> Now {
             count => format!("{first}, {second}, and {count} more are at work."),
         },
     };
-    say(Standing::Working, &[&at_work, NOTHING_TO_DO])
+    let is_at_limit =
+        |branch: &&TreeBranch| branch.is_at_work() && branch.standing == Standing::Waiting;
+    let goes_on =
+        |branch: &&TreeBranch| matches!(branch.standing, Standing::Working | Standing::Checking);
+    let standing = match branches.iter().any(is_at_limit) && !branches.iter().any(goes_on) {
+        true => Standing::Waiting,
+        false => Standing::Working,
+    };
+    say(standing, &[&said, NOTHING_TO_DO])
 }
 
 fn needs(branch: &TreeBranch) -> impl Iterator<Item = String> {
@@ -168,12 +176,17 @@ fn does_now(step: &TreeStep, branch: &TreeBranch) -> Option<String> {
     let draft = &step.step.draft;
     let who = draft.who.name();
     match (&step.step.state, &draft.kind) {
+        _ if step.is_at_limit() => Some(format!("{who} goes on when your limit is new")),
         (StepState::Working, StepKind::Review { reviews }) => Some(match branch.step(reviews) {
             Some(reviewed) => {
                 let writer = whose(reviewed.step.draft.who.name());
                 format!("{who} is reviewing {writer} changes")
             }
             None => format!("{who} is reviewing"),
+        }),
+        (StepState::Working, StepKind::Test) => Some(match branch.number {
+            Some(number) => format!("{who} is trying out branch {number}"),
+            None => format!("{who} is trying it out"),
         }),
         (StepState::Working, _) => Some(format!("{who} is working on “{}”", draft.title)),
         (StepState::Checking, _) => Some(format!("{} changes are being checked", whose(who))),
@@ -244,6 +257,29 @@ mod tests {
             now(&project),
             "Step 1 of branch 2 failed. Click it to see why, and to say how it goes on."
         );
+    }
+
+    #[test]
+    fn whoever_is_at_their_limit_does_not_work() {
+        let mut project = example_project(Example::Running);
+        project.plans[0].branches.truncate(1);
+        for agent in &mut project.agents {
+            agent.status = AgentStatus::AtLimit;
+        }
+        let now = Now::of(&Tree::of(&project.plans[0], &project.agents));
+        assert_eq!(
+            now.text,
+            "reviewer goes on when your limit is new, and writer goes on when your limit is new. \
+             Nothing for you to do yet."
+        );
+        assert_eq!(now.standing, Some(Standing::Waiting));
+
+        project.plans[0].branches[0].state = BranchState::Ready {
+            summary: String::new(),
+            merging: Some(Merging::Checking),
+        };
+        let now = Now::of(&Tree::of(&project.plans[0], &project.agents));
+        assert_eq!(now.standing, Some(Standing::Working));
     }
 
     #[test]

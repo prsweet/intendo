@@ -5,6 +5,7 @@ use std::process::Command;
 
 use agent_files::Home;
 
+use super::trying::{RUNNER, claim, try_out, with_manager};
 use super::*;
 
 #[expect(clippy::disallowed_methods, reason = "a test has no executor to block")]
@@ -26,10 +27,14 @@ fn git(folder: &Path, arguments: &[&str]) -> String {
 impl World {
     /// Writes in the folder that this agent was started in.
     fn writes_file(&self, name: &str, file: &str, content: &str) {
+        std::fs::write(self.folder_of(name).join(file), content).expect("write");
+    }
+
+    fn folder_of(&self, name: &str) -> PathBuf {
         let launches = self.launches.iter().rev();
         let mut launches = launches.filter(|(_, it)| it.name.as_deref() == Some(name));
         let folder = launches.next().and_then(|(_, it)| it.directory.clone());
-        std::fs::write(folder.expect("a folder").join(file), content).expect("write");
+        folder.expect("a folder")
     }
 }
 
@@ -199,4 +204,87 @@ fn a_merge_that_breaks_a_check_never_reaches_the_project() {
     assert_eq!(world.core.plan(plan).expect("plan").state, PlanState::Done);
     assert_eq!(count(), 3);
     assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_review_and_a_test_see_all_of_the_work_and_leave_nothing_of_their_own() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let steps = vec![
+        writes("api", None),
+        reviews("look", "api"),
+        tests("try", &["api"]),
+    ];
+    let plan = world
+        .propose(vec![branch("pr-1", false, steps)])
+        .expect("propose");
+    world.approve(plan);
+
+    // Neither saved with git nor told to anybody.
+    world.writes_file("pr-1-api", "cart", "items\n");
+    world.writes_file("pr-1-api", "new", "one\n");
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let review = world.message_of("pr-1-look");
+    assert!(
+        review.contains("+items") && review.contains("+one"),
+        "{review}"
+    );
+    world.writes_file("pr-1-look", "cart", "scribbled on\n");
+    world.writes_file("pr-1-look", "mine", "scribbled on\n");
+    world
+        .finish("pr-1-look", "one is missing", Some(Verdict::NeedsChanges))
+        .expect("review");
+
+    world.writes_file("pr-1-api", "new", "one\ntwo\n");
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let told = world.typed_to(&world.address_of("pr-1-look"));
+    let is_only_what_is_new = told.contains("+two") && !told.contains("+items");
+    assert!(is_only_what_is_new, "{told}");
+    let copy = world.folder_of("pr-1-look");
+    assert!(!copy.join("mine").exists());
+    world
+        .finish("pr-1-look", "fine", Some(Verdict::Good))
+        .expect("review");
+    assert!(!copy.exists());
+
+    let test = world.message_of("pr-1-try");
+    assert!(test.contains("+items") && test.contains("+two"), "{test}");
+    let copy = world.folder_of("pr-1-try");
+    world.writes_file("pr-1-try", "cart", "scribbled on\n");
+    world
+        .finish("pr-1-try", "it works", Some(Verdict::Good))
+        .expect("test");
+    world.merge(plan, "pr-1").expect("merge");
+    assert!(!copy.exists());
+    assert_eq!(git(&project, &["show", "HEAD:cart"]), "items");
+    assert_eq!(git(&project, &["show", "HEAD:new"]), "one\ntwo");
+    assert_eq!(git(&project, &["ls-files"]), "cart\nnew");
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn whoever_tries_something_out_has_what_is_not_committed_and_leaves_nothing() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (world, project) = real_world(folder.path());
+    let (mut world, manager) = with_manager(world);
+    std::fs::write(project.join("cart"), "half done\n").expect("write");
+    std::fs::write(project.join("new"), "new\n").expect("write");
+    let status = git(&project, &["status", "--porcelain"]);
+    try_out(&mut world, &manager, claim("The cart is half done"));
+    let copy = world.folder_of(RUNNER);
+    let read = |file: &str| std::fs::read_to_string(copy.join(file)).expect("read");
+    assert_eq!(
+        (read("cart"), read("new")),
+        ("half done\n".into(), "new\n".into())
+    );
+
+    world.writes_file(RUNNER, "cart", "broken\n");
+    world
+        .finish(RUNNER, "It is", Some(Verdict::Good))
+        .expect("finish");
+    assert!(!copy.parent().expect("around it").exists());
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+    assert_eq!(git(&project, &["status", "--porcelain"]), status);
+    let cart = std::fs::read_to_string(project.join("cart")).expect("read");
+    assert_eq!(cart, "half done\n");
 }

@@ -176,6 +176,7 @@ impl AgentPanel {
                 })
                 .separator()
                 .entry("Planning notes", None, does(Self::open_planning_notes))
+                .entry("Project memory", None, does(Self::open_project_memory))
                 .when(has_manager, |menu| {
                     menu.entry(
                         "Start another project manager…",

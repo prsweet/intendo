@@ -89,6 +89,7 @@ impl Core {
                     core.apply_change(saved, branches);
                     saved.plan.change = None;
                 });
+                self.raise_budget(id);
             }
             Decision::AskForChanges { note } => {
                 let note = note.trim().to_owned();
@@ -306,22 +307,14 @@ impl Core {
                 continue;
             }
             self.call_off(&saved.employee_seat(id, step_id));
-            let git_branch = saved
-                .branches
-                .get_mut(id)
-                .and_then(|record| record.steps.remove(step_id))
-                .and_then(|record| record.git_branch);
-            if let (Some(place), Some(folder), Some(git_branch)) =
-                (&branch.place, &old.folder, git_branch)
-            {
+            let record = saved.branches.get_mut(id);
+            let left = record.and_then(|record| record.steps.remove(step_id));
+            let left = left.and_then(|mut left| LeftoverStep::of(&mut old.clone(), &mut left));
+            if let (Some(place), Some(left)) = (&branch.place, left) {
                 saved.leftovers.push(Leftover {
                     branch: id.clone(),
-                    place: place.clone(),
-                    step: Some(LeftoverStep {
-                        id: step_id.clone(),
-                        folder: folder.clone(),
-                        git_branch,
-                    }),
+                    place: Some(place.clone()),
+                    step: Some(left),
                 });
             }
         }

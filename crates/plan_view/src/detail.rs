@@ -5,7 +5,7 @@ use gpui::{AnyView, Entity, Subscription};
 use markdown::Markdown;
 use ui::{Tooltip, prelude::*};
 
-use crate::buttons::findable;
+use crate::buttons::{findable, step_button};
 use crate::step_actions::StepActions;
 use crate::text::{TextLinks, rendered, set_text};
 use crate::tree::{Place, TreeBranch, TreeStep};
@@ -28,12 +28,18 @@ pub(crate) struct Detail {
     _subscription: Option<Subscription>,
 }
 
-/// What the branch is for, and what its manager is told beside that.
+/// What the branch is for, and what else is told to those who work on it.
 fn about(branch: &Branch) -> String {
-    match &branch.staffing {
-        Some(staffing) => format!("{}\n\nWho does the work: {staffing}", branch.goal),
-        None => branch.goal.clone(),
+    let mut about = branch.goal.clone();
+    if let Some(staffing) = &branch.staffing {
+        about.push_str(&format!("\n\nWho does the work: {staffing}"));
     }
+    if !branch.notes.is_empty() {
+        let notes = branch.notes.iter().map(|note| format!("- {note}"));
+        let notes = notes.collect::<Vec<_>>();
+        about.push_str(&format!("\n\nNotes:\n\n{}", notes.join("\n")));
+    }
+    about
 }
 
 impl PlanView {
@@ -270,17 +276,12 @@ impl PlanView {
         }
         let button = |id: &'static str, icon, label, chosen: u32| {
             let id_of_branch = branch.branch.id.clone();
-            let button = IconButton::new(id, icon)
-                .icon_size(IconSize::XSmall)
-                .aria_label(label)
-                .tooltip(Tooltip::text(label))
-                .disabled(!(1..=MAX_LIMIT).contains(&chosen))
-                .tab_index(0_isize)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.choose_limit(&id_of_branch, chosen, cx);
-                }));
-            let selector = format!("{id} of {}", branch.branch.id);
-            div().debug_selector(move || selector).child(button)
+            let selector = format!("{id} of {id_of_branch}");
+            let is_possible = (1..=MAX_LIMIT).contains(&chosen);
+            let choose = cx.listener(move |this, _, _, cx| {
+                this.choose_limit(&id_of_branch, chosen, cx);
+            });
+            step_button(id, selector, icon, label, is_possible, choose)
         };
         let fewer = limit.saturating_sub(1);
         row.child(text("Up to".into()))

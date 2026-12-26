@@ -1,15 +1,19 @@
 //! What the agents of a plan hand in, ask and tell.
 
 use agent_hub_client::{
-    AskManager, Asked, BranchState, Finish, Party, Remember, Seat, StepKind, StepState, Tell, Tool,
-    Verdict,
+    About, AskManager, Asked, BranchState, Finish, Party, Remember, Seat, StepKind, StepState,
+    Tell, Tool, Verdict,
 };
 use anyhow::{Context as _, Result, bail};
-use std::path::PathBuf;
 
-use super::records::{Handover, Needs, Question, SavedPlan, Stage, is_done, reviewed_by};
+use super::records::{Handover, Needs, Question, SavedPlan, Stage, is_done};
 use super::terminals::Activity;
 use super::{Caller, Core};
+
+/// Whoever is told a fact pays for it each time, so it has to be short.
+const FACT_LENGTH: usize = 400;
+/// Everybody who begins on a branch is told all of its notes.
+const NOTES_KEPT: usize = 30;
 
 impl Core {
     /// The seat of an agent that is part of a plan, and may use this.
@@ -166,26 +170,51 @@ impl Core {
         below
     }
 
-    /// Whose memory a fact goes into, and in which project.
-    pub fn memory_of(&mut self, caller: &Caller, remember: &Remember) -> Result<(PathBuf, String)> {
+    /// Keeps a fact about a branch. Any other one is only looked at: the caller keeps
+    /// it in a file.
+    pub fn remember(&mut self, caller: &Caller, remember: &Remember) -> Result<()> {
         self.allow(caller, Tool::Remember)?;
-        if remember.fact.trim().is_empty() {
+        let fact = remember.fact.split_whitespace().collect::<Vec<_>>();
+        let fact = fact.join(" ");
+        if fact.is_empty() {
             bail!("there is nothing to remember");
         }
-        let (directory, project) = self.place_of(caller, None)?;
-        let Caller::Agent(address) = caller else {
-            bail!("only a saved agent remembers");
+        let length = fact.chars().count();
+        if length > FACT_LENGTH {
+            bail!(
+                "that is {length} characters long, and a fact has {FACT_LENGTH} at most. Say it in \
+                 one sentence, or keep only what others would get wrong without it"
+            );
+        }
+        if remember.about != About::Branch {
+            return Ok(());
+        }
+        let seat = match caller {
+            Caller::Agent(address) => self.plan_of_seat(address),
+            Caller::Editor | Caller::Assistant(..) => None,
         };
-        let labels = self.terminals.get(address).map(|it| &it.record.labels);
-        let name = labels
-            .and_then(|labels| labels.get(super::directory::SAVED_AS_LABEL))
-            .context("only a saved agent remembers")?
-            .clone();
-        let root = match self.plan_of_seat(address) {
-            Some((plan, _)) => self.plans.get(&plan).map(|saved| saved.root.clone()),
-            None => Some(project.root().to_owned()),
+        let Some((plan, Seat::BranchManager { branch, .. } | Seat::Employee { branch, .. })) = seat
+        else {
+            bail!(
+                "you are not on a branch. Keep it about the `project` if it holds for everybody, \
+                 or tell it to whoever leads the branch"
+            );
         };
-        Ok((root.unwrap_or(directory), name))
+        self.change_plan_of(plan, |_, saved| {
+            let (branch, _) = saved.branch_mut(&branch).context("your branch is gone")?;
+            if branch.notes.contains(&fact) {
+                return Ok(());
+            }
+            if branch.notes.len() >= NOTES_KEPT {
+                bail!(
+                    "this branch has {NOTES_KEPT} notes already, which is all that everybody on it \
+                     can be told. Say it in your answer instead"
+                );
+            }
+            branch.notes.push(fact);
+            Ok(())
+        })
+        .context("that plan is gone")?
     }
 }
 
@@ -205,11 +234,15 @@ fn finish_step(
     answer: String,
     verdict: Option<Verdict>,
 ) -> Result<()> {
+    let is_try_out = saved.is_try_out;
     let (step, record) = saved.step_mut(branch, id).context("your step is gone")?;
-    let is_review = reviewed_by(step).is_some();
-    match (is_review, verdict) {
-        (true, None) => bail!("a review needs a verdict: `good` or `needs_changes`"),
-        (false, Some(_)) => bail!("only a review has a verdict. Call `finish` without one"),
+    match (step.draft.kind.judges(), verdict) {
+        (true, None) if !is_try_out => {
+            bail!("your step needs a verdict: `good` or `needs_changes`")
+        }
+        (false, Some(_)) => {
+            bail!("only a review or a test has a verdict. Call `finish` without one")
+        }
         _ => {}
     }
     match &step.state {
@@ -233,8 +266,7 @@ fn finish_step(
             needs: Needs::CheckAndReviews,
         });
     } else {
-        record.verdict = verdict;
-        step.state = StepState::Done { answer };
+        step.state = StepState::Done { answer, verdict };
     }
     Ok(())
 }

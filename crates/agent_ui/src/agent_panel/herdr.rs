@@ -425,6 +425,9 @@ impl AgentPanel {
             }
         }
         self.settle_focus(window, cx);
+        if opening::is_known_what_runs(cx) {
+            self.forget_ended_plan_agents(cx);
+        }
         self.track_changes(cx);
     }
 

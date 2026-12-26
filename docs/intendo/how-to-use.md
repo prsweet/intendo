@@ -38,9 +38,17 @@ There is no download yet, so build it:
 - The first time an agent works in a project, it may ask whether you trust the folder. That answer is
   yours, and Intendo tells you when an agent waits for it.
 - A question gets an answer, not a plan.
+- Do you and the project manager disagree about what your code does? Say what you saw, or "try it out". Somebody
+  runs it in a copy of your project, and the answer comes into the same conversation. You find who does it in the
+  sidebar, below the project manager.
 - "Issue 1 is a small job" in your message saves tokens: a branch manager and a review are for work that
   is worth them.
+- "Why do plans use so much here?" gets you the reason. Often it is a long `CLAUDE.md`, which each agent carries
+  through all its work. The project manager can plan to move what only some need to pages of its own.
+- "Somebody should try it out like a customer" adds a test to the plan. The project manager also adds one by
+  itself where checks alone don't say much, such as for a command or a page.
 - You can say who should do it: "let Codex write it", "use Haiku for all of them".
+- Is your computer too slow while a plan runs? Let fewer agents work at once, below the chart.
 
 ## If a branch is not merged
 
@@ -49,7 +57,7 @@ you see why, and you choose:
 
 | Button | What it does |
 | --- | --- |
-| **Send back to sort it out** | The branch's agents get the reason and what the check printed, and repair it |
+| **Send back to sort it out** | Whoever wrote it gets the reason and what the check printed, and repairs it |
 | **Try again** | Tries once more, for example after you changed something in the project |
 | **Merge anyway** | Merges in spite of a failed check |
 
@@ -61,8 +69,8 @@ While the checks run, **Stop** leaves everything as it was, and **Merge without 
 | --- | --- |
 | **Manager** | The project manager's terminal, and the chart beside it |
 | **Swarm** | A page for each branch: its agents, its manager on the right, and what you can do with it. The last page has your own agents |
-| **Sidebar** | The project manager, the branches and your own agents, each with how it stands |
-| **…** at the top right | New agent, start an agent, save a branch as a team, planning notes, start another project manager, and everything you saved |
+| **Sidebar** | The project manager, what it has tried out, the branches and your own agents, each with how it stands |
+| **…** at the top right | New agent, start an agent, save a branch as a team, planning notes, project memory, start another project manager, and everything you saved |
 
 ## Shortcuts on the Mac
 
@@ -85,6 +93,9 @@ instructions. The project manager will use it where it fits.
 **Tell the project manager how to plan here:** **…** → **Planning notes**. For example: "Always add a review
 by Codex to changes in `billing/`."
 
+**See what agents learned about the project:** **…** → **Project memory**. Edit or delete lines as you like.
+What you decide about one branch is kept with the branch: tell its manager.
+
 All of it is plain text in your home folder:
 
 ```
@@ -94,8 +105,9 @@ All of it is plain text in your home folder:
   projects/<project>/
     project.toml                    `setup` for new folders, `run` for the button Run
     manager.md                      your planning notes
+    memory.md                       what agents learned about the project
     agents/<name>/agent.md          an agent for this project only
-    agents/<name>/memory.md         what it learned here; edit or delete lines as you like
+    agents/<name>/memory.md         what it keeps in mind for itself
     teams/<name>.md
     worktrees/                      the folders of the branches, removed after the merge
 ```
@@ -135,6 +147,7 @@ computer to communicate with Zotero" ticked in its advanced settings.
 | An agent **needs you** | Open it. Most often it asks whether to trust the folder or to allow a command |
 | "Not merged" because of your own changes | Commit them or put them aside, then **Try again** |
 | A step **failed** | Its branch manager was told, or you were. Send the branch back with a note, or ask the project manager for another plan |
-| A subscription has reached its limit | The work waits. Choose another agent for the steps that have not started |
+| A subscription is used up | Nothing: the work goes on by itself when it is new. If you don't want to wait, choose another agent for what has not started |
+| The plan has used its tokens | What has begun is finished. Press **+** beside the tokens below the chart to let it go on |
 | The project manager works on the wrong thing | Say so in its terminal, or **…** → **Start another project manager…** |
 | You want everything to end | **Stop plan** below the chart. Closing the window does not stop any agent |

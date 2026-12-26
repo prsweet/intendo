@@ -99,7 +99,7 @@ fn a_dropped_branch_keeps_its_work_and_a_merged_one_goes() {
             block_on(project.repository.remove_branch(branch)).unwrap();
         }
         assert_eq!(project.git_branches(), "intendo/dropped\nmain");
-        assert_eq!(fs::read_dir(project.worktrees()).unwrap().count(), 0);
+        assert!(project.has_no_folders());
     }
     assert!(project.is_clean());
 }
@@ -177,4 +177,31 @@ fn a_folder_is_only_removed_if_everything_in_it_is_committed() {
     assert!(block_on(project.repository.remove_if_saved(&branch.folder)).unwrap());
     assert_eq!(project.git_branches(), "main");
     assert!(!block_on(project.repository.remove_if_saved(project.root())).unwrap());
+}
+
+#[test]
+fn a_folder_that_the_user_has_locked_stays_with_everything_in_it() {
+    let project = Project::new();
+    let branch = project.branch("pr-1");
+    let step = project.step(&branch, "api");
+    write(&step.folder, "ignored/mine", "mine");
+    let folder = step.folder.to_str().unwrap();
+    git(project.root(), &["worktree", "lock", folder]);
+    let removed = block_on(project.repository.remove_step(&branch, &step));
+    assert!(refusal(removed).contains("locked"));
+    assert_eq!(read(&step.folder, "ignored/mine"), "mine");
+
+    git(project.root(), &["worktree", "unlock", folder]);
+    remove_step(&project, &branch, &step);
+    assert!(!step.folder.exists());
+}
+
+#[test]
+fn what_a_stopped_hub_had_not_deleted_yet_goes_with_the_next_branch() {
+    let project = Project::new();
+    let left = project.worktrees().join(".removed/1-0");
+    write(&left, "target/built", "built");
+    let branch = project.branch("pr-1");
+    block_on(project.repository.remove_branch(&branch)).unwrap();
+    assert!(project.has_no_folders());
 }

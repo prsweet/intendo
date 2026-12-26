@@ -102,15 +102,72 @@ async fn move_build(aside: &Path, folder: &Path, build: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How much of a folder is cloned in one go. The whole disk waits for as long as that
+/// takes, so Apple advises against cloning large folders.
+#[cfg(target_os = "macos")]
+const AT_ONCE: usize = 500;
+
 #[cfg(target_os = "macos")]
 fn clone_folder(from: &Path, to: &Path) -> Result<()> {
+    /// Two at the same time would leave no gap for anybody else.
+    static CLONING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = CLONING.lock();
+    clone_in_parts(from, to)
+}
+
+#[cfg(target_os = "macos")]
+fn clone_in_parts(from: &Path, to: &Path) -> Result<()> {
+    if !from.symlink_metadata()?.is_dir() || !has_more_than(AT_ONCE, from)? {
+        return clone(from, to);
+    }
+    let mut inside = std::fs::read_dir(from)?
+        .map(|entry| Ok(entry?.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    // Somebody may be building there. What a tool keeps its books in begins with a dot,
+    // and has to be older than the rest, or it claims more than there is.
+    inside.sort();
+    std::fs::create_dir(to)?;
+    for name in inside {
+        let from = from.join(&name);
+        let cloned = clone_in_parts(&from, &to.join(&name));
+        // It may be gone by now.
+        if cloned.is_err() && from.symlink_metadata().is_ok() {
+            return cloned;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn has_more_than(limit: usize, folder: &Path) -> std::io::Result<bool> {
+    let mut folders = vec![folder.to_owned()];
+    let mut count = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            count += 1;
+            if count > limit {
+                return Ok(true);
+            }
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+fn clone(from: &Path, to: &Path) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
 
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
+    /// From `sys/clonefile.h`: a link stays a link.
+    const CLONE_NOFOLLOW: u32 = 1;
     // SAFETY: both are strings that end with a zero and live until it returns.
-    let result = unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) };
+    let result = unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) };
     if result != 0 {
         return Err(std::io::Error::last_os_error()).context("the disk does not clone it");
     }
@@ -119,15 +176,10 @@ fn clone_folder(from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn clone_folder(from: &Path, to: &Path) -> Result<()> {
-    let copy = util::command::new_command("cp")
-        .args(["--archive", "--reflink=always", "--"])
-        .args([from, to])
-        .output();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this runs on a thread that may wait"
-    )]
-    let output = smol::block_on(copy)?;
+    let mut copy = util::command::new_command("cp");
+    copy.args(["--archive", "--reflink=always", "--"]);
+    copy.args([from, to]);
+    let output = smol::block_on(copy.output())?;
     if !output.status.success() {
         if to.exists() {
             std::fs::remove_dir_all(to)?;

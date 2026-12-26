@@ -4,12 +4,15 @@
 //! ```text
 //! <worktrees>/pr-1/branch    intendo/pr-1          what was accepted so far
 //! <worktrees>/pr-1/tests     intendo/pr-1-tests    what one employee does
+//! <worktrees>/pr-1/try_copy                        what one employee tries out
 //! ```
 //!
-//! Work that is not committed is never deleted here, and the project's own folder
-//! changes only in [`Repository::merge`].
+//! Work that is not committed is never deleted here, but for what is done in a copy. The
+//! project's own folder changes only in [`Repository::merge`].
 
 mod builds;
+mod changes;
+mod copies;
 mod git;
 mod include;
 mod merge;
@@ -19,6 +22,7 @@ mod start;
 #[cfg(test)]
 mod tests;
 mod trial;
+mod turns;
 mod work;
 
 use std::path::{Path, PathBuf};
@@ -26,24 +30,36 @@ use std::sync::Arc;
 
 use agent_hub_client::{Base, BranchPlace, Pushed};
 use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
 
+pub use crate::copies::name_of as name_of_copy;
 use crate::git::{Git, complaint};
+use crate::turns::Turns;
 
 /// The first git that can join two commits without a folder.
 const OLDEST_GIT: (u32, u32) = (2, 38);
 
-/// The git repository of a project. What is asked of it is done one after the
-/// other, as git's own locks would make some of it fail otherwise.
+/// The git repository of a project. Much can be asked of it at once: see [`Turns`].
 #[derive(Clone, Debug)]
 pub struct Repository {
     root: PathBuf,
-    busy: Arc<smol::lock::Mutex<()>>,
+    turns: Arc<Turns>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepPlace {
     pub folder: PathBuf,
     pub git_branch: String,
+}
+
+/// Somebody else's work, to be tried out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkCopy {
+    pub folder: PathBuf,
+    /// What is in it. No git branch is checked out there.
+    pub commit: String,
+    /// The commit to tell by what is new in it.
+    pub started_from: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +89,14 @@ pub enum Outcome {
     Joined(Joint),
     /// Both sides changed the same lines in these files.
     Conflict(Vec<PathBuf>),
+}
+
+/// What a commit changed in one file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changed {
+    pub file: String,
+    /// As git prints it. `None` if that was too long.
+    pub patch: Option<String>,
 }
 
 /// A branch joined with what it is merged into.
@@ -132,7 +156,7 @@ impl Repository {
         git.output(["worktree", "repair"]).await?;
         Ok(Self {
             root,
-            busy: Arc::default(),
+            turns: Arc::default(),
         })
     }
 
@@ -154,29 +178,62 @@ impl Repository {
         from: &Base,
         builds_on: &[BranchPlace],
     ) -> Result<BranchPlace> {
-        let _turn = self.busy.lock().await;
-        start::start_branch(&self.root, worktrees, id, from, builds_on).await
+        let _turn = self.turns.among_others().await;
+        start::start_branch(&self.root, worktrees, id, from, builds_on, &self.turns).await
     }
 
     /// Makes the folder of a step beside that of its branch, from the newest state
     /// of the branch, with what `.worktreeinclude` names. If the step has its folder
     /// already, that is the answer.
-    pub async fn start_step(&self, branch: &BranchPlace, id: &str) -> Result<StepPlace> {
-        let _turn = self.busy.lock().await;
-        start::start_step(&self.root, branch, id).await
+    ///
+    /// `goes_on_in`: an accepted step whose folder it can have, as nobody is there any
+    /// more. Nothing is copied then, and what was built there is still right. That step has
+    /// to be removed afterwards as always.
+    pub async fn start_step(
+        &self,
+        branch: &BranchPlace,
+        id: &str,
+        goes_on_in: Option<&StepPlace>,
+    ) -> Result<StepPlace> {
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        start::start_step(&self.root, branch, id, goes_on_in, &self.turns).await
+    }
+
+    /// Puts a copy of what is committed in `work`, the folder of a step or of the branch
+    /// itself, into a folder beside it. If there is one for `id` already, it gets what is
+    /// new, and loses what was done in it.
+    pub async fn copy_work(&self, branch: &BranchPlace, id: &str, work: &Path) -> Result<WorkCopy> {
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        copies::copy(&self.root, branch, id, work).await
+    }
+
+    /// Puts a copy of the project as it is in its folder now, committed or not, into a
+    /// folder of its own below `worktrees`. Nothing changes in the project, nor in its
+    /// git. What git ignores is only there if `.worktreeinclude` names it.
+    ///
+    /// `name` has to be another one than that of every branch.
+    pub async fn copy_project(&self, worktrees: &Path, name: &str, id: &str) -> Result<WorkCopy> {
+        let _turn = self.turns.alone().await;
+        copies::copy_project(&self.root, worktrees, name, id).await
+    }
+
+    /// Throws a copy away with everything in it.
+    pub async fn remove_copy(&self, folder: &Path) -> Result<()> {
+        let _turn = self.turns.alone().await;
+        copies::remove(&self.root, folder).await
     }
 
     /// Commits everything in `folder`, also if files are left to sort out, and says
     /// whether there was anything.
     pub async fn commit(&self, folder: &Path, message: &str) -> Result<bool> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.in_branch(folder).await;
         work::commit(folder, message).await
     }
 
     /// Removes what is not committed in the folder of a step. Only for right after
     /// its work was committed, when what is there since is what a check left.
     pub async fn discard_uncommitted(&self, folder: &Path) -> Result<()> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.in_branch(folder).await;
         // The project's own folder is the user's.
         let git = git::Git::with_our_rules(&self.root);
         let worktrees = git.worktrees().await?;
@@ -193,7 +250,7 @@ impl Repository {
     /// As long as files are left to sort out from the last
     /// time, those are the answer.
     pub async fn bring_in(&self, folder: &Path, git_branch: &str) -> Result<BroughtIn> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.in_branch(folder).await;
         work::bring_in(folder, git_branch).await
     }
 
@@ -206,26 +263,52 @@ impl Repository {
         step: &StepPlace,
         message: &str,
     ) -> Result<Option<String>> {
-        let _turn = self.busy.lock().await;
-        work::accept(&self.root, branch, step, message).await
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        work::accept(&self.root, branch, step, message, &self.turns).await
+    }
+
+    /// The commit to tell by what is new in a branch. It moves along when the branch has
+    /// taken in what the project got since, which is nothing that the branch did.
+    pub async fn starting_point(&self, branch: &BranchPlace) -> Result<String> {
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        work::starting_point(&self.root, branch).await
+    }
+
+    /// What was changed by a commit in a branch. `room`: how long all patches together
+    /// may be.
+    pub async fn changes_of(&self, commit: &str, room: usize) -> Result<Vec<Changed>> {
+        let _turn = self.turns.among_others().await;
+        changes::changes_of(&git::Git::with_our_rules(&self.root), commit, room).await
+    }
+
+    /// What is different in `commit` from an earlier one, in the same way.
+    pub async fn changes_since(
+        &self,
+        earlier: &str,
+        commit: &str,
+        room: usize,
+    ) -> Result<Vec<Changed>> {
+        let _turn = self.turns.among_others().await;
+        let git = Git::with_our_rules(&self.root);
+        changes::changes_since(&git, earlier, commit, room).await
     }
 
     /// What [`Repository::merge`] would result in. Fails if that would fail.
     pub async fn outcome(&self, branch: &BranchPlace) -> Result<Outcome> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.in_branch(&branch.folder).await;
         trial::outcome(&self.root, branch).await
     }
 
     /// Makes a folder with what a merge would result in, to run checks there. Only
     /// one for each branch: one from an earlier time is thrown away.
     pub async fn start_trial(&self, branch: &BranchPlace, joint: &Joint) -> Result<PathBuf> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         trial::start(&self.root, branch, joint).await
     }
 
     /// Throws the folder of a trial away with everything in it.
     pub async fn end_trial(&self, branch: &BranchPlace) -> Result<()> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         trial::end(&self.root, branch).await
     }
 
@@ -239,37 +322,38 @@ impl Repository {
         message: &str,
         onto: Option<&str>,
     ) -> Result<Merged> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         merge::merge(&self.root, branch, message, onto).await
     }
 
     /// Sends a branch to `origin`: to the pull request that it started from, or as a
     /// git branch of its own.
     pub async fn push(&self, branch: &BranchPlace, from: &Base) -> Result<Pushed> {
-        let _turn = self.busy.lock().await;
-        push::push(branch, from).await
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        push::push(branch, from, &self.turns).await
     }
 
     /// Removes the folder of a step. What is not in the branch is committed and stays
     /// in the git branch of the step. If there is nothing of that kind, the git
     /// branch goes too.
     pub async fn remove_step(&self, branch: &BranchPlace, step: &StepPlace) -> Result<()> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         remove::remove_step(&self.root, branch, step).await
     }
 
     /// Removes a folder of a step or a branch in which everything is committed. Says
     /// no, and changes nothing, if there is no such folder or it holds more than that.
-    /// Its git branch stays, unless all of it is in what the project has checked out.
+    /// Its git branch stays, unless all of it is in what the project has checked out. A
+    /// copy goes with whatever is in it.
     pub async fn remove_if_saved(&self, folder: &Path) -> Result<bool> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         remove::remove_if_saved(&self.root, folder).await
     }
 
     /// Removes the folder of a branch. Its git branch goes too if all of it is in
     /// the one that it came from.
     pub async fn remove_branch(&self, branch: &BranchPlace) -> Result<()> {
-        let _turn = self.busy.lock().await;
+        let _turn = self.turns.alone().await;
         remove::remove_branch(&self.root, branch).await
     }
 }

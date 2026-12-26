@@ -18,6 +18,7 @@ fn limit(name: &str, used_percent: u8) -> Limit {
         name: name.into(),
         used_percent,
         resets_ms: None,
+        only_models: Vec::new(),
     }
 }
 
@@ -119,7 +120,7 @@ fn it_reads_as_who_on_what() {
 
 #[test]
 fn what_does_not_suit_the_role_comes_last_with_the_reason() {
-    let question = question(Role::Reviewer, saved("reviewer", None, None));
+    let question = question(Role::Reader, saved("reviewer", None, None));
     let entries = question.entries(Aspect::Agent, "");
     assert_eq!(
         labels(&entries),

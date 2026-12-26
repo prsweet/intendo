@@ -16,7 +16,7 @@ pub use cli::{AgentCli, installed, known_agents};
 pub use hook::{Hook, answer_hook, read_hook};
 pub use models::{Offer, offer};
 pub use spent::{Conversation, conversations, note_conversation, spent};
-pub use start::{Assignment, Start, ToolServer, is_suited, start};
+pub use start::{Assignment, Start, ToolServer, is_suited, rules_path, start};
 
 const MAX_AGENT_NAME_LEN: usize = 32;
 // After `t` and a first digit 1-9, herdr-core ids use these 30 characters.

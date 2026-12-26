@@ -52,6 +52,7 @@ struct StepFields {
 enum Does {
     Write,
     Review,
+    Test,
     Read,
 }
 
@@ -130,6 +131,7 @@ impl TryFrom<StepFields> for StepDraft {
         let kind = match (step.does, step.check, step.reviews) {
             (Does::Write, check, None) => StepKind::Write { check },
             (Does::Review, None, Some(reviews)) => StepKind::Review { reviews },
+            (Does::Test, None, None) => StepKind::Test,
             (Does::Read, None, None) => StepKind::Read,
             (Does::Review, _, None) => {
                 bail!("the step `{id}` is a review: name the step that it `reviews`")
@@ -157,6 +159,7 @@ impl From<&StepDraft> for StepFields {
         let (does, check, reviews) = match &step.kind {
             StepKind::Write { check } => (Does::Write, check.clone(), None),
             StepKind::Review { reviews } => (Does::Review, None, Some(reviews.clone())),
+            StepKind::Test => (Does::Test, None, None),
             StepKind::Read => (Does::Read, None, None),
         };
         Self {

@@ -1,6 +1,8 @@
-//! The rows for the project manager and the branches of a project.
+//! The rows for the project manager of a project and what is done for it.
 
-use agent_hub_client::{Agent, Branch, BranchState, Plan, PlanState, ProjectState, StepState};
+use agent_hub_client::{
+    Agent, Branch, BranchState, OpenTryOut, Plan, PlanState, ProjectState, StepState,
+};
 use agent_hub_store::{merging_in_words, need_in_words};
 
 use super::*;
@@ -9,6 +11,7 @@ pub(super) struct TreeRow {
     pub(super) opens: Opens,
     pub(super) text: RowText,
     pub(super) standing: Option<Standing>,
+    pub(super) depth: usize,
 }
 
 pub(super) fn rows(state: &ProjectState) -> Vec<TreeRow> {
@@ -16,8 +19,32 @@ pub(super) fn rows(state: &ProjectState) -> Vec<TreeRow> {
         opens: Opens::Branch(plan.id, branch.id.clone()),
         text: RowText::new(branch.title.clone(), detail(plan, branch, state)),
         standing: Some(branch.standing(plan.id, &state.agents)),
+        depth: 1,
     });
-    std::iter::once(manager(state)).chain(branches).collect()
+    let try_outs = state.try_outs.iter().map(|it| try_out(it, state));
+    let below = try_outs.chain(branches);
+    std::iter::once(manager(state)).chain(below).collect()
+}
+
+/// Somebody finds out whether something is so.
+fn try_out(try_out: &OpenTryOut, state: &ProjectState) -> TreeRow {
+    let runner = state.runner(try_out.id);
+    let need = runner.and_then(need_in_words).map(capitalized);
+    let (detail, standing) = match (runner, need) {
+        (_, Some(need)) => (need, Standing::NeedsYou),
+        (Some(_), None) => ("Being tried out".into(), Standing::Working),
+        (None, None) => ("Will be tried out".into(), Standing::Waiting),
+    };
+    TreeRow {
+        opens: Opens::TryOut {
+            id: try_out.id,
+            runner: runner.map(|runner| runner.address.clone()),
+        },
+        // They are for the agents, and only noise in a row.
+        text: RowText::new(try_out.claim.replace('`', ""), Some(detail)),
+        standing: Some(standing),
+        depth: 1,
+    }
 }
 
 /// Those that have a row.
@@ -70,6 +97,7 @@ fn manager(state: &ProjectState) -> TreeRow {
         opens: Opens::ProjectManager,
         text: RowText::new("Project manager", detail),
         standing,
+        depth: 0,
     }
 }
 
@@ -173,19 +201,18 @@ mod tests {
     fn state(state: PlanState, branches: Vec<Branch>) -> ProjectState {
         ProjectState {
             plans: vec![Plan {
-                id: PlanId(3),
-                project: "app".into(),
-                title: "Everything".into(),
-                by: Party {
-                    address: None,
-                    name: "manager".into(),
-                },
-                proposed_ms: 0,
                 state,
-                branches,
-                change: None,
-                why_team: String::new(),
-                used: Vec::new(),
+                ..Plan::new(
+                    PlanId(3),
+                    "app".into(),
+                    "Everything".into(),
+                    Party {
+                        address: None,
+                        name: "manager".into(),
+                    },
+                    0,
+                    branches,
+                )
             }],
             ..ProjectState::default()
         }
@@ -241,6 +268,56 @@ mod tests {
     }
 
     #[test]
+    fn what_is_tried_out_is_below_the_manager_until_it_is_known() {
+        let mut state = ProjectState {
+            try_outs: vec![OpenTryOut {
+                id: PlanId(3),
+                claim: "The cart adds up".into(),
+            }],
+            ..ProjectState::default()
+        };
+        let row = |detail: &str, standing| {
+            let name = "The cart adds up".to_owned();
+            (name, detail.to_owned(), Some(standing))
+        };
+        assert_eq!(
+            shown(&state)[1..],
+            [row("Will be tried out", Standing::Waiting)]
+        );
+        let ids = |state: &ProjectState| {
+            let rows = rows(state).into_iter();
+            rows.map(|row| row.opens.id()).collect::<Vec<_>>()
+        };
+        let before = ids(&state);
+        assert_eq!(before, ["manager", "try-out-3"]);
+        state.agents.push(Agent {
+            address: "t4".into(),
+            seat: Some(Seat::Employee {
+                plan: PlanId(3),
+                branch: BranchId("try-out".into()),
+                step: StepId("runner".into()),
+            }),
+            status: AgentStatus::Working,
+            ..Agent::default()
+        });
+        assert_eq!(
+            shown(&state)[1..],
+            [row("Being tried out", Standing::Working)]
+        );
+        assert_eq!(ids(&state), before);
+        let opens = Opens::TryOut {
+            id: PlanId(3),
+            runner: Some("t4".into()),
+        };
+        assert_eq!(rows(&state)[1].opens, opens);
+        state.agents[0].status = AgentStatus::NeedsUser(Need::Screen);
+        assert_eq!(
+            shown(&state)[1..],
+            [row("Asks something", Standing::NeedsYou)]
+        );
+    }
+
+    #[test]
     fn a_branch_says_how_far_it_is_and_what_is_in_its_way() {
         let mut first = branch("a", 2, &[]);
         let mut failed = first.clone();
@@ -250,12 +327,7 @@ mod tests {
             commit: None,
         };
         let set = |step: &mut Step, state| step.state = state;
-        set(
-            &mut first.steps[0],
-            StepState::Done {
-                answer: "ok".into(),
-            },
-        );
+        set(&mut first.steps[0], StepState::done("ok"));
         failed.id = BranchId("c".into());
         failed.title = "Branch c".into();
         set(

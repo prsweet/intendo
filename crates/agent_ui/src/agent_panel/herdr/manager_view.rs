@@ -204,6 +204,14 @@ impl AgentPanel {
         self.open_file_at(path, window, cx);
     }
 
+    pub(super) fn open_project_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(files) = self.project_files(cx) else {
+            return;
+        };
+        let path = cx.background_spawn(async move { files.await?.project_memory_path() });
+        self.open_file_at(path, window, cx);
+    }
+
     fn close_chart(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.herdr.manager.chart = Chart::Closed;
         self.show_manager(window, cx);

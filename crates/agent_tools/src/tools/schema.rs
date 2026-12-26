@@ -9,10 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value};
 
 /// What somebody in a plan is started for.
-pub const PLAN_ROLES: [Role; 4] = [
+pub const PLAN_ROLES: [Role; 5] = [
     Role::BranchManager,
     Role::Writer,
     Role::Reviewer,
+    Role::Tester,
     Role::Reader,
 ];
 
@@ -86,6 +87,20 @@ pub fn schema_of<T: JsonSchema>(choices: &Choices) -> Value {
         choices.clone().transform(schema);
     }
     schema
+}
+
+pub fn without_descriptions(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            // A field of ours that is called so has a schema there, not text.
+            if fields.get("description").is_some_and(Value::is_string) {
+                fields.remove("description");
+            }
+            fields.values_mut().for_each(without_descriptions);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_descriptions),
+        _ => {}
+    }
 }
 
 /// Everything that is wrong with an input, and where.

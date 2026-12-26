@@ -62,7 +62,7 @@ async fn wanted(root: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)?;
     }

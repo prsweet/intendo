@@ -1,9 +1,12 @@
 //! One test for each thing that `docs/intendo/architecture.md` says about how a plan
 //! runs and what agents are told, where no other test says it.
 
-use agent_hub_client::{AskManager, DecideStep, NewAgent, StepDecision, Tell};
+use agent_hub_client::{
+    About, AskManager, DecideStep, NewAgent, Remember, Seat, StepDecision, Tell,
+};
 
 use super::*;
+use crate::core::seats::{HUB_LABEL, SEAT_LABEL};
 
 fn ask(world: &mut World, from: &str, question: &str) {
     let ask = AskManager {
@@ -28,7 +31,7 @@ fn tell(world: &mut World, from: &str, to: &str, message: &str) {
 }
 
 /// One approved branch.
-fn approved(manager: bool, steps: Vec<StepDraft>) -> (World, PlanId) {
+pub(super) fn approved(manager: bool, steps: Vec<StepDraft>) -> (World, PlanId) {
     let mut world = World::new();
     let plan = world
         .propose(vec![branch("pr-1", manager, steps)])
@@ -135,27 +138,6 @@ fn no_more_employees_than_the_limit_work_at_once() {
 }
 
 #[test]
-fn a_reviewer_works_where_the_writer_does_and_a_reader_in_the_branch() {
-    let steps = vec![
-        step("look-around", StepKind::Read, &[]),
-        writes("api", None),
-        reviews("look", "api"),
-    ];
-    let (mut world, _) = approved(false, steps);
-    world.finish("pr-1-api", "done", None).expect("finish");
-    let directory = |name: &str| {
-        let launches = world.launches.iter();
-        let mut launches = launches.filter(|(_, it)| it.name.as_deref() == Some(name));
-        launches.next().and_then(|(_, it)| it.directory.clone())
-    };
-    assert_eq!(directory("pr-1-look"), directory("pr-1-api"));
-    assert_eq!(
-        directory("pr-1-look-around"),
-        Some("/worktrees/pr-1/branch".into())
-    );
-}
-
-#[test]
 fn a_branch_that_moved_during_the_review_is_brought_in_and_checked_again() {
     let steps = vec![writes("api", Some("true")), reviews("look", "api")];
     let (mut world, plan) = approved(false, steps);
@@ -201,7 +183,7 @@ fn everything_that_reviews_found_comes_back_at_once_and_the_same_reviewers_look_
     world.finish("pr-1-api", "fixed", None).expect("finish");
     assert_eq!(world.started().len(), started, "nobody new");
     let reviewer = world.address_of("pr-1-look");
-    assert!(world.typed_to(&reviewer).contains("Look at it again"));
+    assert!(world.typed_to(&reviewer).contains("The work was changed"));
 }
 
 #[test]
@@ -233,7 +215,7 @@ fn a_change_that_leaves_out_a_managers_steps_keeps_them_and_a_new_goal_makes_it_
 }
 
 #[test]
-fn after_a_conflict_the_next_writer_gets_both_versions() {
+fn after_a_conflict_whoever_wrote_last_gets_both_versions() {
     let (mut world, plan) = approved(true, vec![writes("api", None)]);
     world.finish("pr-1-api", "done", None).expect("finish");
     world.finish("pr-1", "all there", None).expect("finish");
@@ -243,27 +225,73 @@ fn after_a_conflict_the_next_writer_gets_both_versions() {
     world
         .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
         .expect("send back");
-    let manager = world.address_of("pr-1");
-    let told = world.typed_to(&manager);
+    let told = world.message_of("pr-1-api");
     assert!(
         told.contains("Please sort it out") && told.contains("cart.rs"),
         "{told}"
     );
-    let steps = ChangeBranch {
-        steps: vec![writes("api", None), writes("join", None)],
-        why: "Both changed cart.rs".into(),
-    };
-    let caller = Caller::Agent(manager);
-    world
-        .core
-        .change_branch(&caller, steps, world.now_ms)
-        .expect("plan");
-    world.settle();
     let brought_in = world.jobs.iter().rev().find_map(|job| match job {
-        Job::StartStep { id, bring_in, .. } if id == "join" => bring_in.clone(),
+        Job::StartStep { bring_in, .. } => bring_in.clone(),
         _ => None,
     });
     assert_eq!(brought_in.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_branch_that_was_not_refused_goes_back_to_its_manager() {
+    let (mut world, plan) = approved(true, vec![writes("api", None)]);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    world.finish("pr-1", "all there", None).expect("finish");
+    let started = world.started().len();
+    let note = "Handle empty carts".into();
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
+        .expect("send back");
+    let manager = world.address_of("pr-1");
+    assert!(world.typed_to(&manager).contains("Handle empty carts"));
+    assert_eq!(
+        world.started().len(),
+        started,
+        "it plans what has to be done"
+    );
+}
+
+#[test]
+fn managers_are_shown_what_was_changed_and_each_change_once() {
+    let (mut world, plan) = approved(true, vec![writes("api", None)]);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let manager = world.address_of("pr-1");
+    let shown = "// Do api";
+    assert!(
+        world.typed_to(&manager).contains(shown),
+        "{}",
+        world.typed_to(&manager)
+    );
+    assert!(!world.typed_to(USER_AGENT).contains(shown));
+    world.finish("pr-1", "all there", None).expect("finish");
+    assert!(world.typed_to(USER_AGENT).contains(shown));
+
+    let more = ChangeBranch {
+        steps: vec![writes("api", None), writes("docs", None)],
+        why: "It has to be explained".into(),
+    };
+    let caller = Caller::Agent(manager.clone());
+    world
+        .core
+        .change_branch(&caller, more, world.now_ms)
+        .expect("plan");
+    world.settle();
+    world.finish("pr-1-docs", "done", None).expect("finish");
+    world.finish("pr-1", "all there", None).expect("finish");
+    assert!(matches!(
+        world.state(plan, "pr-1"),
+        BranchState::Ready { .. }
+    ));
+    for address in [manager.as_str(), USER_AGENT] {
+        let told = world.typed_to(address);
+        assert_eq!(told.matches(shown).count(), 1, "{told}");
+        assert_eq!(told.matches("// Do docs").count(), 1, "{told}");
+    }
 }
 
 #[test]
@@ -431,6 +459,189 @@ fn a_reviewer_hears_what_the_manager_told_the_writer() {
     world.finish("pr-1-api", "done", None).expect("finish");
     let reviewer = world.address_of("pr-1-look");
     assert!(world.typed_to(&reviewer).contains("That case can wait"));
+}
+
+fn remember(world: &mut World, who: &str, fact: &str) {
+    let remember = Remember {
+        fact: fact.into(),
+        about: About::Branch,
+    };
+    let caller = Caller::Agent(world.address_of(who));
+    world.core.remember(&caller, &remember).expect("a note");
+    world.settle();
+}
+
+pub(super) fn recall(world: &World, address: &str) -> String {
+    let caller = Caller::Agent(address.into());
+    world.core.recall(&caller).expect("recall").join("\n\n")
+}
+
+#[test]
+fn whoever_starts_on_a_branch_is_told_its_notes() {
+    let steps = vec![writes("api", None), reviews("look", "api")];
+    let (mut world, plan) = approved(true, steps);
+    let before = world.message_of("pr-1-api");
+    assert!(!before.contains("What holds on this branch"), "{before}");
+
+    remember(&mut world, "pr-1", "The user wants no new packages");
+    remember(&mut world, "pr-1-api", "The old parser can't be reused");
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let reviewer = world.message_of("pr-1-look");
+    assert!(
+        reviewer.contains("\n- The user wants no new packages\n- The old parser can't be reused"),
+        "{reviewer}"
+    );
+
+    // A change of the plan is about something else.
+    world.change(plan, vec![branch("pr-1", true, vec![])]);
+    let branch = &world.core.plan(plan).expect("plan").branches[0];
+    assert_eq!(branch.notes.len(), 2);
+}
+
+#[test]
+fn whoever_proposed_hears_what_was_decided_on_a_branch_and_what_intendo_did_with_it() {
+    let (mut world, _) = approved(true, vec![writes("api", Some("run-it"))]);
+    remember(&mut world, "pr-1", "The user wants prices in cents");
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let done = "Intendo has committed all of this into the branch. It ran `run-it` on it";
+    let manager = world.typed_to(&world.address_of("pr-1"));
+    assert!(manager.contains(done), "{manager}");
+
+    world.finish("pr-1", "all there", None).expect("finish");
+    let manager = recall(&world, &world.address_of("pr-1"));
+    assert!(manager.contains(done), "{manager}");
+    let above = world.typed_to(USER_AGENT);
+    let notes =
+        "and is kept there. If two of these differ, the later one counts:\n- The user wants";
+    for needed in [done, notes, "/worktrees/pr-1/"] {
+        assert!(above.contains(needed), "{needed} is not in: {above}");
+    }
+}
+
+/// An agent finds out that its task is gone by looking for the words that it began with.
+#[test]
+fn the_rules_name_the_words_that_a_task_begins_with() {
+    let (world, _) = approved(true, vec![writes("api", None)]);
+    let employees = [Role::Writer, Role::Reviewer, Role::Tester, Role::Reader];
+    for (name, begins, roles) in [
+        ("pr-1-api", "Your step:", &employees[..]),
+        ("pr-1", "You manage branch", &[Role::BranchManager]),
+    ] {
+        let task = recall(&world, &world.address_of(name));
+        assert!(task.starts_with(begins), "{task}");
+        for role in roles {
+            let named = format!("begins with \"{begins}\"");
+            assert!(role.instructions().contains(&named), "{role:?}");
+        }
+    }
+}
+
+/// Makes the agent that proposes the plans the manager of the project.
+fn appoint_the_proposer(world: &mut World) {
+    let project = Project::of(Path::new(ROOT)).id().to_owned();
+    let hub = world.core.hub.id.clone();
+    world.core.hub.managers.insert(project, USER_AGENT.into());
+    let seat = serde_json::to_string(&Seat::ProjectManager).expect("a label");
+    let terminal = world.core.terminals.get_mut(USER_AGENT);
+    let labels = &mut terminal.expect("the proposer").record.labels;
+    labels.insert(HUB_LABEL.into(), hub);
+    labels.insert(SEAT_LABEL.into(), seat);
+}
+
+#[test]
+fn whoever_gets_work_back_is_told_who_wants_that() {
+    let (mut world, plan) = approved(true, vec![writes("api", None)]);
+    appoint_the_proposer(&mut world);
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let back = || DecideStep {
+        plan,
+        branch: BranchId("pr-1".into()),
+        step: StepId("api".into()),
+        decision: StepDecision::SendBack {
+            note: "Shorter".into(),
+        },
+    };
+    let manager = world.address_of("pr-1");
+    let caller = Caller::Agent(manager.clone());
+    let decided = world.core.decide_step(&caller, back(), world.now_ms);
+    decided.expect("send back");
+    world.settle();
+    let writer = world.message_of("pr-1-api");
+    let by_manager = "Your step is sent back by pr-1, not by the user:\nShorter";
+    assert!(writer.contains(by_manager), "{writer}");
+
+    world.finish("pr-1-api", "done", None).expect("finish");
+    world.finish("pr-1", "all there", None).expect("finish");
+    let back = |note: &str| DecideBranch {
+        plan,
+        branch: BranchId("pr-1".into()),
+        decision: BranchDecision::SendBack { note: note.into() },
+    };
+    let above = Caller::Agent(USER_AGENT.into());
+    for (caller, note) in [(above, "Faster"), (Caller::Editor, "Slower")] {
+        let decided = world.core.decide_branch(&caller, back(note), world.now_ms);
+        decided.expect("send back");
+        world.settle();
+    }
+    let told = world.typed_to(&manager);
+    assert!(told.contains(", not by the user:\nFaster"), "{told}");
+    assert!(
+        told.contains("sent back to you by the user:\nSlower"),
+        "{told}"
+    );
+}
+
+#[test]
+fn an_agent_whose_conversation_was_shortened_is_told_everything_again() {
+    let steps = vec![writes("api", Some("run-it")), reviews("look", "api")];
+    let (mut world, plan) = approved(true, steps);
+    tell(&mut world, "pr-1", "api", "Leave the cache files alone");
+    world.checks.push_back(Err("no tests found".into()));
+    world.finish("pr-1-api", "done", None).expect("finish");
+    remember(&mut world, "pr-1", "The user wants no new packages");
+
+    let writer = world.address_of("pr-1-api");
+    let typed_before = world.typed.len();
+    let told = recall(&world, &writer);
+    for needed in [
+        "The task of api",
+        "Make it work",
+        "Leave the cache files alone",
+        "no tests found",
+        "The user wants no new packages",
+    ] {
+        assert!(told.contains(needed), "{needed} is not in: {told}");
+    }
+    assert!(!told.contains("You have handed in"), "{told}");
+    world.settle();
+    assert_eq!(world.typed.len(), typed_before, "it only looks");
+
+    world.finish("pr-1-api", "done", None).expect("finish");
+    let told = recall(&world, &writer);
+    assert!(told.contains("You have handed in your work"), "{told}");
+
+    let manager = recall(&world, &world.address_of("pr-1"));
+    assert!(manager.contains("You manage branch `pr-1`"), "{manager}");
+    assert!(manager.contains("`check_branch`"), "{manager}");
+
+    let above = recall(&world, USER_AGENT);
+    assert!(
+        above.contains(&format!("You proposed plan {plan}, \"Orders\"")),
+        "{above}"
+    );
+}
+
+#[test]
+fn whoever_takes_over_is_told_what_the_one_before_was() {
+    let (mut world, _) = approved(true, vec![writes("api", None)]);
+    tell(&mut world, "pr-1", "api", "Leave the cache files alone");
+    let first = world.address_of("pr-1-api");
+    world.core.terminal_ended(&first, End::Lost, world.now_ms);
+    world.settle();
+    assert_ne!(world.address_of("pr-1-api"), first);
+    let told = world.message_of("pr-1-api");
+    assert!(told.contains("Somebody began this before you"), "{told}");
+    assert!(told.contains("Leave the cache files alone"), "{told}");
 }
 
 #[test]

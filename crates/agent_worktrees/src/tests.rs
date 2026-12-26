@@ -6,6 +6,7 @@ mod trying;
 mod working;
 
 use std::fs;
+use std::time::Duration;
 
 use smol::block_on;
 use tempfile::TempDir;
@@ -57,7 +58,7 @@ impl Project {
     }
 
     fn step(&self, branch: &BranchPlace, id: &str) -> StepPlace {
-        block_on(self.repository.start_step(branch, id)).unwrap()
+        block_on(self.repository.start_step(branch, id, None)).unwrap()
     }
 
     fn commit(&self, folder: &Path, message: &str) -> bool {
@@ -95,6 +96,19 @@ impl Project {
     fn git_branches(&self) -> String {
         let format = "--format=%(refname:lstrip=2)";
         git(self.root(), &["for-each-ref", format, "refs/heads"])
+    }
+
+    /// Waits until nothing is left among the folders of the branches, as they are deleted
+    /// in the background.
+    fn has_no_folders(&self) -> bool {
+        let is_empty = || fs::read_dir(self.worktrees()).unwrap().next().is_none();
+        (0..500).any(|_| {
+            let is_empty = is_empty();
+            if !is_empty {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            is_empty
+        })
     }
 
     fn is_clean(&self) -> bool {
@@ -221,7 +235,36 @@ fn a_plan_with_two_writers_ends_in_a_clean_project() {
     assert_eq!(titles(project.root(), "main"), ["Merge it", "First"]);
     assert_eq!(project.git_branches(), "main");
     assert!(project.is_clean());
-    assert_eq!(fs::read_dir(project.worktrees()).unwrap().count(), 0);
+    assert!(project.has_no_folders());
+}
+
+#[test]
+fn many_branches_go_their_way_at_the_same_time() {
+    let project = Project::new();
+    let names = (1..=8).map(|number| format!("pr-{number}"));
+    let branches = names.map(|name| project.branch(&name)).collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        for branch in &branches {
+            let project = &project;
+            scope.spawn(move || {
+                let name = branch.git_branch.replace('/', "-");
+                for number in 1..=3 {
+                    let (id, file) = (format!("step-{number}"), format!("{name}-{number}.txt"));
+                    project.do_step(branch, &id, &file, &name);
+                }
+                let title = ["The step-3", "The step-2", "The step-1", "First"];
+                assert_eq!(titles(&branch.folder, "HEAD"), title);
+            });
+        }
+    });
+    for branch in &branches {
+        assert!(matches!(project.merge(branch).unwrap(), Merged::Done(_)));
+        block_on(project.repository.remove_branch(branch)).unwrap();
+    }
+    assert_eq!(project.git_branches(), "main");
+    assert_eq!(fs::read_dir(project.root()).unwrap().count(), 3 + 8 * 3);
+    assert!(project.is_clean());
+    assert!(project.has_no_folders());
 }
 
 #[test]

@@ -142,7 +142,7 @@ fn a_branch_is_merged_wherever_it_came_from() {
     assert_eq!(read(&elsewhere, "new.txt"), "new");
     assert_eq!(head(root), before);
     assert_eq!(git(root, &["worktree", "list"]).lines().count(), 2);
-    assert_eq!(fs::read_dir(project.worktrees()).unwrap().count(), 0);
+    assert!(project.has_no_folders());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! What is not allowed, and the words that say so.
 
 use agent_hub_client::{
-    AnswerPermission, AskManager, AskPermission, NewAgent, Remember, StartManager, Tell,
+    About, AnswerPermission, AskManager, AskPermission, NewAgent, Remember, StartManager, Tell,
 };
 use anyhow::Result;
 
@@ -38,7 +38,7 @@ fn an_answer_has_to_say_something_and_only_a_review_has_a_verdict() {
     );
     assert_refused(
         finish(&mut world, "pr-1-api", "done", Some(Verdict::Good)),
-        "only a review has a verdict",
+        "only a review or a test has a verdict",
     );
     finish(&mut world, "pr-1-api", "done", None).expect("finish");
     world.settle();
@@ -48,7 +48,7 @@ fn an_answer_has_to_say_something_and_only_a_review_has_a_verdict() {
     );
     assert_refused(
         finish(&mut world, "pr-1-look", "fine", None),
-        "a review needs a verdict",
+        "your step needs a verdict",
     );
     assert_refused(
         finish(&mut world, "pr-1", "all there", None),
@@ -402,10 +402,32 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
             .answer_permission(&Caller::Editor, answer, world.now_ms),
         "nothing waits for that answer any more",
     );
-    let fact = Remember { fact: " ".into() };
+    let fact = |fact: &str| Remember {
+        fact: fact.into(),
+        about: About::Branch,
+    };
     assert_refused(
-        world.core.memory_of(&writer, &fact),
+        world.core.remember(&writer, &fact(" ")),
         "there is nothing to remember",
+    );
+    assert_refused(
+        world.core.remember(&writer, &fact(&"a".repeat(401))),
+        "that is 401 characters long",
+    );
+    for number in 0..30 {
+        let kept = world
+            .core
+            .remember(&writer, &fact(&format!("Fact {number}")));
+        kept.expect("a note");
+    }
+    // It is there already, so it takes no room.
+    world
+        .core
+        .remember(&writer, &fact("Fact  7"))
+        .expect("the same note");
+    assert_refused(
+        world.core.remember(&writer, &fact("One more")),
+        "this branch has 30 notes already",
     );
     let start = StartManager {
         directory: ROOT.into(),

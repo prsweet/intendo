@@ -9,7 +9,7 @@ use crate::shell::command_line;
 use crate::start::git_directories;
 use crate::{
     AgentCli, Assignment, Hook, Offer, Start, ToolServer, answer_hook, is_suited, known_agents,
-    read_hook, start,
+    read_hook, rules_path, start,
 };
 
 fn cli(id: &str) -> &'static AgentCli {
@@ -205,7 +205,7 @@ fn claude_asks_the_user_and_passes_the_answer_on() {
     let allowed = answer_hook(claude, Some(true)).expect("an answer");
     assert!(allowed.contains(r#""behavior":"allow""#), "{allowed}");
     assert_eq!(answer_hook(claude, None).expect("no decision"), "");
-    let refused = read_hook(claude, Some(Role::Reviewer), question).expect("decided");
+    let refused = read_hook(claude, Some(Role::Reader), question).expect("decided");
     assert!(matches!(refused, Hook::Decided(answer) if answer.contains("deny")));
 }
 
@@ -225,16 +225,16 @@ fn antigravity_is_held_back_by_its_hook() {
     let write = json!({ "name": "write_file" });
     let subagent = json!({ "name": "invoke_subagent" });
 
-    let reviewer = Some(Role::Reviewer);
-    assert!(decision(reviewer, run(false)));
-    assert!(!decision(reviewer, run(true)));
-    assert!(!decision(reviewer, write.clone()));
-    assert!(!decision(reviewer, subagent));
-    assert!(!decision(reviewer, server("github")));
-    assert!(decision(reviewer, server("intendo_intendo")));
-    assert!(decision(reviewer, json!({ "name": "read_file" })));
+    let reader = Some(Role::Reader);
+    assert!(decision(reader, run(false)));
+    assert!(!decision(reader, run(true)));
+    assert!(!decision(reader, write.clone()));
+    assert!(!decision(reader, subagent));
+    assert!(!decision(reader, server("github")));
+    assert!(decision(reader, server("intendo_intendo")));
+    assert!(decision(reader, json!({ "name": "read_file" })));
     assert!(!decision(Some(Role::ProjectManager), run(false)));
-    for role in [None, Some(Role::Writer)] {
+    for role in [None, Some(Role::Writer), Some(Role::Tester)] {
         assert!(decision(role, write.clone()));
         assert!(decision(role, server("github")));
         assert!(!decision(role, server("intendo")));
@@ -277,7 +277,7 @@ fn claude_says_what_it_offers_and_what_is_left() {
         &[concat!(
             r#"{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-opus-5-6","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","description":"For complex work","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"haiku","displayName":"Haiku 5.5"}],"account":{"email":"someone@example.com","subscriptionType":"Claude Pro"}}}}"#,
             "\n",
-            r#"{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"rate_limits":{"five_hour":{"utilization":19.9,"resets_at":"2026-12-26T02:30:00+00:00"},"seven_day":{"utilization":39,"resets_at":null},"seven_day_opus":null}}}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"rate_limits":{"five_hour":{"utilization":19.9,"resets_at":"2026-12-26T02:30:00+00:00"},"seven_day":{"utilization":39,"resets_at":null},"seven_day_opus":{"utilization":100,"resets_at":null}}}}}"#,
         )],
     );
     let names = offer
@@ -298,11 +298,19 @@ fn claude_says_what_it_offers_and_what_is_left() {
                 name: "5 hours".into(),
                 used_percent: 19,
                 resets_ms: Some(1_798_252_200_000),
+                only_models: Vec::new(),
             },
             Limit {
                 name: "week".into(),
                 used_percent: 39,
                 resets_ms: None,
+                only_models: Vec::new(),
+            },
+            Limit {
+                name: "week of Opus".into(),
+                used_percent: 100,
+                resets_ms: None,
+                only_models: vec!["opus".into()],
             },
         ]
     );
@@ -353,6 +361,7 @@ fn the_efforts_of_antigravity_belong_to_one_model() {
         ]
     );
     let limits = offer.account.expect("an account").limits;
+    assert_eq!(limits[0].only_models, ["gemini"]);
     let used = limits.iter().map(|it| (it.name.as_str(), it.used_percent));
     assert_eq!(used.collect::<Vec<_>>(), [("week", 29), ("5 hours", 35)]);
 }
@@ -447,7 +456,7 @@ fn antigravity_is_never_given_one_denied_path_inside_another() {
         (&step, vec![step.clone(), project.join(".git")]),
         (&project, vec![project.clone()]),
     ] {
-        let mut assignment = assignment(cli("agy"), Some(Role::Reviewer), &tools);
+        let mut assignment = assignment(cli("agy"), Some(Role::Reader), &tools);
         assignment.folder = folder;
         assignment.project = &project;
         let start = antigravity::line(&assignment, false).expect("a start");
@@ -549,35 +558,22 @@ fn a_manager_reads_the_folders_of_its_branches_and_no_more() {
         (Role::ProjectManager, "Read(//trees/**)"),
         (Role::BranchManager, "Read(//trees/discount/**)"),
     ] {
-        assert_eq!(
-            claude(role)["permissions"],
-            json!({ "allow": [rule, "Read(//tmp/session/instructions.md)"] }),
-        );
+        assert_eq!(claude(role)["permissions"], json!({ "allow": [rule] }),);
     }
 }
 
 #[test]
-fn whoever_has_rules_gets_them_again_in_an_old_conversation() {
+fn the_rules_of_every_agent_are_kept_where_our_tools_find_them() {
     let tools = tools();
-    for role in roles() {
-        let claude = started(&assignment(cli("claude"), role, &tools));
-        let codex = started(&assignment(cli("codex"), role, &tools));
-        let told = |start: &Start| {
-            let mut files = start.files.iter();
-            let file = files.find(|(path, _)| path.ends_with("instructions-again.md"));
-            file.is_some_and(|(_, told)| told.contains("Follow the rules."))
-        };
-        assert_eq!(told(&claude), role.is_some(), "{role:?}");
-        assert_eq!(told(&codex), role.is_some(), "{role:?}");
-        // Without a line that says so, nobody would read the file.
-        let hooked = claude.files.iter().any(|(_, text)| {
-            text.contains("resume|fork") && text.contains("cat /tmp/session/instructions-again.md")
-        });
-        assert_eq!(hooked, role.is_some(), "{role:?}");
-        assert_eq!(
-            codex.line.contains("INTENDO_AGENTS_RULES"),
-            role.is_some(),
-            "{role:?}"
-        );
+    for id in ["claude", "agy", "pi"] {
+        for role in roles().filter(|role| role.is_none_or(|role| is_suited(cli(id), role))) {
+            let start = start(&assignment(cli(id), role, &tools)).expect("a start");
+            let kept = rules_path(Path::new("/tmp/session"));
+            let mut files = start.files.iter().filter(|(path, _)| *path == kept);
+            let rules = files.next().map(|(_, rules)| rules);
+            assert_eq!(rules.is_some(), role.is_some(), "{id} {role:?}");
+            assert!(rules.is_none_or(|rules| rules.contains("Follow the rules.")));
+            assert!(files.next().is_none(), "{id} {role:?} has them twice");
+        }
     }
 }

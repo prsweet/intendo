@@ -3,13 +3,13 @@
 use std::collections::VecDeque;
 
 use agent_hub_client::{
-    AgentChoice, Base, BranchDecision, BranchDraft, BranchId, BranchState, ChangeBranch,
-    ChooseAgent, ChosenAgent, DecideBranch, DecidePlan, Decision, Finish, InstalledCli, PlanState,
-    ProposePlan, Spent, StepDraft, StepId, StepKind, StepState, Verdict,
+    Account, AgentChoice, Base, BranchDecision, BranchDraft, BranchId, BranchState, ChangeBranch,
+    ChooseAgent, ChosenAgent, DecideBranch, DecidePlan, Decision, Finish, InstalledCli, Limit,
+    PlanState, ProposePlan, Spent, StepDraft, StepId, StepKind, StepState, Verdict,
 };
 
 use agent_hub_client::{BranchPlace, Pushed};
-use agent_worktrees::{BroughtIn, StepPlace};
+use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
 use hc_client::{Foreground, TerminalRecord};
 
 use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Merging, Need, StepDecision};
@@ -17,14 +17,17 @@ use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Merging, Need, StepD
 use super::*;
 use crate::folders::Repositories;
 
+mod budget;
 mod changes;
 mod choosing;
+mod judging;
 mod merging;
 mod races;
 mod real;
 mod refusals;
 mod sentences;
 mod straight;
+mod trying;
 
 const ROOT: &str = "/projects/app";
 const USER_AGENT: &str = "t1";
@@ -58,7 +61,13 @@ struct World {
     stopped: Vec<Ticket>,
     /// What every agent has used whenever somebody asks.
     uses: Spent,
+    /// Until when the subscription turns out to be used up once an agent has stopped.
+    limit_found: Option<u64>,
+    /// Whether Herdr knows already what an agent is when it stops.
+    shows_its_program: bool,
 }
+
+const SCREEN: &str = "> do it\n\nThis model is not supported with your account\n";
 
 fn record(root: &str, address: &str, status: &str) -> TerminalRecord {
     TerminalRecord {
@@ -97,6 +106,17 @@ fn writes(id: &str, check: Option<&str>) -> StepDraft {
 fn reviews(id: &str, of: &str) -> StepDraft {
     let reviews = StepId(of.into());
     step(id, StepKind::Review { reviews }, &[])
+}
+
+fn tests(id: &str, after: &[&str]) -> StepDraft {
+    step(id, StepKind::Test, after)
+}
+
+fn changed(name: &str) -> Changed {
+    Changed {
+        file: format!("{name}.rs"),
+        patch: Some(format!("+// {name}")),
+    }
 }
 
 fn branch(id: &str, manager: bool, steps: Vec<StepDraft>) -> BranchDraft {
@@ -168,6 +188,8 @@ impl World {
             held: Vec::new(),
             stopped: Vec::new(),
             uses: Spent::default(),
+            limit_found: None,
+            shows_its_program: true,
         }
     }
 
@@ -201,7 +223,7 @@ impl World {
                 let address = format!("t{}", self.next_terminal);
                 let mut record = record(&self.root, &address, "working");
                 record.name = launch.name.clone();
-                record.foreground = Some(Foreground {
+                record.foreground = self.shows_its_program.then(|| Foreground {
                     name: "claude".into(),
                     argv: vec!["claude".into()],
                     ..Foreground::default()
@@ -232,15 +254,35 @@ impl World {
                 self.core.sent(&address, Sent::In { turn }, now_ms);
                 self.ends_its_turn(&address);
             }
-            Effect::ReadScreen(address) => {
-                let screen = "> do it\n\nThis model is not supported with your account\n";
-                self.core.screen_read(&address, screen.into(), now_ms);
+            Effect::LookWhyStopped { address, cli } => {
+                if let Some(resets_ms) = self.limit_found.filter(|_| cli.is_some()) {
+                    self.use_subscription(100, resets_ms);
+                }
+                self.core.screen_read(&address, SCREEN.into(), now_ms);
             }
+            Effect::ReadScreen(address) => self.core.screen_read(&address, SCREEN.into(), now_ms),
             Effect::ReadUse { start, .. } => self.core.used(start, self.uses),
             Effect::End(address) => self.core.terminal_ended(&address, End::Finished, now_ms),
             Effect::Answer(_, answer) => self.answers.push(answer),
             _ => {}
         }
+    }
+
+    /// How much of the only subscription is used.
+    fn use_subscription(&mut self, used_percent: u8, resets_ms: u64) {
+        let mut clis = self.core.clis.clone();
+        for cli in &mut clis {
+            cli.account = Some(Account {
+                plan: None,
+                limits: vec![Limit {
+                    name: "5 hours".into(),
+                    used_percent,
+                    resets_ms: Some(resets_ms),
+                    only_models: Vec::new(),
+                }],
+            });
+        }
+        self.core.set_clis(clis);
     }
 
     /// Another hub goes on with what the last one saved. What ran outside is lost.
@@ -249,7 +291,7 @@ impl World {
         let terminals = self.core.terminals.values();
         let terminals = terminals.map(|it| it.record.clone()).collect::<Vec<_>>();
         let mut next = Self::at(&self.root, None).core;
-        let hub = SavedHub::new("hub".into());
+        let hub = self.core.hub.clone();
         let mut core = Core::new(vec![], plans, hub, self.now_ms);
         std::mem::swap(&mut core.files, &mut next.files);
         std::mem::swap(&mut core.clis, &mut next.clis);
@@ -298,6 +340,26 @@ impl World {
                 },
                 conflicts: vec![],
             },
+            Job::Copy {
+                id, work, before, ..
+            } => Done::Copied {
+                copy: WorkCopy {
+                    folder: format!("/worktrees/{id}_copy").into(),
+                    commit: format!("of {}, {}", work.display(), self.jobs.len()),
+                    started_from: "abc".into(),
+                },
+                changed: vec![changed("all")],
+                since: before.iter().map(|_| changed("new")).collect(),
+            },
+            Job::CopyProject { folder_name, id } => Done::Copied {
+                copy: WorkCopy {
+                    folder: format!("/worktrees/{folder_name}/{id}_copy").into(),
+                    commit: "abc".into(),
+                    started_from: "abc".into(),
+                },
+                changed: vec![],
+                since: vec![],
+            },
             Job::Commit { .. } => Done::Committed,
             Job::BringIn { .. } => Done::BroughtIn(BroughtIn::NothingNew),
             Job::Check { .. } => {
@@ -308,7 +370,11 @@ impl World {
                 self.moves -= 1;
                 Done::Moved(BroughtIn::Joined)
             }
-            Job::Accept { .. } => Done::Accepted(Some("cab".into())),
+            Job::Accept { message, .. } => Done::Accepted {
+                commit: Some("cab".into()),
+                changed: vec![changed(message)],
+                started_from: "abc".into(),
+            },
             Job::TryMerge { .. } => Done::Tried(self.trials.pop_front().unwrap_or(Trial::Passed {
                 onto: Some("abc".into()),
             })),
@@ -320,9 +386,10 @@ impl World {
                 commit: "def".into(),
                 link: None,
             }),
-            Job::RemoveStep { .. } | Job::RemoveBranch { .. } | Job::RemoveAbandoned { .. } => {
-                Done::Removed
-            }
+            Job::RemoveStep { .. }
+            | Job::RemoveCopy { .. }
+            | Job::RemoveBranch { .. }
+            | Job::RemoveAbandoned { .. } => Done::Removed,
         })
     }
 
@@ -435,12 +502,16 @@ impl World {
         typed.collect::<Vec<_>>().join("\n---\n")
     }
 
-    fn need_of(&mut self, name: &str) -> Option<Need> {
+    fn status_of(&mut self, name: &str) -> AgentStatus {
         let address = self.address_of(name);
         let state = self.core.project_state(Path::new(&self.root));
         let agent = state.agents.iter().find(|agent| agent.address == address);
-        match &agent.expect("the agent").status {
-            AgentStatus::NeedsUser(need) => Some(need.clone()),
+        agent.expect("the agent").status.clone()
+    }
+
+    fn need_of(&mut self, name: &str) -> Option<Need> {
+        match self.status_of(name) {
+            AgentStatus::NeedsUser(need) => Some(need),
             _ => None,
         }
     }

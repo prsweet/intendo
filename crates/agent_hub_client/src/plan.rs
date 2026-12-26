@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, Party, Role, Spent};
+use crate::{Agent, AgentStatus, Budget, Party, Role, Spent};
 
 /// Counts up across all projects, so agents and people can say "plan 3".
 #[derive(
@@ -143,6 +143,8 @@ pub struct Plan {
     /// What each agent used for it, as far as their CLIs say.
     #[serde(default)]
     pub used: Vec<Used>,
+    #[serde(default)]
+    pub budget: Budget,
 }
 
 /// What one start of an agent used for a plan. Whoever has to begin anew in a seat is
@@ -263,11 +265,24 @@ pub enum StepKind {
         #[serde(default)]
         check: Option<String>,
     },
-    /// Reads what another step made, and says whether it is good. If it is not,
-    /// it goes back to whoever made it.
+    /// Judges what another step made, before that goes into the branch. If it is not
+    /// good, it goes back to whoever made it.
     Review { reviews: StepId },
+    /// Uses what is in the branch as its user would, and says whether it works. If it
+    /// does not, the manager of the branch decides what to do about it. Without one, it
+    /// goes back to whoever wrote last.
+    Test,
     /// Reads the branch and answers. It changes nothing.
     Read,
+}
+
+impl StepKind {
+    pub fn check(&self) -> Option<&str> {
+        match self {
+            Self::Write { check } => check.as_deref(),
+            Self::Review { .. } | Self::Test | Self::Read => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +292,10 @@ pub struct Branch {
     pub goal: String,
     #[serde(default)]
     pub staffing: Option<String>,
+    /// What everybody on it goes by besides the goal, the newest last: decisions of the
+    /// user, and what was tried and does not work. Agents keep them with [`Remember`].
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub manager: Option<BranchManager>,
     pub steps: Vec<Step>,
     pub after: Vec<BranchId>,
@@ -323,7 +342,8 @@ pub struct BranchPlace {
     pub folder: PathBuf,
     /// Such as `intendo/pr-1`.
     pub git_branch: String,
-    /// The commit it started from, to tell what is new in it.
+    /// The commit to tell by what is new in it: the one it started from, or what the
+    /// project had when it was brought in last.
     pub started_from: String,
     /// The git branch that it is merged into.
     pub into: String,
@@ -391,7 +411,7 @@ pub struct Step {
     pub agent: Option<Party>,
     /// Where it works, for as long as that folder exists.
     pub folder: Option<PathBuf>,
-    /// How often its work was sent back by a check or a review.
+    /// How often its work was sent back by a check, a review or a test.
     #[serde(default)]
     pub returned: u32,
     /// Everything that it changed, once that is in the branch.
@@ -421,6 +441,9 @@ pub enum StepState {
     /// Its work is in the branch, or its answer is there.
     Done {
         answer: String,
+        /// Of a step that [judges](StepKind::judges).
+        #[serde(default)]
+        verdict: Option<Verdict>,
     },
     Failed {
         reason: String,
@@ -428,9 +451,28 @@ pub enum StepState {
 }
 
 impl StepState {
+    /// Without a verdict.
+    pub fn done(answer: impl Into<String>) -> Self {
+        Self::Done {
+            answer: answer.into(),
+            verdict: None,
+        }
+    }
+
     pub fn answer(&self) -> Option<&str> {
         match self {
-            Self::InReview { answer } | Self::Done { answer } => Some(answer),
+            Self::InReview { answer } | Self::Done { answer, .. } => Some(answer),
+            _ => None,
+        }
+    }
+
+    /// What a review or a test found, if it found that something has to change.
+    pub fn found(&self) -> Option<&str> {
+        match self {
+            Self::Done {
+                answer,
+                verdict: Some(Verdict::NeedsChanges),
+            } => Some(answer),
             _ => None,
         }
     }
@@ -448,6 +490,8 @@ pub enum Standing {
     Checking,
     Working,
     Waiting,
+    /// Only a step: a review or a test that is done and found what has to change.
+    Found,
     /// A step that is done, or a branch that is merged.
     Done,
     /// Only a branch.
@@ -456,17 +500,18 @@ pub enum Standing {
 
 impl Step {
     pub fn standing(&self, agents: &[Agent]) -> Standing {
-        let needs_you = self.agent.as_ref().is_some_and(|party| {
-            agents.iter().any(|agent| {
-                Some(&agent.address) == party.address.as_ref() && agent.status.needs_user()
-            })
-        });
+        let address = self.agent.as_ref().and_then(|party| party.address.as_ref());
+        let agent = agents.iter().find(|agent| Some(&agent.address) == address);
+        let status = agent.map(|agent| &agent.status);
+        let needs_you = status.is_some_and(AgentStatus::needs_user);
         match &self.state {
+            StepState::Done { .. } if self.state.found().is_some() => Standing::Found,
             StepState::Done { .. } => Standing::Done,
             StepState::Failed { .. } => Standing::Failed,
             _ if needs_you => Standing::NeedsYou,
             StepState::InReview { .. } => Standing::InReview,
             StepState::Checking => Standing::Checking,
+            StepState::Working if status == Some(&AgentStatus::AtLimit) => Standing::Waiting,
             StepState::Working => Standing::Working,
             StepState::Waiting => Standing::Waiting,
         }
@@ -481,6 +526,7 @@ impl Branch {
             title: draft.title,
             goal: draft.goal,
             staffing: draft.staffing,
+            notes: Vec::new(),
             manager: draft.manager.map(|choice| BranchManager {
                 choice,
                 agent: None,
@@ -533,13 +579,16 @@ impl Branch {
             BranchState::Dropped => return Standing::Dropped,
             _ => {}
         }
-        let needs_you = agents.iter().any(|agent| {
-            agent.status.needs_user()
-                && agent
-                    .seat
-                    .as_ref()
-                    .is_some_and(|seat| seat.is_in(plan, &self.id))
+        let here = agents.iter().filter(|agent| {
+            let seat = agent.seat.as_ref();
+            seat.is_some_and(|seat| seat.is_in(plan, &self.id))
         });
+        let here = here.map(|agent| &agent.status).collect::<Vec<_>>();
+        let needs_you = here.iter().any(|status| status.needs_user());
+        // And nobody else gets on with it meanwhile.
+        let is_at_limit = here.contains(&&AgentStatus::AtLimit)
+            && !here.contains(&&AgentStatus::Working)
+            && !self.steps.iter().any(|it| it.state == StepState::Checking);
         match &self.state {
             _ if needs_you => Standing::NeedsYou,
             BranchState::Failed { .. } => Standing::Failed,
@@ -558,6 +607,7 @@ impl Branch {
             {
                 Standing::Failed
             }
+            _ if is_at_limit => Standing::Waiting,
             _ => Standing::Working,
         }
     }
@@ -582,6 +632,7 @@ impl Branch {
             title: draft.title,
             goal: draft.goal,
             staffing: draft.staffing,
+            notes: self.notes.clone(),
             manager: draft.manager.map(|choice| match &self.manager {
                 Some(manager) if manager.choice == choice => manager.clone(),
                 _ => BranchManager {
@@ -674,6 +725,7 @@ impl Plan {
             change: None,
             why_team: String::new(),
             used: Vec::new(),
+            budget: Budget::default(),
         }
     }
 
@@ -842,7 +894,8 @@ pub enum StepDecision {
 pub struct Finish {
     /// The complete answer. Others see nothing else.
     pub answer: String,
-    /// Only for a review, and always for one.
+    /// Only for a step that [judges](StepKind::judges), and always for one. What a runner
+    /// tried is good if it is so, and has no verdict if that did not become clear.
     #[serde(default)]
     pub verdict: Option<Verdict>,
 }
@@ -869,10 +922,25 @@ pub struct Tell {
     pub message: String,
 }
 
-/// From a saved agent: something to know the next time as well.
+/// From a saved agent: something to know later as well.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remember {
     pub fact: String,
+    #[serde(default)]
+    pub about: About,
+}
+
+/// Who has to know a fact, and with that for how long it is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    /// Everybody who works in the project, from now on.
+    #[default]
+    Project,
+    /// Everybody on the branch of the agent, until it is merged.
+    Branch,
+    /// Only the agent itself, whatever it does in the project.
+    Yourself,
 }
 
 #[cfg(test)]
@@ -916,26 +984,23 @@ mod tests {
 
     fn plan(branches: Vec<Branch>) -> Plan {
         Plan {
-            id: PlanId(1),
-            project: "p".into(),
-            title: "Everything".into(),
-            by: Party {
-                address: None,
-                name: "manager".into(),
-            },
-            proposed_ms: 0,
             state: PlanState::Running,
-            branches,
-            change: None,
-            why_team: String::new(),
-            used: Vec::new(),
+            ..Plan::new(
+                PlanId(1),
+                "p".into(),
+                "Everything".into(),
+                Party {
+                    address: None,
+                    name: "manager".into(),
+                },
+                0,
+                branches,
+            )
         }
     }
 
     fn done() -> StepState {
-        StepState::Done {
-            answer: "ok".into(),
-        }
+        StepState::done("ok")
     }
 
     #[test]
@@ -1103,5 +1168,11 @@ mod tests {
             agent: None,
         });
         assert_eq!(branch.standing(PlanId(1), &[]), Standing::Working);
+
+        let at_limit = seated(AgentStatus::AtLimit, "pr-1");
+        let works = seated(AgentStatus::Working, "pr-1");
+        let agents = [at_limit, works];
+        assert_eq!(branch.standing(PlanId(1), &agents), Standing::Working);
+        assert_eq!(branch.standing(PlanId(1), &agents[..1]), Standing::Waiting);
     }
 }

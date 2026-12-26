@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     AgentChoice, AskManager, BranchId, ChangeBranch, ChangePlan, ChooseAgent, DecideBranch,
-    DecidePlan, DecideStep, Finish, Plan, PlanId, ProposePlan, Remember, Role, Seat, StepDraft,
-    Tell, Typical,
+    DecidePlan, DecideStep, Finish, OpenTryOut, Plan, PlanId, ProposePlan, Remember, Role, Rules,
+    Seat, SetBudget, StepDraft, Tell, TryOut, Typical,
 };
 
 /// Raised when an older client or hub would misread a newer one.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// A call and the reply that belongs to it.
 pub trait Call: Serialize + DeserializeOwned {
@@ -43,14 +43,17 @@ calls! {
     "plan.change" => ChangePlan, Plan;
     "plan.change_branch" => ChangeBranch, Plan;
     "plan.decide" => DecidePlan, Plan;
+    "plan.set_budget" => SetBudget, Plan;
     "plan.choose_agent" => ChooseAgent, Plan;
     "project.save_run" => SaveRunCommand, ();
     "plan.decide_branch" => DecideBranch, Plan;
     "plan.decide_step" => DecideStep, Plan;
+    "project.try_out" => TryOut, ();
     "work.finish" => Finish, ();
     "work.ask" => AskManager, Asked;
     "work.tell" => Tell, Party;
     "work.remember" => Remember, ();
+    "work.mine" => MyWork, Work;
     "user.news" => HearUser, Vec<String>;
     "permission.ask" => AskPermission, Permitted;
     "permission.answer" => AnswerPermission, ();
@@ -62,6 +65,16 @@ calls! {
 /// stopped or changed in the chart, a sentence each. Told once.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HearUser {}
+
+/// Everything that the caller has to know: its rules, its task, and what came after it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MyWork {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    /// For the agent to read.
+    pub text: String,
+}
 
 /// The method of the notifications a watcher gets, with a [`ProjectChange`].
 pub const PROJECT_CHANGED: &str = "project.changed";
@@ -192,6 +205,8 @@ pub enum AgentStatus {
     Working,
     NeedsUser(Need),
     Idle,
+    /// The user's subscription is used up. It goes on by itself when that is new again.
+    AtLimit,
     Error,
     /// Its program does not report what it is doing.
     #[default]
@@ -304,21 +319,29 @@ pub struct Limit {
     pub name: String,
     pub used_percent: u8,
     pub resets_ms: Option<u64>,
+    /// Words in the ids of the models that it counts for, such as `opus`. Empty if it
+    /// counts for all.
+    #[serde(default)]
+    pub only_models: Vec<String>,
 }
 
 impl Limit {
     /// Such as `5 hours, 23% used, new in 2 h`.
     pub fn in_words(&self, now_ms: u64) -> String {
         let used = format!("{}, {}% used", self.name, self.used_percent);
-        let minutes = self
-            .resets_ms
-            .map(|resets_ms| resets_ms.saturating_sub(now_ms).div_ceil(60_000));
-        match minutes {
-            None | Some(0) => used,
-            Some(minutes @ 1..60) => format!("{used}, new in {minutes} min"),
-            Some(minutes @ 60..2_880) => format!("{used}, new in {} h", minutes / 60),
-            Some(minutes) => format!("{used}, new in {} days", minutes / 1_440),
+        match self.resets_ms.filter(|resets_ms| *resets_ms > now_ms) {
+            Some(resets_ms) => format!("{used}, new in {}", time_in_words(resets_ms - now_ms)),
+            None => used,
         }
+    }
+}
+
+/// Such as `5 h`.
+pub fn time_in_words(ms: u64) -> String {
+    match ms.div_ceil(60_000) {
+        minutes @ 0..60 => format!("{minutes} min"),
+        minutes @ 60..2_880 => format!("{} h", minutes / 60),
+        minutes => format!("{} days", minutes / 1_440),
     }
 }
 
@@ -405,12 +428,15 @@ pub struct ProjectState {
     pub problems: Vec<FileProblem>,
     pub requests: Vec<Request>,
     pub plans: Vec<Plan>,
+    pub try_outs: Vec<OpenTryOut>,
     pub overlaps: Vec<Overlap>,
-    /// What agents used in other plans, to tell what a new one will use.
+    /// What agents used in other plans, to tell what a new one will use. Those of this
+    /// project if there were any, and otherwise those of all projects.
     #[serde(default)]
     pub typical: Vec<Typical>,
     #[serde(default)]
     pub run: RunCommand,
+    pub rules: Option<Rules>,
 }
 
 impl ProjectState {
@@ -443,6 +469,14 @@ impl ProjectState {
         })
     }
 
+    /// Whoever tries something out, from when it is started.
+    pub fn runner(&self, try_out: PlanId) -> Option<&Agent> {
+        self.agents.iter().find(|agent| {
+            let seat = agent.seat.as_ref();
+            seat.is_some_and(|it| matches!(it, Seat::Employee { plan, .. } if *plan == try_out))
+        })
+    }
+
     /// Those outside of any plan.
     pub fn own_agents(&self) -> impl Iterator<Item = &Agent> {
         self.agents.iter().filter(|agent| agent.seat.is_none())
@@ -468,9 +502,11 @@ impl ProjectState {
                 self.teams = teams;
                 self.problems = problems;
             }
+            Change::TryOuts { try_outs } => self.try_outs = try_outs,
             Change::Overlaps { overlaps } => self.overlaps = overlaps,
             Change::Typical { typical } => self.typical = typical,
             Change::Run { run } => self.run = run,
+            Change::Rules { rules } => self.rules = rules,
             Change::Plan { plan } => match self.plans.binary_search_by_key(&plan.id, |it| it.id) {
                 Ok(index) => self.plans[index] = plan,
                 Err(index) => self.plans.insert(index, plan),
@@ -515,6 +551,9 @@ pub enum Change {
     Plan {
         plan: Plan,
     },
+    TryOuts {
+        try_outs: Vec<OpenTryOut>,
+    },
     Overlaps {
         overlaps: Vec<Overlap>,
     },
@@ -523,6 +562,9 @@ pub enum Change {
     },
     Run {
         run: RunCommand,
+    },
+    Rules {
+        rules: Option<Rules>,
     },
 }
 

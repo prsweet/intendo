@@ -42,7 +42,9 @@ impl Place {
     /// The name of the project's folder, once something is kept in it.
     fn kept_as(&self, root: &Path) -> String {
         let files = self.files(root);
-        files.remember("reviewer", "Tests are slow").unwrap();
+        files
+            .remember(Memory::Agent("reviewer"), "Tests are slow")
+            .unwrap();
         name_of(files.folder())
     }
 
@@ -155,7 +157,7 @@ fn looking_writes_nothing() {
     assert_eq!(files.agents().unwrap().items, []);
     assert_eq!(files.teams().unwrap().items, []);
     assert_eq!(files.agent("reviewer").unwrap(), None);
-    assert_eq!(files.memory("reviewer").unwrap(), "");
+    assert_eq!(files.memory(Memory::Agent("reviewer")).unwrap(), "");
     assert_eq!(files.manager_notes().unwrap(), "");
     assert_eq!(files.setup().unwrap(), None);
     assert!(!place.home.folder().exists());
@@ -375,7 +377,7 @@ fn a_name_can_not_leave_its_folder_or_differ_only_in_capitals() {
         assert!(files.save_agent(&named(name), false).is_err());
         assert_eq!(files.agent(name).unwrap(), None);
         assert_eq!(files.agent_path(name).unwrap(), None);
-        assert!(files.remember(name, "x").is_err());
+        assert!(files.remember(Memory::Agent(name), "x").is_err());
     }
 
     place.write("agents/My Agent/agent.md", "---\ncli: claude\n---\n");
@@ -389,30 +391,32 @@ fn an_agent_remembers_each_fact_once_and_only_in_its_project() {
     let place = Place::new();
     let shop = place.files(&place.git_project("shop"));
     shop.save_agent(&reviewer(), false).unwrap();
-    let path = shop.memory_path("reviewer").unwrap();
+    let path = shop.memory_path(Memory::Agent("reviewer")).unwrap();
     for fact in [
         "Tests are\nslow",
         "- Tests are slow",
         "-5 is allowed",
         "-5 is allowed",
     ] {
-        shop.remember("reviewer", fact).unwrap();
+        shop.remember(Memory::Agent("reviewer"), fact).unwrap();
     }
     assert_eq!(
-        shop.memory("reviewer").unwrap(),
+        shop.memory(Memory::Agent("reviewer")).unwrap(),
         "- Tests are slow\n- -5 is allowed"
     );
-    assert!(shop.remember("reviewer", " \n").is_err());
+    assert!(shop.remember(Memory::Agent("reviewer"), " \n").is_err());
 
     fs::write(&path, "# My notes\n\nUse `just`").unwrap();
-    shop.remember("reviewer", "Use `just`").unwrap();
-    shop.remember("reviewer", "Ask first").unwrap();
+    shop.remember(Memory::Agent("reviewer"), "Use `just`")
+        .unwrap();
+    shop.remember(Memory::Agent("reviewer"), "Ask first")
+        .unwrap();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         "# My notes\n\nUse `just`\n- Ask first\n"
     );
     let other = place.files(&place.git_project("other"));
-    assert_eq!(other.memory("reviewer").unwrap(), "");
+    assert_eq!(other.memory(Memory::Agent("reviewer")).unwrap(), "");
 
     shop.remove_agent("reviewer").unwrap();
     assert!(!path.parent().unwrap().exists());
@@ -438,12 +442,28 @@ fn only_the_end_of_a_long_memory_is_read() {
     let files = place.files(&place.plain_project("shop"));
     for number in 0..MEMORY_LINES + 5 {
         files
-            .remember("reviewer", &format!("fact {number}"))
+            .remember(Memory::Agent("reviewer"), &format!("fact {number}"))
             .unwrap();
     }
-    let memory = files.memory("reviewer").unwrap();
+    let memory = files.memory(Memory::Agent("reviewer")).unwrap();
     assert_eq!(memory.lines().count(), MEMORY_LINES);
     assert!(memory.starts_with("- fact 5\n"));
+}
+
+#[test]
+fn what_is_learned_about_the_project_is_not_one_agents_own() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    files.save_agent(&reviewer(), false).unwrap();
+    files.remember(Memory::Project, "Tests are slow").unwrap();
+    files
+        .remember(Memory::Agent("reviewer"), "Look at the theme too")
+        .unwrap();
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
+    files.remove_agent("reviewer").unwrap();
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
+    let path = files.project_memory_path().unwrap();
+    assert_eq!(path, files.folder().join("memory.md"));
 }
 
 #[test]
@@ -535,7 +555,10 @@ fn a_git_project_keeps_its_files_when_it_is_moved() {
     fs::rename(&before, &after).unwrap();
     let files = place.files(&after);
     assert_eq!(name_of(files.folder()), "shop");
-    assert_eq!(files.memory("reviewer").unwrap(), "- Tests are slow");
+    assert_eq!(
+        files.memory(Memory::Agent("reviewer")).unwrap(),
+        "- Tests are slow"
+    );
     assert_eq!(files.setup().unwrap().as_deref(), Some("npm ci"));
     files.save_run(" npm start ").unwrap();
     let run = files.run().unwrap();
@@ -559,7 +582,13 @@ fn a_copy_of_a_project_gets_files_of_its_own() {
     git(&copy, &["init", "--quiet"]);
     fs::copy(shop.join(".git/config"), copy.join(".git/config")).unwrap();
 
-    assert_eq!(place.files(&copy).memory("reviewer").unwrap(), "");
+    assert_eq!(
+        place
+            .files(&copy)
+            .memory(Memory::Agent("reviewer"))
+            .unwrap(),
+        ""
+    );
     assert_eq!(place.kept_as(&copy), "shop-2");
     assert_eq!(place.kept_as(&shop), "shop");
     assert_eq!(place.kept_as(&copy), "shop-2");
@@ -625,9 +654,12 @@ fn a_folder_that_another_project_got_meanwhile_is_left_alone() {
     let late = place.files(&place.plain_project("one/shop"));
     let first = place.plain_project("two/shop");
     assert_eq!(place.kept_as(&first), "shop");
-    assert!(late.remember("reviewer", "Mine").is_err());
+    assert!(late.remember(Memory::Agent("reviewer"), "Mine").is_err());
     assert_eq!(
-        place.files(&first).memory("reviewer").unwrap(),
+        place
+            .files(&first)
+            .memory(Memory::Agent("reviewer"))
+            .unwrap(),
         "- Tests are slow"
     );
 }
@@ -735,4 +767,36 @@ fn a_project_is_claimed_by_many_at_once() {
             claim.join().unwrap().unwrap();
         }
     });
+}
+
+#[test]
+fn rules_weigh_as_much_as_all_that_they_include() {
+    let place = Place::new();
+    let root = place.plain_project("shop");
+    assert_eq!(place.files(&root).rules(), None);
+    assert_eq!(place.files(&root).rule_files(), Vec::<PathBuf>::new());
+
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    let words = "word ".repeat(600);
+    write("AGENTS.md", &words);
+    // Two files that include each other, one that is not there, and what only looks alike.
+    write(
+        "CLAUDE.md",
+        "@AGENTS.md See @docs/style.md. @missing.md @docs",
+    );
+    write("docs/style.md", &format!("@../CLAUDE.md\n{words}"));
+    let rules = place.files(&root).rules().unwrap();
+    assert_eq!(rules.file, Path::new("CLAUDE.md"));
+    assert!((2_000..2_100).contains(&rules.tokens), "{}", rules.tokens);
+    assert!(!rules.are_heavy());
+    let names = place.files(&root).rule_files();
+    assert!(names.contains(&root.join("docs/style.md")), "{names:?}");
+
+    write("AGENTS.md", &words.repeat(12));
+    let rules = place.files(&root).rules().unwrap();
+    assert!(rules.are_heavy());
 }

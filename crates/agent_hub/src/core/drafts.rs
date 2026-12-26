@@ -7,7 +7,7 @@ use agent_hub_client::{Branch, BranchId, Role, StepKind};
 use anyhow::{Result, bail};
 
 use super::Core;
-use super::records::is_done;
+use super::records::{comes_after, is_done};
 
 const BRANCH_LIMIT: usize = 12;
 const STEP_LIMIT: usize = 20;
@@ -110,6 +110,19 @@ impl Core {
                         "{name} comes after {after}, which is no step there"
                     ));
                 }
+            }
+            // It would begin before there is anything to try.
+            let is_too_early = draft.kind == StepKind::Test
+                && branch.steps.iter().any(|it| {
+                    let writes = matches!(it.draft.kind, StepKind::Write { .. });
+                    writes && !is_done(it) && !comes_after(branch, &it.draft.id, step_id)
+                })
+                && draft.after.is_empty();
+            if is_too_early {
+                mistakes.push(format!(
+                    "{name} tests what others write, so name in `after` the steps whose result \
+                     it tries"
+                ));
             }
             if let StepKind::Review { reviews } = &draft.kind {
                 match branch.step(reviews) {

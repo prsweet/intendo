@@ -75,14 +75,15 @@ impl Core {
 
     /// What it was started for. `None` for an agent of the user's own that is not a
     /// saved one.
-    fn role_of(&self, address: &str) -> Option<Role> {
+    pub(super) fn role_of(&self, address: &str) -> Option<Role> {
         match self.seat_of(address) {
             Some(seat) => match &seat {
                 Seat::ProjectManager => Some(Role::ProjectManager),
                 Seat::BranchManager { .. } => Some(Role::BranchManager),
                 Seat::Employee { plan, branch, step } => {
-                    let (step, _) = self.plans.get(plan)?.step(branch, step)?;
-                    Some(step.draft.kind.role())
+                    let saved = self.plans.get(plan)?;
+                    let (step, _) = saved.step(branch, step)?;
+                    Some(saved.role_of(step))
                 }
             },
             None => {
@@ -108,7 +109,8 @@ impl Core {
         let who = match role {
             Some(Role::ProjectManager) => "a project manager",
             Some(Role::BranchManager) => "a branch manager",
-            Some(Role::Writer | Role::Reviewer | Role::Reader) => "an employee",
+            Some(Role::Writer | Role::Reviewer | Role::Tester | Role::Reader) => "an employee",
+            Some(Role::Runner) => "a runner",
             Some(Role::Solo) | None => "an agent outside of a plan",
         };
         let allowed = tools.iter().map(|tool| format!("`{}`", tool.name()));

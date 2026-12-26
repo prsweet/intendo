@@ -9,6 +9,11 @@ and debug the code yourself.
 
 - You talk to one project manager per project. It answers questions and makes plans. It can't change
   files, so it never starts to work behind your back.
+- **It has things tried out.** When you say the code behaves otherwise than it thinks, it doesn't argue from
+  reading: a runner starts your project as it is at that moment, also what you have not committed, in a copy that
+  is thrown away. You get a yes or no in the same conversation, with what was run and what came. In our
+  trials that took about 15 seconds on a small model. Click its row in the sidebar to watch it; when it is done
+  you are back with the project manager.
 - It is your own Claude Code, Codex or Antigravity in its real terminal, with your subscription.
 - It picks the team by the job, by the models you really have, and by what is left of your limits,
   and it says why.
@@ -23,7 +28,12 @@ and debug the code yourself.
 - You can give any place to another agent, model or effort right in the chart, also later, as long as
   that step has not started.
 - The chart says how many tokens the plan will probably use, and later what each agent did use. It
-  also shows how much of your limits is used.
+  also shows how much of your limits is used. If your project's `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` is so
+  long that it makes every agent expensive, it says that too.
+- **Limits for the whole plan**, below the chart: how many agents work at once, and after how many tokens
+  nothing new starts. Change them at any time, also while the plan runs.
+- If a subscription is used up, the work on it waits and goes on by itself when it is new. The chart says
+  what a branch waits for, and you can give it to another agent instead.
 - Look at it as a chart that you can zoom and pinch, or as a board.
 
 ### Teams that work side by side
@@ -40,12 +50,16 @@ and debug the code yourself.
 
 ### Work that is checked
 
-- **A check for each step**, such as `cargo test`. Intendo runs it, not the agent.
-- **A review** by a second agent that can't change files, where the plan has one.
+- **A check for each step**, such as `cargo test`. Intendo runs it, not the agent. A manager can't forget it.
+- **A review** by a second agent, where the plan has one. It reads the changes and runs what it wants, in a
+  copy that is thrown away.
+- **A test** by an agent that uses the result the way you would, also in a copy. It finds what all checks miss:
+  in a trial, that the first example in the README did not work. The manager hears of it, and asks you if it
+  is about more than the branch.
 - Work that fails goes back to whoever did it, with everything that was found, three times at most. Then a
   manager or you decide.
 - **One more check before a merge**: the checks run on your project and the branch together, in a folder
-  that is thrown away. If one fails, nothing is merged, and one click sends the branch back.
+  that is thrown away. If one fails, nothing is merged, and one click sends it back to whoever wrote it.
 - Only you merge.
 
 ### Branches that you can try
@@ -54,12 +68,15 @@ and debug the code yourself.
 - **Run** starts the project in the folder of the branch. **Open terminal** opens a terminal there.
 - **Push**, **Send back** with a note, or **Discard branch**.
 - A new folder starts with a copy of what your project has already built, so it doesn't build from the
-  beginning.
+  beginning. The next step goes on in the folder of the one before it, with everything that is built there.
 
 ### Agents and teams that you keep
 
 - A saved agent has a name, a purpose, a model, an effort and instructions of its own.
-- It remembers what it learned about your project, in a text file that you can edit.
+- What agents learn about your project is kept for all of them, in a text file that you can edit.
+- What you decide about a branch stays with that branch, and everybody who starts on it is told.
+- A long conversation that gets shortened loses none of that. Intendo keeps it, and the agent asks for it, in
+  every CLI in the same way.
 - A branch that went well can be saved as a team and used again.
 - The project manager uses your saved agents first, and proposes a new one only if none fits.
 

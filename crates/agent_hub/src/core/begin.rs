@@ -7,21 +7,12 @@ use super::handover::is_at_review;
 use super::records::{SavedPlan, is_settled, reviewed_by};
 use super::{Core, Job};
 
-const LOOK_AGAIN: &str = "The work you reviewed was changed. Look at it again, and call \
-                          `finish` with your answer and verdict.";
-
 impl Core {
     pub(super) fn start_branch_folder(&mut self, saved: &mut SavedPlan, id: &BranchId) {
         if self.has_job(saved.plan.id, id, None) {
             return;
         }
-        let name = match saved
-            .record(id)
-            .and_then(|record| record.folder_name.clone())
-        {
-            Some(name) => name,
-            None => self.free_folder_name(saved, id),
-        };
+        let name = self.folder_name(saved, id);
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
@@ -33,14 +24,21 @@ impl Core {
             .filter_map(|after| after.place.clone())
             .collect();
         let job = Job::StartBranch {
-            name: name.clone(),
+            name,
             from: branch.from.clone(),
             builds_on,
         };
-        if let Some((_, record)) = saved.branch_mut(id) {
-            record.folder_name = Some(name);
-        }
         self.start_job(saved, id, None, job);
+    }
+
+    /// What the folder of a branch is called from now on.
+    pub(super) fn folder_name(&self, saved: &mut SavedPlan, id: &BranchId) -> String {
+        let known = saved.record(id).and_then(|it| it.folder_name.clone());
+        let name = known.unwrap_or_else(|| self.free_folder_name(saved, id));
+        if let Some((_, record)) = saved.branch_mut(id) {
+            record.folder_name = Some(name.clone());
+        }
+        name
     }
 
     /// The id of the branch, unless a branch of another plan has its folder.
@@ -60,7 +58,13 @@ impl Core {
     }
 
     /// Lets a waiting step begin, as soon as it may.
-    pub(super) fn start_step(&mut self, saved: &mut SavedPlan, id: &BranchId, step_id: &StepId) {
+    pub(super) fn start_step(
+        &mut self,
+        saved: &mut SavedPlan,
+        id: &BranchId,
+        step_id: &StepId,
+        now_ms: u64,
+    ) {
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
@@ -87,28 +91,21 @@ impl Core {
                 (working.count() as u64) < u64::from(branch.limit)
             }
         };
-        if !is_free {
+        if !is_free || !self.may_begin_step(saved, &step.draft.who, now_ms) {
             return;
         }
         let writes = matches!(step.draft.kind, StepKind::Write { .. });
-        // Whoever looked at it before looks again.
-        let looks_again = step.agent.is_some();
         let needs_joining = saved.record(id).is_some_and(|record| {
             record.needs_joining() && !record.steps.values().any(|step| step.joins)
         });
         let joins = writes && needs_joining;
-        let look_again = looks_again.then(|| {
-            let said = match &step.draft.kind {
-                StepKind::Review { reviews } => saved.told_by_manager(id, reviews),
-                _ => String::new(),
-            };
-            format!("{LOOK_AGAIN}{said}")
-        });
         if let Some((step, record)) = saved.step_mut(id, step_id) {
             step.state = StepState::Working;
             record.is_told = false;
             record.joins |= joins;
-            record.talk.letters.extend(look_again);
+            if let Some(copy) = &mut record.copy {
+                copy.is_old = true;
+            }
         }
     }
 
@@ -135,7 +132,13 @@ impl Core {
         {
             return;
         }
+        let goes_on_in = self.free_folder(saved, id);
+        // They are being ended, so it is not for long.
+        if goes_on_in.is_some() && self.is_somebody_leaving(saved, id) {
+            return;
+        }
         let job = Job::StartStep {
+            goes_on_in,
             bring_in: record.joins.then(|| place.into.clone()),
             branch: place.clone(),
             id: step_id.0.clone(),

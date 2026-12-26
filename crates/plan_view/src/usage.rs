@@ -32,7 +32,17 @@ impl PlanView {
         Known {
             typical: &self.typical,
             saved: &self.options.saved,
+            rules: self.rules.as_ref(),
         }
+    }
+
+    /// Something that the user can make cheaper for all plans.
+    pub(crate) fn heavy_rules(&self) -> Option<String> {
+        let rules = self.rules.as_ref().filter(|rules| rules.are_heavy())?;
+        let rules = rules.in_words();
+        Some(format!(
+            "{rules} The project manager can plan to shorten it."
+        ))
     }
 
     /// Of whoever sits on this card. `None` if nobody knows and nobody will.
@@ -98,6 +108,11 @@ impl PlanView {
         in_parts(share, managers)
     }
 
+    pub(crate) fn tokens_expected_of(&self, proposal: &[BranchDraft]) -> u64 {
+        let branches = self.edits().applied(proposal);
+        self.known().of_plan(branches.iter()).all()
+    }
+
     /// What a running plan used so far, and what it will have used in the end.
     pub(crate) fn used_and_expected(&self, tree: &Tree) -> String {
         let branches = tree.plan.branches.iter().map(|branch| branch.draft());
@@ -131,8 +146,13 @@ impl PlanView {
             let limits = limits.collect::<Vec<_>>().join(" · ");
             let name = account.plan.as_ref().unwrap_or(&cli.name);
             let mut used = account.limits.iter().map(|limit| limit.used_percent);
+            let mut all = account.limits.iter();
+            let text = match all.any(|limit| limit.used_up_until(now_ms).is_some()) {
+                true => format!("{name}: {limits}. Who needs that waits until it is new."),
+                false => format!("{name}: {limits}"),
+            };
             (!limits.is_empty()).then(|| LimitsLeft {
-                text: format!("{name}: {limits}").into(),
+                text: text.into(),
                 is_tight: used.any(|percent| percent >= TIGHT_PERCENT),
             })
         });
@@ -167,6 +187,7 @@ fn in_parts(share: Share, branch_managers: u64) -> String {
     let parts = [
         (share.writing, "writing"),
         (share.reviewing, "reviewing"),
+        (share.testing, "testing"),
         (share.managing, "managing"),
     ];
     let parts = parts
@@ -193,6 +214,7 @@ mod tests {
         let share = Share {
             writing: 140_000,
             reviewing: 50_000,
+            testing: 0,
             managing: 130_000,
         };
         assert_eq!(
@@ -202,11 +224,12 @@ mod tests {
         );
         let share = Share {
             reviewing: 0,
+            testing: 40_000,
             ..share
         };
         assert_eq!(
             in_parts(share, 0),
-            "About 270k tokens: 140k writing, 130k managing."
+            "About 310k tokens: 140k writing, 40k testing, 130k managing."
         );
     }
 }

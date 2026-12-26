@@ -10,36 +10,59 @@ As of 26 December 2026.
 - Saved agents with a memory for each project, and saved teams.
 - Run, Open terminal and Review changes for each branch.
 - Agents that outlive the window, and Herdr inside the app.
-- **Newest:** the checks run on your project and the branch together before a merge. Agents in a plan start
-  without your own plugins, connectors and browser: the first request of one who writes went from 35.9k tokens
-  to 20.4k.
+- The checks run on your project and the branch together before a merge. Agents in a plan start without your own
+  plugins, connectors and browser: the first request of one who writes went from 35.9k tokens to 20.4k.
+- Memory that lasts. Intendo keeps the task of an agent, your decisions and what was learned, and the agent asks
+  for them when its conversation was shortened or cleared, in every CLI in the same way. A branch has notes of
+  its own, and the project manager is told what you decided with a branch manager.
+- Limits for a whole plan. How many agents work at once, how many tokens it may use, two checks at a time, and
+  waiting for a subscription that is used up.
+- Managing costs about 40% less. Managers are shown what was changed instead of looking it up, a branch
+  that can't be merged goes straight to whoever wrote it, and agents in the same role share what they begin
+  with. Every step that writes has to name its check.
+- Reviewers can run everything, and there are testers. Each works in a copy that is thrown away. A
+  tester uses the result the way you would, and what it finds goes to the managers, or straight back to
+  whoever wrote it.
+- When you and the project manager disagree about what the code does, it has somebody run it, in a copy
+  of your project, and answers with what happened.
+- Intendo says when the rules of your project (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) are so long that they
+  make every agent expensive, and the project manager can plan to shorten them. In our own project they went from
+  23.7k tokens to 5.9k. What a plan will use is now expected from what agents used in the same project.
+- Many branches at once. A step goes on in the folder of the one before it, with everything that is
+  built there. With twelve branches in a large project all next steps begin after 2.5 seconds instead of 18, and
+  looking for files that two branches change takes 0.6 seconds instead of 34.
+- **Newest:** a smaller repository. What only Zed's company needs is gone, about 111,000 lines, and later merges
+  don't bring it back. Tests on GitHub are written. An agent that waits for your limit says so, and doesn't look
+  like a failure any more.
 
 ## Next, in this order
 
 Proposed, not promised. Each one is discussed before it is built.
 
-1. **Memory that lasts.** An agent gets its task and memory again after its CLI has shortened a long
-   conversation. A branch gets notes of its own, with your decisions and what was tried and dropped.
-2. **Limits for a whole plan.** How many agents and tests run at once, a budget, and going on with
-   another model when a subscription has reached its limit. Codex and Antigravity are tried in real
-   plans here.
-3. **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large
+1. **Any CLI in real plans.** First Codex and Antigravity. Then the role of an agent comes from Intendo through
+   its tools, so that a CLI needs little of its own to take part.
+2. **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large
    ones.
-4. **More tools for agents.** First, looking up code the way the editor does (where something is defined and
-   used), instead of reading whole files.
-5. **Tidying up the repository.** The points under "Before it is given to others", and code of Zed's that is
-   not used.
+3. **Tidying up the repository.** The points under "Before it is given to others", and what the app still
+   carries of Zed's shared editing and calls.
 
 ## Known limits
 
-- **Only macOS on Apple silicon is tried out.** Windows and Linux are not, and plans need Unix.
+- **Only macOS on Apple silicon is tried out.** Windows and Linux are not, and plans need Unix. For Linux it is
+  only checked that our parts without a window compile.
 - **Only Claude Code has run whole plans inside the app.** Codex and Antigravity were tried outside it.
 - **A plan needs a Git repository.**
-- **A very long conversation can forget** what you decided in it, until step 1 above is done.
-- **Nothing limits a whole plan.** Many branches at once can use up a subscription, and their tests can keep
-  your Mac busy.
-- **Limits are shown, not acted on.** If a subscription runs out, the work waits.
-- **Reviewers are held tightly.** Some harmless commands, such as running the tests, are refused to them.
+- **An old conversation in Codex.** If you open one from before in an agent of a plan, Codex doesn't get the rules
+  of that agent, and may not ask for them. What it may do is held to all the same. How Antigravity takes it is
+  not tried.
+- **A plan can use somewhat more than its tokens.** They are counted when an agent stops, and what has begun is
+  finished.
+- **Your CLI may cost money beyond your subscription**, if you allowed that there. Intendo starts nobody then,
+  but whoever is at work goes on as their CLI does.
+- **Nobody changes to another model by themselves.** If you don't want to wait for a subscription, you or the
+  project manager give the work to another agent.
+- **Tests that an agent runs itself are not counted**, only the checks that Intendo runs.
+- **Testers and runners work with commands.** They can start a program or fetch a page, and can't click in a window or a browser.
 
 ## Before it is given to others
 
@@ -47,7 +70,14 @@ Proposed, not promised. Each one is discussed before it is built.
 - Make a first release, for which the updater and remote projects need an address.
 - A GitHub sign-in app of its own, for the sync of folders.
 - Read what each company allows for its agent inside another app, and ask where it is not clear.
-- Tests that run on GitHub.
+- See the tests run on GitHub. They are written (`.github/workflows/intendo-tests.yml`) and start with the
+  first push.
+
+## Looked at and left out
+
+- **A tool that looks up code** (where something is defined and used). Agents search first and read only the lines
+  they need: in jobs as short as a step, reading and searching is 8 to 14% of the tokens. A tool for it needs a
+  parser for each language and could save a small part of that.
 
 ## Not now
 

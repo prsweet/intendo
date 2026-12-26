@@ -72,9 +72,21 @@ pub fn start(assignment: &Assignment) -> Result<Start> {
             role.id().replace('-', " ")
         );
     }
-    cli.recipe
+    let mut start = cli
+        .recipe
         .start(assignment)
-        .with_context(|| format!("setting up {}", cli.name))
+        .with_context(|| format!("setting up {}", cli.name))?;
+    let rules = instructions(assignment);
+    if !rules.is_empty() {
+        start.files.push((rules_path(assignment.session), rules));
+    }
+    Ok(start)
+}
+
+/// The file with the standing instructions of an agent. Our tools give them to it again
+/// from there, whatever way the CLI has got them.
+pub fn rules_path(session: &Path) -> PathBuf {
+    session.join("instructions.md")
 }
 
 /// The folders outside its own that a manager reads and never changes: a
@@ -95,31 +107,25 @@ pub(crate) fn branch_folders(assignment: &Assignment) -> Option<PathBuf> {
     Some(real.unwrap_or_else(|| folders.to_owned()))
 }
 
-/// The instructions of the role, and where the folders are that it may read.
+/// The instructions of the role, and where the folders are that it may read. They are
+/// the same in every branch, because CLIs pay less for what another agent began with too.
 pub(crate) fn instructions(assignment: &Assignment) -> String {
     let mut instructions = assignment.instructions.to_owned();
-    if let Some(folders) = branch_folders(assignment) {
-        let whose = if assignment.role == Some(Role::ProjectManager) {
-            "The folders of the branches and their steps"
-        } else {
-            "The folders of your branch and its steps"
-        };
-        instructions.push_str(&format!(
-            "\n\n{whose} are in `{}`. You may read the files there, and never change them.\n",
+    let place = branch_folders(assignment).map(|folders| match assignment.role {
+        Some(Role::BranchManager) => {
+            "The folder of a step is beside yours, so that of `api` is `../api`".to_owned()
+        }
+        _ => format!(
+            "The folders of the branches and their steps are in `{}`",
             folders.display()
+        ),
+    });
+    if let Some(place) = place {
+        instructions.push_str(&format!(
+            "\n\n{place}. You may read the files there, and never change them.\n"
         ));
     }
     instructions
-}
-
-/// The instructions once more, for an old conversation that the user opens in this
-/// agent. The CLIs keep the instructions that it began with and drop ours.
-pub(crate) fn instructions_again(instructions: &str) -> String {
-    format!(
-        "This conversation was opened again in Intendo. The rules below hold from now on, also \
-         where you worked differently in it before. Tools that you used before may be missing. \
-         That is on purpose, so don't look for a way around it.\n\n{instructions}"
-    )
 }
 
 /// What our tools and the hook are started with.

@@ -11,6 +11,7 @@ pub fn standing_label(standing: Standing) -> &'static str {
         Standing::Checking => "Checking",
         Standing::Working => "Working",
         Standing::Waiting => "Waiting",
+        Standing::Found => "Found a problem",
         Standing::Done => "Done",
         Standing::Dropped => "Closed",
     }
@@ -26,7 +27,7 @@ pub fn standing_label_color(standing: Standing) -> Color {
 
 fn icon_color(standing: Standing) -> Color {
     match standing {
-        Standing::NeedsYou => Color::Warning,
+        Standing::NeedsYou | Standing::Found => Color::Warning,
         Standing::Failed => Color::Error,
         Standing::Ready | Standing::Done => Color::Success,
         Standing::InReview | Standing::Checking | Standing::Working => Color::Accent,
@@ -64,6 +65,7 @@ impl RenderOnce for StandingIcon {
             Standing::InReview => IconName::Eye,
             Standing::Checking | Standing::Working => IconName::LoadCircle,
             Standing::Waiting => IconName::Clock,
+            Standing::Found => IconName::Debug,
             Standing::Done => IconName::Check,
             Standing::Dropped => IconName::Close,
         };

@@ -3,9 +3,10 @@
 use std::path::PathBuf;
 
 use agent_hub_client::{BranchId, BranchState, PlanState, StepId, StepKind, StepState};
-use agent_worktrees::BroughtIn;
+use agent_worktrees::{BroughtIn, Changed};
 
 use super::handover::{check_failed, fail_step, set_stage};
+use super::judging::{has_copied, outdated_tests};
 use super::records::{Handover, Leftover, LeftoverStep, Needs, SavedPlan, Stage, reviews_of};
 use super::run::{Running, names_of};
 use super::{Answer, Core, Done, Effect, Job, Ticket};
@@ -39,12 +40,26 @@ impl Core {
                 let branch = branch.clone();
                 has_step_folder(saved, id, step, branch, is_running, result);
             }
+            (Job::Copy { branch, before, .. }, Some(step)) => {
+                let before = before.as_deref();
+                has_copied(saved, id, step, Some(branch.clone()), before, result);
+            }
+            (Job::CopyProject { .. }, Some(step)) => {
+                has_copied(saved, id, step, None, None, result);
+            }
             (Job::TryMerge { .. }, _) => self.has_tried(saved, id, result),
             (Job::Merge { .. }, _) => self.has_merged(saved, id, result),
             (Job::Push { .. }, _) => self.has_pushed(saved, ticket, id, result),
-            (Job::RemoveStep { .. } | Job::RemoveBranch { .. }, step) => {
-                if let Err(error) = result {
-                    log::error!("removing a folder of {id}: {error}");
+            (Job::RemoveStep { .. } | Job::RemoveCopy { .. } | Job::RemoveBranch { .. }, step) => {
+                match result {
+                    // Nothing is left of it that a later hub would have to look for.
+                    Ok(_) if step.is_none() || saved.is_try_out => {
+                        if let Some((_, record)) = saved.branch_mut(id) {
+                            record.folder_name = None;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => log::error!("removing a folder of {id}: {error}"),
                 }
                 saved.leftovers.retain(|leftover| {
                     leftover.branch != *id
@@ -78,7 +93,7 @@ impl Core {
                 } else {
                     saved.leftovers.push(Leftover {
                         branch: id.clone(),
-                        place,
+                        place: Some(place),
                         step: None,
                     });
                 }
@@ -128,11 +143,11 @@ fn has_step_folder(
             if !is_expected {
                 saved.leftovers.push(Leftover {
                     branch: id.clone(),
-                    place: branch,
+                    place: Some(branch),
                     step: Some(LeftoverStep {
                         id: step_id.clone(),
                         folder: place.folder,
-                        git_branch: place.git_branch,
+                        git_branch: Some(place.git_branch),
                     }),
                 });
                 return;
@@ -214,7 +229,17 @@ fn has_handled(
             }
         }
         Ok(Done::Passed) => set_stage(saved, id, step_id, Stage::Review),
-        Ok(Done::Accepted(commit)) => accepted(saved, id, step_id, handover, commit),
+        Ok(Done::Accepted {
+            commit,
+            changed,
+            started_from,
+        }) => {
+            accepted(saved, id, step_id, handover, commit, changed);
+            let branch = saved.branch_mut(id);
+            if let Some(place) = branch.and_then(|(branch, _)| branch.place.as_mut()) {
+                place.started_from = started_from;
+            }
+        }
         Err(error) if stage == Stage::Check => check_failed(saved, id, step_id, &error),
         Err(error) => fail_step(saved, id, step_id, error),
         Ok(other) => log::error!("work on {step_id} came back as {other:?}"),
@@ -237,47 +262,49 @@ fn accepted(
     step_id: &StepId,
     handover: Handover,
     commit: Option<String>,
+    changed: Vec<Changed>,
 ) {
     let Some(branch) = saved.plan.branch(id) else {
         return;
     };
     let reviews = reviews_of(branch, step_id);
+    let outdated = outdated_tests(branch, step_id);
     let place = branch.place.clone();
+    let mut left = Vec::new();
     for review in reviews {
         if let Some((step, record)) = saved.step_mut(id, &review) {
             step.agent = None;
             record.talk = Default::default();
+            left.extend(LeftoverStep::of(step, record));
+        }
+    }
+    for test in outdated {
+        if let Some((test, _)) = saved.step_mut(id, &test) {
+            test.state = StepState::Waiting;
         }
     }
     let Some((step, record)) = saved.step_mut(id, step_id) else {
         return;
     };
-    step.state = StepState::Done {
-        answer: handover.answer,
-    };
+    step.state = StepState::done(handover.answer);
     step.agent = None;
     step.commit = commit.or(step.commit.take());
     let passed = match (&step.draft.kind, handover.needs) {
         (StepKind::Write { check }, Needs::CheckAndReviews) => check.clone(),
         _ => None,
     };
-    let folder = step.folder.take();
-    let git_branch = record.git_branch.take();
+    left.extend(LeftoverStep::of(step, record));
     let joined = std::mem::take(&mut record.joins);
     record.handover = None;
     record.is_told = false;
+    record.changed.extend(changed);
     record.talk = Default::default();
-    if let (Some(place), Some(folder), Some(git_branch)) = (place, folder, git_branch) {
-        saved.leftovers.push(Leftover {
-            branch: id.clone(),
-            place,
-            step: Some(LeftoverStep {
-                id: step_id.clone(),
-                folder,
-                git_branch,
-            }),
-        });
-    }
+    let leftovers = left.into_iter().map(|step| Leftover {
+        branch: id.clone(),
+        place: place.clone(),
+        step: Some(step),
+    });
+    saved.leftovers.extend(leftovers);
     if let Some((_, record)) = saved.branch_mut(id) {
         record.last_writer = Some(step_id.clone());
         record.passed = passed;

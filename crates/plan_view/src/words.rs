@@ -14,6 +14,7 @@ pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
             starts_when(step, branch)
         }
         StepState::Waiting => what_it_does(&draft.kind, branch),
+        StepState::Working if step.is_at_limit() => "Goes on when your limit is new".into(),
         StepState::Working => match step.step.returned {
             0 => "Working".into(),
             times => format!("Working again, sent back {}", how_often(times)),
@@ -26,9 +27,10 @@ pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
             0 => "In review".into(),
             times => format!("In review, sent back {}", how_often(times)),
         },
-        StepState::Done { answer } => match in_one_line(answer) {
-            answer if answer.is_empty() => "Done".into(),
-            answer => answer,
+        StepState::Done { answer, .. } => match (step.standing, in_one_line(answer)) {
+            (Standing::Found, answer) => format!("Found a problem: {answer}"),
+            (_, answer) if answer.is_empty() => "Done".into(),
+            (_, answer) => answer,
         },
         StepState::Failed { reason } => format!("Failed: {}", in_one_line(reason)),
     }
@@ -49,17 +51,7 @@ fn starts_when(step: &TreeStep, branch: &TreeBranch) -> String {
             numbered("step", "steps", &reviewed.unwrap_or_default())
         );
     }
-    let open = step
-        .comes_after()
-        .filter_map(|id| branch.step(id))
-        .filter(|before| {
-            !matches!(
-                before.step.state,
-                StepState::InReview { .. } | StepState::Done { .. }
-            )
-        })
-        .filter_map(|before| before.number)
-        .collect::<Vec<_>>();
+    let open = open_before(step, branch);
     match open.len() {
         0 => "Waits for its turn".into(),
         1 => format!("Starts when {} is done", numbered("step", "steps", &open)),
@@ -67,10 +59,23 @@ fn starts_when(step: &TreeStep, branch: &TreeBranch) -> String {
     }
 }
 
+/// The numbers of the steps that it still waits for.
+fn open_before(step: &TreeStep, branch: &TreeBranch) -> Vec<usize> {
+    let is_open = |before: &&TreeStep| match before.step.state {
+        StepState::Done { .. } => false,
+        // A review begins then, and what only comes after it doesn't.
+        StepState::InReview { .. } => !matches!(step.step.draft.kind, StepKind::Review { .. }),
+        _ => true,
+    };
+    let before = step.comes_after().filter_map(|id| branch.step(id));
+    before.filter(is_open).filter_map(|it| it.number).collect()
+}
+
 pub(crate) fn what_it_does(kind: &StepKind, branch: &TreeBranch) -> String {
     match kind {
         StepKind::Write { check: Some(check) } => format!("Check: {}", in_one_line(check)),
         StepKind::Write { check: None } => "Changes files, without a check".into(),
+        StepKind::Test => "Tries out what the branch has".into(),
         StepKind::Read => "Only reads".into(),
         StepKind::Review { reviews } => match branch.step(reviews).and_then(|step| step.number) {
             Some(number) => format!("Reviews step {number}"),
@@ -84,6 +89,7 @@ pub(crate) fn step_name(step: &TreeStep) -> String {
     let does = match step.step.draft.kind {
         StepKind::Write { .. } => "Write",
         StepKind::Review { .. } => "Review",
+        StepKind::Test => "Test",
         StepKind::Read => "Read",
     };
     match step.number {
@@ -236,7 +242,7 @@ pub(crate) fn in_one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{Merging, Refusal};
+    use agent_hub_client::{AgentStatus, Merging, ProjectState, Refusal, Verdict};
 
     use super::*;
     use crate::example::{Example, example_project};
@@ -309,6 +315,27 @@ mod tests {
     }
 
     #[test]
+    fn a_test_says_what_it_waits_for_and_what_it_found() {
+        let mut project = example_project(Example::Running);
+        let steps = &mut project.plans[0].branches[0].steps;
+        steps.truncate(3);
+        steps[2].draft.kind = StepKind::Test;
+        steps[2].draft.after = vec![steps[0].draft.id.clone()];
+        let line = |project: &ProjectState| {
+            let tree = Tree::of(&project.plans[0], &project.agents);
+            let branch = &tree.branches[0];
+            step_line(&branch.steps[2], branch)
+        };
+        project.plans[0].branches[0].steps[2].state = StepState::Waiting;
+        assert_eq!(line(&project), "Starts when step 1 is done");
+        project.plans[0].branches[0].steps[2].state = StepState::Done {
+            answer: "Nobody can sign in".into(),
+            verdict: Some(Verdict::NeedsChanges),
+        };
+        assert_eq!(line(&project), "Found a problem: Nobody can sign in");
+    }
+
+    #[test]
     fn a_running_plan_says_how_it_goes() {
         assert_eq!(
             lines(&tree(Example::Running)),
@@ -325,5 +352,20 @@ mod tests {
                 "Its manager plans the steps",
             ]
         );
+    }
+
+    #[test]
+    fn a_step_whose_agent_is_at_its_limit_needs_nobody() {
+        let mut project = example_project(Example::Running);
+        let step = &project.plans[0].branches[0].steps[1];
+        assert_eq!(step.state, StepState::Working);
+        let address = step.agent.as_ref().and_then(|agent| agent.address.clone());
+        let mut agents = project.agents.iter_mut();
+        let agent = agents.find(|agent| Some(&agent.address) == address.as_ref());
+        agent.expect("whoever does it").status = AgentStatus::AtLimit;
+        let tree = Tree::of(&project.plans[0], &project.agents);
+        let (branch, step) = (&tree.branches[0], &tree.branches[0].steps[1]);
+        assert_eq!(step_line(step, branch), "Goes on when your limit is new");
+        assert_eq!(step.standing, Standing::Waiting);
     }
 }

@@ -8,7 +8,7 @@ pub fn finish(answer: &str) -> String {
     format!("call finish {}", json!({ "answer": answer }))
 }
 
-/// The order of a reviewer to hand in what it thinks.
+/// The order of a reviewer or a tester to hand in what it thinks.
 pub fn verdict(verdict: &str, answer: &str) -> String {
     format!(
         "call finish {}",
@@ -36,7 +36,9 @@ fn step(id: &str, title: &str, agent: &str, does: &str, role: &str, orders: &[St
 }
 
 pub fn write(id: &str, title: &str, orders: &[String]) -> Value {
-    step(id, title, "writer", "write", "writer", orders)
+    let mut step = step(id, title, "writer", "write", "writer", orders);
+    step["no_check"] = json!(true);
+    step
 }
 
 /// A step that writes `file` and hands it in.
@@ -52,6 +54,22 @@ pub fn review(id: &str, reviews: &str, orders: &[String]) -> Value {
     let mut review = step(id, "Read it", "checker", "review", "reviewer", orders);
     review["reviews"] = json!(reviews);
     review
+}
+
+pub fn test(id: &str, after: &[&str], orders: &[String]) -> Value {
+    let mut test = step(id, "Try it", "checker", "test", "tester", orders);
+    test["after"] = json!(after);
+    test
+}
+
+/// The order of a project manager to have a runner do what `orders` say.
+pub fn try_out(claim: &str, orders: &[String]) -> String {
+    let lines = orders.iter().map(|order| to("runner", order));
+    let how = lines.collect::<Vec<_>>().join("\n");
+    format!(
+        "call try_out {}",
+        json!({ "claim": claim, "how": how, "agent": { "name": "checker" } })
+    )
 }
 
 /// A branch without a manager.

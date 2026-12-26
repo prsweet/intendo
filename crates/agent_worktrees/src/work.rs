@@ -6,6 +6,7 @@ use agent_hub_client::BranchPlace;
 use anyhow::{Result, bail};
 
 use crate::git::{Git, NEVER_SOURCE, complaint, reference};
+use crate::turns::Turns;
 use crate::{BroughtIn, StepPlace};
 
 pub async fn commit(folder: &Path, message: &str) -> Result<bool> {
@@ -76,6 +77,7 @@ pub async fn accept(
     branch: &BranchPlace,
     step: &StepPlace,
     message: &str,
+    turns: &Turns,
 ) -> Result<Option<String>> {
     let git = Git::with_our_rules(root);
     // Both only go once the work is in the branch, so this is a second time.
@@ -123,9 +125,26 @@ pub async fn accept(
         git.run(["update-ref", &of_step, &accepted, &work]).await?;
         // Its removal has to know this: see `remove_step`.
         let key = accepted_key(&step.git_branch);
+        let _settings = turns.with_settings().await;
         git.run(["config", &key, "true"]).await?;
     }
     Ok(has_news.then_some(accepted))
+}
+
+pub async fn starting_point(root: &Path, branch: &BranchPlace) -> Result<String> {
+    let git = Git::with_our_rules(root);
+    let before = branch.started_from.clone();
+    let Some(into) = git.find_tip(&branch.into).await? else {
+        return Ok(before);
+    };
+    let tip = git.tip(&branch.git_branch).await?;
+    let shared = git.shared(&into, &tip).await?;
+    Ok(match shared {
+        // Not so for a branch that builds on another one: what it shares with the project
+        // is older than that.
+        Some(shared) if git.is_in(&before, &shared).await? => shared,
+        _ => before,
+    })
 }
 
 /// Set on the git branch of a step whose work is in its branch. Git drops it
@@ -145,8 +164,8 @@ async fn newly_joined(
     let Some(into) = git.find_tip(&branch.into).await? else {
         return Ok(None);
     };
-    let shared = git.output(["merge-base", &into, work]).await?;
-    let shared = String::from_utf8_lossy(&shared.stdout).trim().to_owned();
-    let is_new = !shared.is_empty() && !git.is_in(&shared, tip).await?;
-    Ok(is_new.then_some(shared))
+    Ok(match git.shared(&into, work).await? {
+        Some(shared) if !git.is_in(&shared, tip).await? => Some(shared),
+        _ => None,
+    })
 }

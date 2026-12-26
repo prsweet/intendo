@@ -195,7 +195,9 @@ fn two_steps_never_share_a_folder() {
     let other = project.step(&branch, "A_b");
     assert_ne!(one, other);
     assert_eq!(project.step(&branch, "A_b"), other);
-    let refusal = refusal(block_on(project.repository.start_step(&branch, "Branch")));
+    let refusal = refusal(block_on(
+        project.repository.start_step(&branch, "Branch", None),
+    ));
     assert!(refusal.contains("can't be called `Branch`"));
 }
 
@@ -263,9 +265,35 @@ fn a_secret_never_gets_into_the_work() {
 fn what_is_asked_at_the_same_time_is_done_one_after_the_other() {
     let project = Project::new();
     let branch = project.branch("pr-1");
-    let start = |id| project.repository.start_step(&branch, id);
+    let start = |id| project.repository.start_step(&branch, id, None);
     let (one, other) = block_on(smol::future::zip(start("one"), start("other")));
     assert_ne!(one.unwrap(), other.unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_large_build_is_copied_in_parts_and_all_of_it_arrives() {
+    let project = Project::new();
+    let root = project.root();
+    write(root, ".gitignore", "target/\n");
+    save(root, "Builds are ignored");
+    for number in 0..700 {
+        write(root, &format!("target/debug/deps/{number}.o"), "flat");
+        write(root, &format!("target/debug/build/{number}/out/a"), "deep");
+    }
+    write(root, "target/debug/.fingerprint/app", "books");
+    let link = root.join("target/latest");
+    std::os::unix::fs::symlink("debug/deps", &link).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("target/broken")).unwrap();
+
+    let target = project.branch("pr-1").folder.join("target");
+    let count = |folder: &str| fs::read_dir(target.join(folder)).unwrap().count();
+    assert_eq!((count("debug/deps"), count("debug/build")), (700, 700));
+    assert_eq!(read(&target, "debug/build/699/out/a"), "deep");
+    assert_eq!(read(&target, "debug/.fingerprint/app"), "books");
+    let link = |name: &str| fs::read_link(target.join(name)).unwrap();
+    assert_eq!(link("latest"), Path::new("debug/deps"));
+    assert_eq!(link("broken"), Path::new("nowhere"));
 }
 
 /// Only on a disk that can copy without taking space, which every Mac has.
@@ -312,4 +340,103 @@ fn a_new_folder_begins_with_what_the_project_has_built() {
     let old = git(root, &["rev-parse", "HEAD~1"]);
     let branch = project.try_branch("pr-2", &Base::Commit(old), &[]).unwrap();
     assert!(!branch.folder.join("target").exists());
+}
+
+/// A branch with an accepted step, which has built something and left an edit.
+fn accepted(project: &Project) -> (BranchPlace, StepPlace) {
+    write(project.root(), ".gitignore", ".env\ntarget/\n");
+    write(project.root(), ".worktreeinclude", ".env\n");
+    save(project.root(), "Ignore");
+    write(project.root(), ".env", "the project's");
+    let branch = project.branch("pr-1");
+    let one = project.step(&branch, "one");
+    write(&one.folder, "one.txt", "1");
+    write(&one.folder, "target/app", "built");
+    write(&one.folder, ".env", "changed");
+    project.commit(&one.folder, "Work");
+    project.accept(&branch, &one, "One");
+    write(&one.folder, "later.txt", "an edit of the user's");
+    (branch, one)
+}
+
+fn next(project: &Project, branch: &BranchPlace, before: &StepPlace) -> StepPlace {
+    let next = project.repository.start_step(branch, "two", Some(before));
+    block_on(next).unwrap()
+}
+
+#[test]
+fn a_step_goes_on_in_the_folder_of_the_one_before_it() {
+    let project = Project::new();
+    let (branch, one) = accepted(&project);
+    let meanwhile = project.step(&branch, "meanwhile");
+    write(&meanwhile.folder, "shared.txt", "newer");
+    project.commit(&meanwhile.folder, "Work");
+    project.bring_in(&meanwhile.folder, &branch.git_branch);
+    project.accept(&branch, &meanwhile, "Meanwhile");
+    let time = |folder: &Path| fs::metadata(folder.join("one.txt")).unwrap().modified();
+    let written = time(&one.folder).unwrap();
+
+    for _again in 0..2 {
+        let two = next(&project, &branch, &one);
+        assert!(!one.folder.exists());
+        assert_eq!(two.folder.file_name().unwrap(), "two");
+        assert_eq!(
+            git(&two.folder, &["branch", "--show-current"]),
+            two.git_branch
+        );
+        assert_eq!(head(&two.folder), head(&branch.folder));
+        assert_eq!(git(&two.folder, &["status", "--porcelain"]), "");
+        assert_eq!(read(&two.folder, "shared.txt"), "newer");
+        assert_eq!(read(&two.folder, "target/app"), "built");
+        assert_eq!(read(&two.folder, ".env"), "the project's");
+        // Or a build tool would do everything again.
+        assert_eq!(time(&two.folder).unwrap(), written);
+        block_on(project.repository.remove_step(&branch, &one)).unwrap();
+    }
+    let kept = "refs/intendo/kept/pr-1/one:later.txt";
+    assert_eq!(
+        git(project.root(), &["show", kept]),
+        "an edit of the user's"
+    );
+    let two = next(&project, &branch, &one);
+    write(&two.folder, "two.txt", "2");
+    project.commit(&two.folder, "Work");
+    project.accept(&branch, &two, "Two");
+    for step in [&two, &meanwhile] {
+        block_on(project.repository.remove_step(&branch, step)).unwrap();
+    }
+    assert_eq!(titles(&branch.folder, "HEAD")[..2], ["Two", "Meanwhile"]);
+    assert_eq!(project.git_branches(), "intendo/pr-1\nmain");
+}
+
+#[test]
+fn a_step_gets_a_folder_of_its_own_where_the_one_before_it_is_unusual() {
+    let is_fresh = |project: &Project, branch: &BranchPlace, one: &StepPlace| {
+        let two = next(project, branch, one);
+        assert_eq!(
+            git(&two.folder, &["branch", "--show-current"]),
+            two.git_branch
+        );
+        assert_eq!(read(&two.folder, "one.txt"), "1");
+        one.folder.exists() && !two.folder.join("target").exists()
+    };
+    let project = Project::new();
+    let (branch, one) = accepted(&project);
+    git(&one.folder, &["checkout", "--quiet", "-b", "elsewhere"]);
+    assert!(is_fresh(&project, &branch, &one));
+
+    let project = Project::new();
+    let (branch, one) = accepted(&project);
+    let folder = one.folder.to_str().unwrap();
+    git(project.root(), &["worktree", "lock", folder]);
+    assert!(is_fresh(&project, &branch, &one));
+    let on = git(&one.folder, &["branch", "--show-current"]);
+    assert_eq!(on, one.git_branch);
+
+    let project = Project::new();
+    let (branch, _) = accepted(&project);
+    let unfinished = project.step(&branch, "unfinished");
+    write(&unfinished.folder, "half.txt", "half");
+    assert!(is_fresh(&project, &branch, &unfinished));
+    assert_eq!(read(&unfinished.folder, "half.txt"), "half");
 }

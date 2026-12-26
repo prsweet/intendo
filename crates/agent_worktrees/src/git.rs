@@ -210,6 +210,13 @@ impl<'a> Git<'a> {
             .await
     }
 
+    /// The newest commit that both have.
+    pub async fn shared(&self, one: &str, other: &str) -> Result<Option<String>> {
+        let output = self.output(["merge-base", one, other]).await?;
+        let shared = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((!shared.is_empty()).then_some(shared))
+    }
+
     pub async fn join(&self, ours: &str, theirs: &str) -> Result<Joined> {
         let output = self
             .output([

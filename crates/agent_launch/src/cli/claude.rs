@@ -15,8 +15,8 @@ use crate::models::{Input, Offer, Question, percent};
 use crate::shell::command_line;
 use crate::spent::{Conversation, conversations_path, time_ms};
 use crate::start::{
-    branch_folders, environment, git_directories, hook_command, instructions, instructions_again,
-    path_text, tool_names,
+    branch_folders, environment, git_directories, hook_command, instructions, path_text,
+    rules_path, tool_names,
 };
 use crate::{Assignment, Hook, Start};
 
@@ -31,9 +31,6 @@ pub(super) const CLI: AgentCli = AgentCli {
 
 /// Longer than the hook itself waits for the user.
 const HOOK_SECONDS: u64 = 600;
-
-/// It cuts what a hook tells it after 10,000 characters.
-const TOLD_BY_A_HOOK: usize = 9_500;
 
 /// How many characters the list of skills may take in a plan. All of them stay in it
 /// by name, but describing each one costs more than the task of a small step.
@@ -91,7 +88,7 @@ impl Recipe for Claude {
         }
 
         // No command rules for those who may not write: `git diff --output`
-        // writes. The sandbox is what keeps reviewers and readers from it.
+        // writes. The sandbox is what keeps readers from it.
         match role {
             Some(role) if role.is_manager() => {
                 push("--permission-mode", "dontAsk".to_owned());
@@ -101,7 +98,7 @@ impl Recipe for Claude {
                 push("--permission-mode", "dontAsk".to_owned());
                 push("--tools", "Read,Grep,Glob,Bash".to_owned());
             }
-            Some(Role::Writer) => push("--permission-mode", "auto".to_owned()),
+            Some(role) if role.is_in_a_plan() => push("--permission-mode", "auto".to_owned()),
             _ => {}
         }
 
@@ -129,6 +126,14 @@ impl Recipe for Claude {
         if is_in_a_plan {
             settings["env"] = json!({ "SLASH_COMMAND_TOOL_CHAR_BUDGET": SKILLS_LIST });
         }
+        if role.is_some_and(Role::has_its_own_folder) {
+            // Its own memory is one for each folder, and this folder is new and gone
+            // again soon. The path of it also kept agents from sharing what is cached of
+            // their beginning: 4,000 tokens for each.
+            settings["autoMemoryEnabled"] = json!(false);
+            // It would ask a model that nobody has put into the plan.
+            settings["advisorModel"] = json!("");
+        }
         let mut readable = Vec::new();
         if let Some(folders) = branch_folders(assignment) {
             readable.push(reading(&folders.join("**"))?);
@@ -138,19 +143,12 @@ impl Recipe for Claude {
             readable.push(reading(&git.join("**"))?);
         }
 
-        let mut when_opened = vec![when_opened(&conversations_path(assignment.session))?];
-        let instructions = instructions(assignment);
-        if !instructions.is_empty() {
-            let path = assignment.session.join("instructions.md");
-            push("--append-system-prompt-file", path_text(&path)?);
-
-            let again = assignment.session.join("instructions-again.md");
-            when_opened.push(when_reopened(&again)?);
-            files.push((again, told_again(&instructions, &path)));
-            readable.push(reading(&path)?);
-            files.push((path, instructions));
+        if !instructions(assignment).is_empty() {
+            let rules = path_text(&rules_path(assignment.session))?;
+            push("--append-system-prompt-file", rules);
         }
-        settings["hooks"]["SessionStart"] = json!(when_opened);
+        let opened = when_opened(&conversations_path(assignment.session))?;
+        settings["hooks"]["SessionStart"] = json!([opened]);
         if !readable.is_empty() {
             settings["permissions"] = json!({ "allow": readable });
         }
@@ -169,7 +167,7 @@ impl Recipe for Claude {
             // The browser tools are built in and not left out by that.
             words.push("--no-chrome".to_owned());
             let mut left_out = OTHER_SESSIONS.to_vec();
-            if role == Some(Role::Writer) {
+            if role.is_some_and(|role| role.has_its_own_folder() && role.may_change_files()) {
                 left_out.extend(NOT_FOR_A_STEP);
             }
             words.extend(["--disallowedTools".to_owned(), left_out.join(",")]);
@@ -230,12 +228,12 @@ impl Recipe for Claude {
     }
 
     fn read_hook(&self, role: Option<Role>, question: &str) -> Result<Hook> {
+        let question: Value = serde_json::from_str(question).context("it is not JSON")?;
         if role.is_some_and(|role| !role.may_change_files()) {
             return Ok(Hook::Decided(decision(
                 json!({ "behavior": "deny", "message": "Your role can't do that." }),
             )));
         }
-        let question: Value = serde_json::from_str(question).context("it is not JSON")?;
         let tool = question["tool_name"]
             .as_str()
             .context("it names no tool")?
@@ -291,23 +289,24 @@ fn read_offer(output: &str, offer: &mut Offer) -> Result<()> {
         .collect();
     let plan = first["account"]["subscriptionType"].as_str();
     let limits = answer("limits").map(|answer| &answer["response"]["rate_limits"]);
-    let limit = |field: &str, name: &str| {
+    let limit = |field: &str, name: &str, only_model: Option<&str>| {
         let limit = &limits?[field];
         Some(Limit {
             name: name.to_owned(),
             used_percent: percent(limit["utilization"].as_f64()?),
             resets_ms: limit["resets_at"].as_str().and_then(time_ms),
+            only_models: only_model.map(str::to_owned).into_iter().collect(),
         })
     };
     let limits = [
-        ("five_hour", "5 hours"),
-        ("seven_day", "week"),
-        ("seven_day_opus", "week of Opus"),
-        ("seven_day_sonnet", "week of Sonnet"),
+        ("five_hour", "5 hours", None),
+        ("seven_day", "week", None),
+        ("seven_day_opus", "week of Opus", Some("opus")),
+        ("seven_day_sonnet", "week of Sonnet", Some("sonnet")),
     ];
     let limits = limits
         .into_iter()
-        .filter_map(|(field, name)| limit(field, name))
+        .filter_map(|(field, name, only_model)| limit(field, name, only_model))
         .collect::<Vec<_>>();
     // Without a subscription there is neither.
     offer.account = (plan.is_some() || !limits.is_empty()).then(|| Account {
@@ -413,37 +412,11 @@ fn reading(path: &Path) -> Result<String> {
     Ok(format!("Read(/{})", path_text(path)?))
 }
 
-// It makes its instructions once for a conversation and keeps them when that is
-// opened again, whatever it was started with. What this hook prints is told to the
-// model. A conversation that is open elsewhere is copied, which it calls a fork.
-fn when_reopened(told: &Path) -> Result<Value> {
-    let command = command_line(["cat", &path_text(told)?]);
-    Ok(json!({
-        "matcher": "resume|fork",
-        "hooks": [{ "type": "command", "command": command }],
-    }))
-}
-
 // Its hooks are told which conversation it is and where it is kept. It prints
 // nothing, as that would be told to the model.
 fn when_opened(conversations: &Path) -> Result<Value> {
     let command = command_line(["sh", "-c", "cat >> \"$0\"", &path_text(conversations)?]);
     Ok(json!({ "hooks": [{ "type": "command", "command": command }] }))
-}
-
-fn told_again(instructions: &str, whole: &Path) -> String {
-    let told = instructions_again(instructions);
-    let Some((end, _)) = told.char_indices().nth(TOLD_BY_A_HOOK) else {
-        return told;
-    };
-    let fitting = told.get(..end).unwrap_or_default();
-    let fitting = fitting
-        .rsplit_once('\n')
-        .map_or(fitting, |(lines, _)| lines);
-    format!(
-        "{fitting}\n\nThis is not all of it. Read the rest in `{}` before you go on.\n",
-        whole.display()
-    )
 }
 
 fn hooks(assignment: &Assignment) -> Result<Value> {
@@ -487,22 +460,6 @@ mod tests {
         let asks =
             " ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n";
         assert!(CLI.shows_question(asks));
-    }
-
-    #[test]
-    fn rules_too_long_for_a_hook_are_cut_at_a_line_and_say_where_the_rest_is() {
-        let whole = Path::new("/session/instructions.md");
-        let short = told_again("Plan, and never do the work.", whole);
-        assert!(
-            short.ends_with("\n\nPlan, and never do the work."),
-            "{short}"
-        );
-
-        let long = told_again(&"Remember the ü.\n".repeat(1_000), whole);
-        assert!(long.chars().count() < 10_000);
-        let (rules, rest) = long.split_once("\n\nThis is not all of it.").unwrap();
-        assert!(rules.ends_with("\nRemember the ü."), "{rules}");
-        assert!(rest.contains("`/session/instructions.md`"), "{rest}");
     }
 
     #[test]

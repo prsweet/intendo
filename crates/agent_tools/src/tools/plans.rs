@@ -1,9 +1,9 @@
 //! Planning work, and doing a part of a plan.
 
 use agent_hub_client::{
-    AskManager, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan, DecideBranch,
+    About, AskManager, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan, DecideBranch,
     DecideStep, Finish, HearUser, Plan, PlanId, PlanState, ProjectState, ProposePlan, Remember,
-    Role, Seat, Step, StepDecision, StepId, Tell, Tool, Verdict,
+    Role, Seat, Step, StepDecision, StepId, Tell, Tool, TryOut, Verdict,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
@@ -86,7 +86,9 @@ impl Tools {
 
     fn what_comes(&self, plan: PlanId) -> String {
         match self.hub.has_terminal() {
-            true => "End your turn now. You get a message when there is something for you to do."
+            true => "Everything in it is shown there, so don't describe it. End your turn now, \
+                     with no more than what the user has to know or decide and can't see there. You \
+                     get a message when there is something for you to do."
                 .to_owned(),
             false => format!("Call check_plan with plan {plan} to see what was decided."),
         }
@@ -98,10 +100,32 @@ impl Tools {
         project: &ProjectState,
     ) -> Result<String> {
         let report = match input.plan {
-            Some(id) => report_plan(plan(project, PlanId(id))?, &project.agents, self.tools()),
+            Some(id) => report_plan(plan(project, PlanId(id))?, project, self.tools()),
             None => open_plans(project, self.tools()),
         };
         Ok(self.after_news(report))
+    }
+
+    pub(super) fn try_out(
+        &self,
+        input: input::TryOut,
+        mut problems: Problems,
+        project: &ProjectState,
+    ) -> Result<String> {
+        let who = drafts::agent(input.agent, Role::Runner, project, &mut problems);
+        problems.check()?;
+        self.hub.call(TryOut {
+            claim: input.claim,
+            how: input.how.unwrap_or_default(),
+            who: who.context("nobody is named who tries it")?,
+        })?;
+        let stopped = project.try_outs.iter();
+        let stopped = stopped.map(|it| format!("This stopped the one before: {}\n", it.claim));
+        Ok(format!(
+            "{}Somebody tries it out now, in a copy of the project as it is at this moment. Say so \
+             in one sentence and end your turn. The answer comes to you as a message.",
+            stopped.collect::<String>()
+        ))
     }
 
     pub(super) fn plan_branch(
@@ -119,8 +143,9 @@ impl Tools {
         let steps = steps.flat_map(|branch| branch.steps.iter());
         Ok(format!(
             "{} is planned with these steps: {}. They start by themselves, each as soon as what it \
-             comes after is done. End your turn now. You get a message when all are done, when one \
-             can't go on or when somebody asks you something.",
+             comes after is done. The user sees them in the app, so end your turn now without \
+             describing them. You get a message when all are done, when one can't go on or when \
+             somebody asks you something.",
             branch.id,
             some_of(steps.map(|step| step.draft.id.0.as_str()))
         ))
@@ -186,14 +211,21 @@ impl Tools {
     pub(super) fn finish(&self, answer: String, verdict: Option<Verdict>) -> Result<String> {
         self.hub.call(Finish { answer, verdict })?;
         Ok(
-            "Handed in. End your turn now. If something has to be changed, you get a message."
+            "Handed in. End your turn now, without saying any of it again. If something has to be \
+             changed, you get a message."
                 .to_owned(),
         )
     }
 
-    pub(super) fn remember(&self, input: input::Remember) -> Result<String> {
-        self.hub.call(Remember { fact: input.fact })?;
-        Ok("You will be told this the next time you work here.".to_owned())
+    pub(super) fn remember(&self, fact: String, about: Option<About>) -> Result<String> {
+        let about = about.unwrap_or_default();
+        self.hub.call(Remember { fact, about })?;
+        Ok(match about {
+            About::Project => "Everybody who starts in this project from now on is told this.",
+            About::Branch => "Everybody who starts on this branch from now on is told this.",
+            About::Yourself => "You are told this whenever you start in this project.",
+        }
+        .to_owned())
     }
 
     /// The branch that the caller leads.

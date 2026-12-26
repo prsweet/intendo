@@ -15,10 +15,6 @@ pub const TOOL_SERVER: &str = "intendo";
 /// Tells the tools of an agent what it was started for, as [`Role::id`]. An agent
 /// without it is the user's own and not a saved one.
 pub const ROLE_VARIABLE: &str = "INTENDO_AGENTS_ROLE";
-/// The file with the standing instructions of the agent. Only set for a CLI that
-/// forgets them when the user opens an old conversation, so that our tools say so.
-pub const RULES_VARIABLE: &str = "INTENDO_AGENTS_RULES";
-
 /// Tells our tools the folder of the agent's start, where they note which
 /// conversation calls them. Only for a CLI that tells them, and nobody else.
 pub const SESSION_VARIABLE: &str = "INTENDO_AGENTS_SESSION";
@@ -32,8 +28,12 @@ pub enum Role {
     BranchManager,
     /// Changes files, in a folder of its own.
     Writer,
-    /// Reads the work of a writer and gives a verdict.
+    /// Judges the work of a writer.
     Reviewer,
+    /// Uses what is in a branch as its user would.
+    Tester,
+    /// Finds out for the project manager whether something is so in the project.
+    Runner,
     /// Reads a branch and answers.
     Reader,
     /// A saved agent that the user works with directly, outside of any plan.
@@ -42,10 +42,14 @@ pub enum Role {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
+    /// What the hub keeps for the caller. The one way to get it back in every CLI,
+    /// whatever became of the conversation.
+    MyWork,
     ListAgents,
     ProposePlan,
     ChangePlan,
     CheckPlan,
+    TryOut,
     PlanBranch,
     CheckBranch,
     SendBack,
@@ -74,11 +78,13 @@ pub const OWN_TOOLS: &[Tool] = &[
 ];
 
 impl Role {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::ProjectManager,
         Self::BranchManager,
         Self::Writer,
         Self::Reviewer,
+        Self::Tester,
+        Self::Runner,
         Self::Reader,
         Self::Solo,
     ];
@@ -89,6 +95,8 @@ impl Role {
             Self::BranchManager => "branch-manager",
             Self::Writer => "writer",
             Self::Reviewer => "reviewer",
+            Self::Tester => "tester",
+            Self::Runner => "runner",
             Self::Reader => "reader",
             Self::Solo => "solo",
         }
@@ -98,8 +106,20 @@ impl Role {
         Self::ALL.into_iter().find(|role| role.id() == id)
     }
 
+    /// In the folder that it is in.
     pub fn may_change_files(self) -> bool {
-        matches!(self, Self::Writer | Self::Solo)
+        self.has_a_copy() || matches!(self, Self::Writer | Self::Solo)
+    }
+
+    /// Whether its folder is a copy that is thrown away afterwards. It can run and try
+    /// everything there, and nobody gets what it changes.
+    pub fn has_a_copy(self) -> bool {
+        self.judges() || self == Self::Runner
+    }
+
+    /// Whether it says if the work of others is good.
+    pub fn judges(self) -> bool {
+        matches!(self, Self::Reviewer | Self::Tester)
     }
 
     /// Whether somebody leads it, up to the user who approved the plan. Such an agent
@@ -108,24 +128,37 @@ impl Role {
         self != Self::Solo
     }
 
+    /// Whether its folder is made for its work, and gone again soon.
+    pub fn has_its_own_folder(self) -> bool {
+        !matches!(self, Self::ProjectManager | Self::Solo)
+    }
+
+    /// Whether it works on one branch, which has notes of its own.
+    pub fn is_on_a_branch(self) -> bool {
+        self.has_its_own_folder() && self != Self::Runner
+    }
+
     /// Whether it plans the work of others and does none itself.
     pub fn is_manager(self) -> bool {
         matches!(self, Self::ProjectManager | Self::BranchManager)
     }
 
     pub fn tools(self) -> &'static [Tool] {
-        const EMPLOYEE: &[Tool] = &[Tool::Finish, Tool::AskManager, Tool::Remember];
+        const EMPLOYEE: &[Tool] = &[Tool::MyWork, Tool::Finish, Tool::AskManager, Tool::Remember];
         match self {
             Self::ProjectManager => &[
+                Tool::MyWork,
                 Tool::ListAgents,
                 Tool::ProposePlan,
                 Tool::ChangePlan,
                 Tool::CheckPlan,
+                Tool::TryOut,
                 Tool::Tell,
                 Tool::SendBack,
                 Tool::Remember,
             ],
             Self::BranchManager => &[
+                Tool::MyWork,
                 Tool::ListAgents,
                 Tool::PlanBranch,
                 Tool::CheckBranch,
@@ -135,8 +168,10 @@ impl Role {
                 Tool::Finish,
                 Tool::Remember,
             ],
-            Self::Writer | Self::Reviewer | Self::Reader => EMPLOYEE,
+            Self::Writer | Self::Reviewer | Self::Tester | Self::Reader => EMPLOYEE,
+            Self::Runner => &[Tool::MyWork, Tool::Finish],
             Self::Solo => &[
+                Tool::MyWork,
                 Tool::ListAgents,
                 Tool::AskAgent,
                 Tool::CheckRequest,
@@ -158,6 +193,8 @@ impl Role {
             Self::BranchManager => include_str!("roles/branch-manager.md"),
             Self::Writer => include_str!("roles/writer.md"),
             Self::Reviewer => include_str!("roles/reviewer.md"),
+            Self::Tester => include_str!("roles/tester.md"),
+            Self::Runner => include_str!("roles/runner.md"),
             Self::Reader => include_str!("roles/reader.md"),
             Self::Solo => include_str!("roles/solo.md"),
         }
@@ -165,11 +202,13 @@ impl Role {
 }
 
 impl Tool {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
+        Self::MyWork,
         Self::ListAgents,
         Self::ProposePlan,
         Self::ChangePlan,
         Self::CheckPlan,
+        Self::TryOut,
         Self::PlanBranch,
         Self::CheckBranch,
         Self::SendBack,
@@ -186,10 +225,12 @@ impl Tool {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::MyWork => "my_work",
             Self::ListAgents => "list_agents",
             Self::ProposePlan => "propose_plan",
             Self::ChangePlan => "change_plan",
             Self::CheckPlan => "check_plan",
+            Self::TryOut => "try_out",
             Self::PlanBranch => "plan_branch",
             Self::CheckBranch => "check_branch",
             Self::SendBack => "send_back",

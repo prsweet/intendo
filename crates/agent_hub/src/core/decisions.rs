@@ -2,10 +2,11 @@
 
 use agent_hub_client::{
     Branch, BranchId, BranchState, DecideStep, Plan, PlanState, StepDecision, StepId, StepKind,
-    StepState, Tool, Verdict,
+    StepState, Tool,
 };
 use anyhow::{Context as _, Result, bail};
 
+use super::judging::settled;
 use super::records::{Handover, Needs, SavedPlan, Stage, is_done, reviewed_by, reviews_of};
 use super::{Caller, Core};
 
@@ -56,6 +57,7 @@ impl Core {
                 format!("The user sent step `{step}` of `{branch}` back: {note}")
             }
         };
+        let who = self.sender(caller)?;
         self.change_plan_of(plan, |core, saved| {
             if saved.plan.branch(&branch).is_some_and(Branch::is_merging) {
                 bail!("{branch} is being merged");
@@ -63,7 +65,7 @@ impl Core {
             match decision {
                 StepDecision::Accept => core.accept_step(saved, &branch, &step),
                 StepDecision::SendBack { note } => {
-                    send_step_back(saved, &branch, &step, note.trim())
+                    send_step_back(saved, &branch, &step, &who, note.trim())
                 }
             }
         })
@@ -73,6 +75,15 @@ impl Core {
         }
         self.advance(now_ms);
         Ok(self.plan(plan)?.clone())
+    }
+
+    /// Who sends something back, in words. Nobody should take what another agent wants
+    /// for what the user wants.
+    pub(super) fn sender(&self, caller: &Caller) -> Result<String> {
+        Ok(match caller {
+            Caller::Editor => "the user".to_owned(),
+            _ => format!("{}, not by the user", self.party_of(caller)?.name),
+        })
     }
 
     fn accept_step(
@@ -102,9 +113,9 @@ impl Core {
         record.talk.question = None;
         record.is_told = false;
         if !matches!(step.draft.kind, StepKind::Write { .. }) {
-            step.state = StepState::Done { answer };
+            let verdict = settled(&step.draft.kind);
+            step.state = StepState::Done { answer, verdict };
             step.agent = None;
-            record.verdict = reviewed_by(step).map(|_| Verdict::Good);
             self.call_off(&saved.employee_seat(id, step_id));
             return Ok(());
         }
@@ -119,12 +130,12 @@ impl Core {
         });
         for review in reviews {
             self.call_off(&saved.employee_seat(id, &review));
-            if let Some((step, record)) = saved.step_mut(id, &review) {
+            if let Some((step, _)) = saved.step_mut(id, &review) {
                 step.state = StepState::Done {
                     answer: "Not needed: the step was accepted as it is.".into(),
+                    verdict: settled(&step.draft.kind),
                 };
                 step.agent = None;
-                record.verdict = Some(Verdict::Good);
             }
         }
         Ok(())
@@ -135,6 +146,7 @@ fn send_step_back(
     saved: &mut SavedPlan,
     id: &BranchId,
     step_id: &StepId,
+    who: &str,
     note: &str,
 ) -> Result<()> {
     if note.is_empty() {
@@ -155,14 +167,14 @@ fn send_step_back(
     let Some((step, record)) = saved.step_mut(id, step_id) else {
         bail!("there is no step {step_id}");
     };
-    let mut letter = format!("Your step is sent back:\n{note}");
+    let mut letter = format!("Your step is sent back by {who}:\n{note}");
     let writes = matches!(step.draft.kind, StepKind::Write { .. });
     match &step.state {
         StepState::Waiting => bail!("{step_id} has not started. It can be changed in the plan"),
         StepState::Working | StepState::Checking | StepState::InReview { .. } => {
             step.state = StepState::Working;
         }
-        StepState::Done { answer } => {
+        StepState::Done { answer, .. } => {
             letter.push_str(&format!("\n\nWhat was said last time:\n{answer}"));
             step.state = StepState::Waiting;
         }
@@ -180,9 +192,8 @@ fn send_step_back(
     record.talk.question = None;
     record.talk.letters.push(letter);
     for review in reviews {
-        if let Some((step, record)) = saved.step_mut(id, &review) {
+        if let Some((step, _)) = saved.step_mut(id, &review) {
             step.state = StepState::Waiting;
-            record.verdict = None;
         }
     }
     if let Some((branch, record)) = saved.branch_mut(id)

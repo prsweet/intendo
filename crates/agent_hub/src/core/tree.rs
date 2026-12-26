@@ -4,12 +4,13 @@ use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchDecision, BranchDraft, BranchId, BranchState, ChosenAgent,
     DecideBranch, DecidePlan, Decision, Merging, NewAgent, Plan, PlanId, PlanState, ProposePlan,
-    StepDraft, StepKind, StepState, Tool,
+    StepDraft, StepKind, Tool,
 };
 use anyhow::{Context as _, Result, bail};
 
 use super::merging::{first_phase, set_merging};
-use super::records::{Leftover, LeftoverStep, SavedPlan, reviewed_by};
+use super::records::{Leftover, LeftoverStep, SavedPlan};
+use super::returns::send_branch_back;
 use super::{Answer, Caller, Core, Effect, Job, Ticket};
 
 impl Core {
@@ -47,19 +48,28 @@ impl Core {
         for id in former {
             self.change_plan_of(id, |_, saved| saved.plan.state = PlanState::Cancelled);
         }
-        self.last_plan += 1;
-        let id = PlanId(self.last_plan);
+        let id = self.next_plan();
         let project_id = project.id().to_owned();
-        let plan = Plan {
+        let mut plan = Plan {
             why_team: proposal.why_team.trim().to_owned(),
             ..Plan::new(id, project_id, title, by, now_ms, branches)
         };
+        plan.budget.tokens = Some(self.enough_tokens(&plan));
         let mut saved = SavedPlan::new(plan.clone(), project.root().to_owned());
         saved.begun_ms = self.turn_began_ms(caller).unwrap_or(now_ms);
-        self.plans.insert(plan.id, saved);
-        self.changed_plans.insert(plan.id);
+        self.add_plan(saved);
         self.advance(now_ms);
         Ok(plan)
+    }
+
+    pub(super) fn next_plan(&mut self) -> PlanId {
+        self.last_plan += 1;
+        PlanId(self.last_plan)
+    }
+
+    pub(super) fn add_plan(&mut self, saved: SavedPlan) {
+        self.changed_plans.insert(saved.plan.id);
+        self.plans.insert(saved.plan.id, saved);
     }
 
     /// Settles what a proposal says in more than one way.
@@ -331,7 +341,9 @@ impl Core {
                 if note.is_empty() {
                     bail!("say what should be different");
                 }
-                self.change_plan_of(plan, |_, saved| send_branch_back(saved, &branch, &note))
+                let who = self.sender(caller)?;
+                let send = |saved: &mut SavedPlan| send_branch_back(saved, &branch, &who, &note);
+                self.change_plan_of(plan, |_, saved| send(saved))
                     .context("that plan is gone")??;
                 if *caller == Caller::Editor {
                     let sentence = format!("The user sent `{branch}` back: {note}");
@@ -370,6 +382,7 @@ impl Core {
         if let Some(manager) = &mut branch.manager {
             manager.agent = None;
         }
+        record.forget_changes();
         record.talk = Default::default();
         let place = branch.place.take();
         let mut left = Vec::new();
@@ -377,31 +390,22 @@ impl Core {
         for step in &mut branch.steps {
             steps.push(step.draft.id.clone());
             step.agent = None;
-            let folder = step.folder.take();
             if let Some(step_record) = record.steps.get_mut(&step.draft.id) {
-                let git_branch = step_record.git_branch.take();
                 step_record.handover = None;
                 step_record.talk = Default::default();
-                if let (Some(folder), Some(git_branch)) = (folder, git_branch) {
-                    left.push(LeftoverStep {
-                        id: step.draft.id.clone(),
-                        folder,
-                        git_branch,
-                    });
-                }
+                left.extend(LeftoverStep::of(step, step_record));
             }
         }
         for step in steps {
             self.call_off(&saved.employee_seat(id, &step));
         }
-        if let Some(place) = place {
-            saved
-                .leftovers
-                .extend(left.into_iter().map(|step| Leftover {
-                    branch: id.clone(),
-                    place: place.clone(),
-                    step: Some(step),
-                }));
+        let steps = left.into_iter().map(|step| Leftover {
+            branch: id.clone(),
+            place: place.clone(),
+            step: Some(step),
+        });
+        saved.leftovers.extend(steps);
+        if place.is_some() {
             saved.leftovers.push(Leftover {
                 branch: id.clone(),
                 place,
@@ -478,55 +482,4 @@ pub(super) fn chosen(branches: &[Branch], choices: &[ChosenAgent]) -> Result<Vec
         }
     }
     Ok(branches)
-}
-
-/// To its manager, who plans what has to be done. Without one, whoever wrote last
-/// does their step again.
-fn send_branch_back(saved: &mut SavedPlan, id: &BranchId, note: &str) -> Result<()> {
-    let (branch, record) = saved.branch_mut(id).context("that branch is gone")?;
-    if branch.place.is_none() {
-        bail!("{id} has not started, so there is nothing to send back");
-    }
-    let mut letter = format!("The branch is sent back to you:\n{note}");
-    if let Some(Merging::Refused(refusal)) = branch.merging() {
-        letter.push_str(&format!("\n\nIt was not merged: {}.", refusal.reason));
-        if let Some(printed) = &refusal.printed {
-            letter.push_str(&format!("\n\n{printed}"));
-        }
-        if !record.conflicts.is_empty() {
-            letter.push_str("\n\nWhoever writes next finds both versions in these files.");
-        } else if record.fails_joined {
-            letter.push_str("\n\nWhoever writes next has what is new in the project too.");
-        }
-    }
-    if branch.manager.is_some() {
-        record.talk.letters.push(letter);
-    } else {
-        let step = record
-            .last_writer
-            .as_ref()
-            .and_then(|id| branch.steps.iter().position(|step| step.draft.id == *id))
-            .or_else(|| branch.steps.len().checked_sub(1))
-            .and_then(|index| branch.steps.get_mut(index))
-            .context("there is nobody to send it back to")?;
-        let former = step.state.answer().map(str::to_owned);
-        step.state = StepState::Waiting;
-        step.returned = 0;
-        let step_id = step.draft.id.clone();
-        if let Some(former) = former {
-            letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
-        }
-        if let Some(step_record) = record.steps.get_mut(&step_id) {
-            step_record.talk.letters.push(letter);
-            step_record.is_told = false;
-        }
-        for step in &mut branch.steps {
-            if reviewed_by(step) == Some(&step_id) {
-                step.state = StepState::Waiting;
-            }
-        }
-    }
-    branch.state = BranchState::Working;
-    record.is_told = false;
-    Ok(())
 }

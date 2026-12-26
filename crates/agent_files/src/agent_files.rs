@@ -9,8 +9,9 @@
 //!   projects/shop/
 //!     project.toml                  which folder it is, `setup` and `run`
 //!     manager.md                    how to plan in this project, by the user
+//!     memory.md                     what agents learned about the project
 //!     agents/reviewer/agent.md      only for this project
-//!     agents/reviewer/memory.md     what it learned here, wherever its agent.md is
+//!     agents/reviewer/memory.md     how it works here, wherever its agent.md is
 //!     teams/pull-request.md
 //!     worktrees/pr-1/branch
 //! ```
@@ -23,6 +24,7 @@ mod disk;
 mod document;
 mod herdr_templates;
 mod project;
+mod rules;
 mod run;
 mod team;
 #[cfg(test)]
@@ -33,7 +35,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{AgentChoice, FileProblem, Project, RunCommand, SavedTeam};
+use agent_hub_client::{AgentChoice, FileProblem, Project, Rules, RunCommand, SavedTeam};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
@@ -45,9 +47,20 @@ pub use crate::herdr_templates::herdr_templates;
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
 /// The agent that plans a project. Its name is the same everywhere.
 pub const PROJECT_MANAGER: &str = "manager";
-/// An agent reads this much of what it remembers. More would crowd out its work.
-pub const MEMORY_LINES: usize = 200;
+/// An agent reads this much of a memory. It pays for that at every start, and more would
+/// crowd out its work.
+pub const MEMORY_LINES: usize = 100;
 const MANAGER_NOTES: &str = "manager.md";
+const MEMORY: &str = "memory.md";
+
+/// Whose memory it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory<'a> {
+    /// What everybody who works in the project is told.
+    Project,
+    /// What only the agent of this name is told in this project.
+    Agent(&'a str),
+}
 
 /// An agent as its `agent.md` describes it: fixed fields at the top, and below
 /// them its instructions in the user's own words.
@@ -262,25 +275,25 @@ impl ProjectFiles {
         if !is_removed {
             bail!("there is no agent called `{name}`");
         }
-        disk::remove(&self.memory_path(&name)?)?;
+        disk::remove(&self.memory_path(Memory::Agent(&name))?)?;
         remove_if_empty(&self.folder.join("agents").join(&name))
     }
 
-    /// The end of what it remembers, [`MEMORY_LINES`] at most.
-    pub fn memory(&self, agent: &str) -> Result<String> {
-        let memory = disk::read_if_there(&self.memory_path(agent)?)?.unwrap_or_default();
+    /// The end of it, [`MEMORY_LINES`] at most.
+    pub fn memory(&self, of: Memory) -> Result<String> {
+        let memory = disk::read_if_there(&self.memory_path(of)?)?.unwrap_or_default();
         let lines = memory.lines().collect::<Vec<_>>();
         Ok(lines[lines.len().saturating_sub(MEMORY_LINES)..].join("\n"))
     }
 
     /// One fact on one line. A fact that is there already is not added again.
-    pub fn remember(&self, agent: &str, fact: &str) -> Result<()> {
+    pub fn remember(&self, of: Memory, fact: &str) -> Result<()> {
         let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
         let fact = fact.strip_prefix("- ").unwrap_or(&fact);
         if fact.is_empty() {
             bail!("there is nothing to remember in it");
         }
-        let path = self.memory_path(agent)?;
+        let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
         let mut memory = disk::read_if_there(&path)?.unwrap_or_default();
         let is_known = memory
@@ -296,9 +309,21 @@ impl ProjectFiles {
         disk::write(&path, &memory)
     }
 
-    pub fn memory_path(&self, agent: &str) -> Result<PathBuf> {
-        let name = known_name(agent)?;
-        Ok(self.folder.join("agents").join(name).join("memory.md"))
+    pub fn memory_path(&self, of: Memory) -> Result<PathBuf> {
+        Ok(match of {
+            Memory::Project => self.folder.join(MEMORY),
+            Memory::Agent(name) => {
+                let name = known_name(name)?;
+                self.folder.join("agents").join(name).join(MEMORY)
+            }
+        })
+    }
+
+    /// Where the user reads and changes what agents learned about the project. From now
+    /// on the project keeps this place.
+    pub fn project_memory_path(&self) -> Result<PathBuf> {
+        project::claim(&self.folder, &self.root)?;
+        self.memory_path(Memory::Project)
     }
 
     /// The teams for this project and for all, as with [`ProjectFiles::agents`].
@@ -373,6 +398,15 @@ impl ProjectFiles {
             saved: saved.filter(|command| !command.trim().is_empty()),
             guess: run::guess(&self.root),
         })
+    }
+
+    pub fn rules(&self) -> Option<Rules> {
+        rules::heaviest(&self.root)
+    }
+
+    /// The files in the project that [`Self::rules`] looks at.
+    pub fn rule_files(&self) -> Vec<PathBuf> {
+        rules::files(&self.root)
     }
 
     pub fn save_run(&self, command: &str) -> Result<()> {

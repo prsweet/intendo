@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentChoice, BranchDraft, Role, SavedAgent, StepKind, Used};
+use crate::{AgentChoice, BranchDraft, Role, Rules, SavedAgent, StepKind, Used};
 
 /// What agents of one kind used, each for one seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,18 +80,20 @@ pub struct Share {
     pub writing: u64,
     /// With reading.
     pub reviewing: u64,
+    pub testing: u64,
     pub managing: u64,
 }
 
 impl Share {
     pub fn all(&self) -> u64 {
-        self.writing + self.reviewing + self.managing
+        self.writing + self.reviewing + self.testing + self.managing
     }
 
     pub fn add(&mut self, role: Role, tokens: u64) {
         match role {
             Role::Writer | Role::Solo => self.writing += tokens,
             Role::Reviewer | Role::Reader => self.reviewing += tokens,
+            Role::Tester | Role::Runner => self.testing += tokens,
             Role::ProjectManager | Role::BranchManager => self.managing += tokens,
         }
     }
@@ -102,6 +104,7 @@ impl Share {
 pub struct Known<'a> {
     pub typical: &'a [Typical],
     pub saved: &'a [SavedAgent],
+    pub rules: Option<&'a Rules>,
 }
 
 impl Known<'_> {
@@ -147,7 +150,7 @@ impl Known<'_> {
                 basis: Basis::OtherModels,
             },
             None => Estimate {
-                tokens: first_guess(role),
+                tokens: first_guess(role) + self.rules.map_or(0, Rules::used_by_an_agent),
                 basis: Basis::Guess,
             },
         }
@@ -182,18 +185,21 @@ impl Known<'_> {
             let branch = self.of_branch(branch);
             share.writing += branch.writing;
             share.reviewing += branch.reviewing;
+            share.testing += branch.testing;
             share.managing += branch.managing;
         }
         share
     }
 }
 
-/// From one plan of three small branches with 13 agents, on 26 December 2026.
+/// From two plans of small branches on 26 December 2026, in a project without rules.
 fn first_guess(role: Role) -> u64 {
     match role {
         Role::Writer | Role::Solo => 70_000,
         Role::Reviewer | Role::Reader => 25_000,
-        Role::ProjectManager | Role::BranchManager => 65_000,
+        Role::Tester => 65_000,
+        Role::Runner => 15_000,
+        Role::ProjectManager | Role::BranchManager => 45_000,
     }
 }
 
@@ -202,8 +208,14 @@ impl StepKind {
         match self {
             Self::Write { .. } => Role::Writer,
             Self::Review { .. } => Role::Reviewer,
+            Self::Test => Role::Tester,
             Self::Read => Role::Reader,
         }
+    }
+
+    /// See [`Role::judges`].
+    pub fn judges(&self) -> bool {
+        self.role().judges()
     }
 }
 
@@ -269,6 +281,10 @@ mod tests {
         let known = Known {
             typical: &typical,
             saved: &saved,
+            rules: Some(&Rules {
+                file: "CLAUDE.md".into(),
+                tokens: 20_000,
+            }),
         };
         let estimate = |role, model| known.estimate(role, Some(&choice(model)));
         let same = |tokens| Estimate {
@@ -279,7 +295,8 @@ mod tests {
         assert_eq!(estimate(Role::Writer, Some("sonnet")), same(20_000));
         let other = estimate(Role::Writer, Some("haiku"));
         assert_eq!((other.tokens, other.basis), (40_000, Basis::OtherModels));
-        assert_eq!(estimate(Role::Reviewer, None).basis, Basis::Guess);
+        let guess = estimate(Role::Reviewer, None);
+        assert_eq!((guess.tokens, guess.basis), (65_000, Basis::Guess));
     }
 
     #[test]

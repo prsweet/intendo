@@ -196,7 +196,8 @@ impl AgentPanel {
             }
         }
         for terminal_id in self.own_tiles() {
-            let is_here = self.terminals.contains_key(&terminal_id);
+            let is_here = self.terminals.contains_key(&terminal_id)
+                && !self.is_ended_plan_agent(terminal_id, cx);
             let address = self.agent_address(terminal_id, cx);
             let belongs_here = self.place_of_terminal(terminal_id, cx) == Place::Page(Page::Own);
             match address {
@@ -213,6 +214,15 @@ impl AgentPanel {
             }
         }
         if self.own_tiles() != before {
+            if self.own_tiles().is_empty()
+                && before
+                    .iter()
+                    .any(|before| self.is_ended_plan_agent(*before, cx))
+            {
+                // What came of it is told to the project manager.
+                self.set_place(Place::Manager);
+                self.open_manager(window, cx);
+            }
             self.serialize(cx);
             cx.notify();
         }
@@ -362,7 +372,7 @@ impl AgentPanel {
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{Agent, PlanState, StepId};
+    use agent_hub_client::{Agent, OpenTryOut, PlanState, StepId};
     use gpui::TestAppContext;
 
     use super::{super::test_project::*, *};
@@ -446,6 +456,58 @@ mod tests {
         test.panel.read_with(&cx, |panel, _| {
             assert!(panel.terminals.is_empty());
         });
+    }
+
+    /// First alone on the page, then beside an agent of the user's own.
+    #[gpui::test]
+    async fn a_runner_leaves_nothing_behind(cx: &mut TestAppContext) {
+        let (test, mut cx) = TestPanel::open(cx).await;
+        let mut state = project_with_branches(&[]);
+        let mut manager = test.run_agent("t1", &mut cx);
+        manager.seat = Some(Seat::ProjectManager);
+        for (address, mine, then) in [
+            ("t2", None, Place::Manager),
+            ("t4", Some("t3"), Place::Page(Page::Own)),
+        ] {
+            let mine = mine.map(|mine| test.run_agent(mine, &mut cx));
+            let mut runner = test.run_agent(address, &mut cx);
+            runner.seat = Some(Seat::Employee {
+                plan: PlanId(9),
+                branch: BranchId("try-out".into()),
+                step: StepId("runner".into()),
+            });
+            state.try_outs = vec![OpenTryOut {
+                id: PlanId(9),
+                claim: "It adds up".into(),
+            }];
+            state.agents = [manager.clone(), runner].into();
+            state.agents.extend(mine.clone());
+            test.set(state.clone(), &mut cx);
+            for shown in mine
+                .iter()
+                .map(|mine| mine.address.as_str())
+                .chain([address])
+            {
+                test.panel.update_in(&mut cx, |panel, window, cx| {
+                    panel.show_agent(shown, window, cx);
+                });
+                cx.run_until_parked();
+            }
+            let runner = test.terminal(address, &cx);
+            assert!(test.tiles(&Page::Own, &cx).contains(&runner));
+            assert_eq!(test.place(&cx), Place::Page(Page::Own));
+
+            test.end_agent(address, &mut cx);
+            state.agents.retain(|agent| agent.address != address);
+            state.try_outs.clear();
+            test.set(state.clone(), &mut cx);
+            assert_eq!(test.place(&cx), then);
+            assert!(!test.tiles(&Page::Own, &cx).contains(&runner));
+            test.panel.read_with(&cx, |panel, _| {
+                assert!(!panel.terminals.contains_key(&runner));
+                assert!(!panel.is_agent_tile(runner));
+            });
+        }
     }
 
     #[gpui::test]

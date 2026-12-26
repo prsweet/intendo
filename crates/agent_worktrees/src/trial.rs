@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use crate::git::Git;
 use crate::merge::{Planned, planned};
 use crate::remove::throw_away;
-use crate::start::{ASIDE, make_folder};
+use crate::start::{ASIDE, CheckOut, make_folder};
 use crate::{Joint, Outcome, include};
 
 /// Beside the folders of the branch and its steps. None of those begins with a dot.
@@ -38,7 +38,7 @@ pub async fn start(root: &Path, branch: &BranchPlace, joint: &Joint) -> Result<P
     let (around, folder) = places(branch)?;
     let aside = around.with_file_name(ASIDE);
     let aside = aside.join(format!("{}{FOLDER}", branch.git_branch.replace('/', "-")));
-    make_folder(root, aside, &folder, None, &joint.commit).await?;
+    make_folder(root, root, aside, &folder, CheckOut::Commit(&joint.commit)).await?;
     include::copy(root, &folder).await?;
     Ok(folder)
 }

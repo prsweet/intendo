@@ -1,8 +1,8 @@
 //! How plans stand, and what whoever asks could do now.
 
 use agent_hub_client::{
-    Agent, Branch, BranchState, Merging, Plan, PlanId, PlanState, ProjectState, Refusal, Standing,
-    Step, StepState, Tool,
+    Agent, Branch, BranchState, InstalledCli, Merging, Plan, PlanId, PlanState, ProjectState,
+    Refusal, Standing, Step, StepState, Tool, now_ms, tokens_in_words,
 };
 
 use super::words::{some_of, status};
@@ -17,15 +17,16 @@ pub fn open_plans(project: &ProjectState, tools: &[Tool]) -> String {
     let plans = plans.filter(|plan| {
         plan.state.is_open() || matches!(plan.state, PlanState::ChangesWanted { .. })
     });
-    let plans = plans.map(|plan| report_plan(plan, &project.agents, tools));
+    let plans = plans.map(|plan| report_plan(plan, project, tools));
     match plans.collect::<Vec<_>>() {
         plans if plans.is_empty() => "There is no open plan.".to_owned(),
         plans => plans.join("\n\n"),
     }
 }
 
-pub fn report_plan(plan: &Plan, agents: &[Agent], tools: &[Tool]) -> String {
+pub fn report_plan(plan: &Plan, project: &ProjectState, tools: &[Tool]) -> String {
     let Plan { id, title, .. } = plan;
+    let agents = &project.agents;
     let how = match &plan.state {
         PlanState::Proposed => "waits for the user to decide. Nothing has started",
         PlanState::ChangesWanted { .. } => "is not approved, because the user wants changes",
@@ -39,10 +40,39 @@ pub fn report_plan(plan: &Plan, agents: &[Agent], tools: &[Tool]) -> String {
     }
     let branches = plan.branches.iter();
     parts.extend(branches.map(|branch| branch_in_plan(plan.id, branch, agents)));
+    if plan.state == PlanState::Running {
+        parts.extend(what_holds_it_back(plan, &project.clis, now_ms()));
+    }
     if let Some(next) = next_in_plan(plan, agents, tools) {
         parts.push(next);
     }
     parts.join("\n")
+}
+
+/// Whoever leads would otherwise look for a mistake in what only has to wait.
+fn what_holds_it_back(plan: &Plan, clis: &[InstalledCli], now_ms: u64) -> Vec<String> {
+    let used_up = plan.budget.tokens.filter(|_| plan.is_used_up());
+    let used_up = used_up.map(|tokens| {
+        format!(
+            "Nothing new begins, because the plan has used up its {} tokens. Only the user can give \
+             it more, below the plan.",
+            tokens_in_words(tokens)
+        )
+    });
+    let limits = clis.iter().flat_map(|cli| {
+        let limits = cli.account.iter().flat_map(|account| &account.limits);
+        limits.map(move |limit| (cli, limit))
+    });
+    let limits = limits.filter_map(|(cli, limit)| {
+        limit.used_up_until(now_ms)?;
+        Some(format!(
+            "The subscription for {} is used up ({}). Whoever needs it begins or goes on by \
+             itself when it is new.",
+            cli.name,
+            limit.in_words(now_ms)
+        ))
+    });
+    used_up.into_iter().chain(limits).collect()
 }
 
 fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
@@ -62,6 +92,9 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
             text.push_str(&format!(", comes after {after}"));
         }
         _ => {}
+    }
+    for note in &branch.notes {
+        text.push_str(&format!("\n  - Note: {note}"));
     }
     for agent in agents {
         let is_here = agent.seat.as_ref();
@@ -136,6 +169,8 @@ pub fn report_branch(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String 
     ];
     let staffing = branch.staffing.iter();
     parts.extend(staffing.map(|staffing| format!("Who does the work: {staffing}")));
+    let notes = branch.notes.iter();
+    parts.extend(notes.map(|note| format!("Note: {note}")));
     let steps = branch.steps.iter();
     let steps = steps.map(|step| report_step_of(step, agents, beginning));
     parts.extend(steps.map(|step| format!("- {}", indented(&step))));
@@ -239,6 +274,7 @@ fn in_words(standing: Standing) -> &'static str {
         Standing::Checking => "its check runs",
         Standing::Working => "working",
         Standing::Waiting => "waiting",
+        Standing::Found => "done, found that something has to change",
         Standing::Done => "done",
         Standing::Dropped => "closed without merging",
     }

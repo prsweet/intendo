@@ -5004,19 +5004,18 @@ async fn test_a_plan_is_listed_as_its_branches(cx: &mut TestAppContext) {
             seat("t4", None),
         ],
         plans: vec![Plan {
-            id: plan,
-            project: "my-project".into(),
-            title: "Solve them".into(),
-            by: Party {
-                address: Some("t1".into()),
-                name: "manager".into(),
-            },
-            proposed_ms: 0,
             state: PlanState::Running,
-            branches: vec![shown],
-            change: None,
-            why_team: String::new(),
-            used: Vec::new(),
+            ..Plan::new(
+                plan,
+                "my-project".into(),
+                "Solve them".into(),
+                Party {
+                    address: Some("t1".into()),
+                    name: "manager".into(),
+                },
+                0,
+                vec![shown],
+            )
         }],
         ..ProjectState::default()
     };
@@ -5031,7 +5030,7 @@ async fn test_a_plan_is_listed_as_its_branches(cx: &mut TestAppContext) {
         [
             "v [my-project]",
             "  Project manager",
-            "  Solve PR 1",
+            "    Solve PR 1",
             "  t4"
         ],
         "who is in the plan or on the page of a branch is not listed again"

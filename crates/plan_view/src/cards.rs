@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use agent_hub_client::{AgentChoice, NewAgent, PlanState, Role, Standing, StepKind, StepState};
+use agent_hub_client::{
+    AgentChoice, NewAgent, PlanState, Role, Standing, StepKind, StepState, now_ms,
+};
 use agent_picker::{AgentOptions, AgentPicker};
 use gpui::{AnyElement, ClickEvent, Div, MouseButton, MouseDownEvent, Stateful};
 use ui::{Tooltip, prelude::*};
@@ -181,7 +183,9 @@ impl PlanView {
             _ if branch.mark == Mark::Gone => String::new(),
             // The card beside it says so.
             _ if branch.standing == Standing::Working && branch.is_to_be_planned() => String::new(),
-            Some(tree) if !is_quiet => branch_line(branch, tree),
+            Some(tree) if !is_quiet => self
+                .held_back(branch, now_ms())
+                .unwrap_or_else(|| branch_line(branch, tree)),
             Some(tree) => waits_for(branch, tree)
                 .or_else(|| starts_from(&branch.branch.from))
                 .unwrap_or_default(),
@@ -234,6 +238,7 @@ impl PlanView {
             let icon = match draft.kind {
                 StepKind::Write { .. } => IconName::Pencil,
                 StepKind::Review { .. } => IconName::Eye,
+                StepKind::Test => IconName::PlayOutlined,
                 StepKind::Read => IconName::Book,
             };
             Icon::new(icon)

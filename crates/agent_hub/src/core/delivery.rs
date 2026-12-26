@@ -48,6 +48,7 @@ impl Core {
             return;
         }
         self.wake_ms = None;
+        self.waits_for_limits = false;
         loop {
             self.has_changed = false;
             self.end_old_permissions(now_ms);
@@ -153,6 +154,10 @@ impl Core {
                 let news = self.news_for(address);
                 if news.is_empty() {
                     return self.remind(address, now_ms);
+                }
+                // It would only answer that nothing is left of its limits.
+                if let Some(until_ms) = self.waits_until(address, now_ms) {
+                    return self.wait_for_limits(until_ms);
                 }
                 (Message::News(news.told), Some(news.parts.join("\n\n")))
             }
@@ -317,7 +322,7 @@ impl Core {
     }
 
     pub fn screen_read(&mut self, address: &str, screen: String, now_ms: u64) {
-        self.tell_of_error(address, &screen);
+        self.knows_why(address, &screen, now_ms);
         if let Some(terminal) = self.terminals.get_mut(address)
             && let Some(id) = terminal.reading.take()
             && terminal.current == Some(id)

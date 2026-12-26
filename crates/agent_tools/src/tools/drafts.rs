@@ -78,6 +78,18 @@ pub fn steps(
     drafts.steps("steps", steps, planned)
 }
 
+/// Whoever does something that is no part of a plan.
+pub fn agent(
+    agent: Agent,
+    role: Role,
+    project: &ProjectState,
+    problems: &mut Problems,
+) -> Option<AgentChoice> {
+    let mut drafts = Drafts::new(project, problems);
+    drafts.describe("agent", &agent);
+    drafts.agent("agent", agent, role)
+}
+
 /// The one of `all` that `id` means.
 fn found_in(id: &str, all: &[String]) -> Option<String> {
     let parts = id.split('/').map(agent_name).collect::<Option<Vec<_>>>()?;
@@ -374,6 +386,7 @@ impl<'a> Drafts<'a> {
         }
         let role = match step.does {
             Some(Does::Review) => Role::Reviewer,
+            Some(Does::Test) => Role::Tester,
             Some(Does::Read) => Role::Reader,
             Some(Does::Write) | None => Role::Writer,
         };
@@ -401,18 +414,28 @@ impl<'a> Drafts<'a> {
                 Some(StepKind::Review { reviews })
             }
             (Does::Review, None) => {
-                let problem = "is missing: the id of the step whose work it reads";
+                let problem = "is missing: the id of the step whose work it judges";
                 self.problems.add(&reviews_at, problem);
                 None
             }
-            (Does::Write | Does::Read, Some(_)) => {
+            (Does::Write | Does::Test | Does::Read, Some(_)) => {
                 let problem = "only a step that does `review` has this";
                 self.problems.add(&reviews_at, problem);
                 None
             }
-            (Does::Write, None) => Some(StepKind::Write {
-                check: step.check.clone(),
-            }),
+            (Does::Write, None) => {
+                // If it is only forgotten, nobody notices before the project is broken.
+                if step.check.is_none() && !step.no_check {
+                    let problem = "is missing: the shell command that shows that the work is \
+                                   right. Set `no_check` if nothing can be run for it";
+                    self.problems.add(&format!("{at}.check"), problem);
+                    return None;
+                }
+                Some(StepKind::Write {
+                    check: step.check.clone(),
+                })
+            }
+            (Does::Test, None) => Some(StepKind::Test),
             (Does::Read, None) => Some(StepKind::Read),
         }
     }

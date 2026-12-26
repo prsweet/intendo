@@ -9,7 +9,7 @@
 //! `choices` marks what depends on the project. [`Choices`](super::schema::Choices)
 //! puts the possible values there.
 
-use agent_hub_client::Verdict;
+use agent_hub_client::{About, Verdict};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -111,24 +111,31 @@ pub struct Step {
     pub id: String,
     /// A few words for the chart.
     pub title: String,
-    /// Everything that the agent has to know. It sees nothing else but the goal of the
-    /// branch and the answers of the steps in `after`. It has a folder of its own, so name
-    /// files from the top of the project, such as `src/main.rs`.
+    /// Everything that the agent has to know and is not told anyway. It is told the goal of
+    /// the branch, the answers of the steps in `after` and its `check`. A reviewer is also
+    /// told the task, the answer and the changes of the step that it reviews, and a tester
+    /// all changes of the branch. So say none of that again. It has a folder of its own, so
+    /// name files from the top of the project, such as `src/main.rs`.
     pub task: String,
     pub agent: Agent,
-    /// `write` changes files. `review` reads what another step wrote and says whether
-    /// it is good. `read` finds something out and changes nothing.
+    /// `write` changes files. `review` says whether what one step wrote is good, before it
+    /// goes into the branch. `test` uses what is in the branch as its user would, and says
+    /// whether it works. `read` finds something out and changes nothing.
     #[schemars(required)]
     pub does: Option<Does>,
-    /// Only if it writes: a shell command, run as it is, that fails without the work and
-    /// succeeds with it, such as `python3 -m unittest`. Not a description. Read the
-    /// project before you name it. It runs on the committed work, so it can't look at
-    /// what is uncommitted.
+    /// Only if it writes, and always then: a shell command, run as it is, that fails without
+    /// the work and succeeds with it, such as `python3 -m unittest`. Not a description. Read
+    /// the project before you name it, and take one that runs its other tests too: it runs
+    /// again before the merge, together with what others did. It runs on the committed work,
+    /// so it can't look at what is uncommitted.
     pub check: Option<String>,
-    /// Only for a review, and always for one: the id of the step whose work it reads.
+    /// True instead of a `check`, only if nothing can be run for it, as for a text.
+    #[serde(default)]
+    pub no_check: bool,
+    /// Only for a review, and always for one: the id of the step whose work it judges.
     pub reviews: Option<String>,
-    /// The ids of the steps that have to be done before. Leave it out for a review: it
-    /// begins when there is something to read.
+    /// The ids of the steps that have to be done before, for a test all those whose result it
+    /// tries. Leave it out for a review: it begins when there is something to read.
     #[serde(default)]
     pub after: Vec<String>,
 }
@@ -138,6 +145,7 @@ pub struct Step {
 pub enum Does {
     Write,
     Review,
+    Test,
     Read,
 }
 
@@ -177,6 +185,51 @@ pub struct NewAgent {
 pub struct CheckPlan {
     /// The number of the plan. All open ones if left out.
     pub plan: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct TryOut {
+    /// One sentence that is true or not: one thing that happens, without a reason, such as
+    /// "`shop add 2.50 3` adds an item". If the user and you disagree, what the user says.
+    pub claim: String,
+    /// What the project does not say, such as what the user did and saw. Whoever tries it
+    /// sees nothing of this conversation.
+    pub how: Option<String>,
+    /// Who tries it, as for a step. A cheap and fast model is enough, unless it is hard to
+    /// get there.
+    pub agent: Agent,
+}
+
+/// [`Finish`] for whoever tried something out.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct FinishTryOut {
+    /// Whether what the sentence says is what happens.
+    pub is_so: IsSo,
+    /// What you ran and what came, in a few lines, word for word where it counts.
+    pub answer: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IsSo {
+    Yes,
+    No,
+    #[default]
+    Unclear,
+}
+
+impl IsSo {
+    pub fn verdict(self) -> Option<Verdict> {
+        match self {
+            Self::Yes => Some(Verdict::Good),
+            Self::No => Some(Verdict::NeedsChanges),
+            Self::Unclear => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -222,15 +275,25 @@ pub struct Finish {
     pub answer: String,
 }
 
+/// [`Finish`] for whoever leads a branch.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
-pub struct FinishReview {
+pub struct FinishBranch {
+    /// Two or three sentences for the user: what the branch has now, and what is open or
+    /// different from the goal. They see the steps, the files and the checks beside it.
+    pub answer: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct FinishVerdict {
     /// `good` if the work can be used as it is.
     #[schemars(with = "VerdictChoice")]
     pub verdict: Option<Verdict>,
-    /// Every problem with its file, its line, what goes wrong and when. If there is
-    /// none, what you looked at.
+    /// Every problem: where it is or what you did, what goes wrong and when. If there is
+    /// none, what you looked at and tried.
     pub answer: String,
 }
 
@@ -249,6 +312,43 @@ enum VerdictChoice {
 pub struct Remember {
     /// One fact in one sentence that makes sense without this conversation.
     pub fact: String,
+    /// Who has to know it: `project` for everybody who works in this project from now on,
+    /// such as a trap in it; `yourself` for you alone, such as how you work here.
+    #[schemars(with = "WhoKnows")]
+    pub about: Option<About>,
+}
+
+/// [`Remember`] for whoever is on a branch.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct RememberOnBranch {
+    /// One fact in one sentence that makes sense without this conversation.
+    pub fact: String,
+    /// Who has to know it: `branch` for everybody on this branch until it is merged, such
+    /// as a decision of the user, or what was tried and does not work; `project` for
+    /// everybody who works in this project from now on, such as a trap in it; `yourself`
+    /// for you alone, such as how you work here.
+    #[schemars(with = "WhoKnowsOnBranch")]
+    pub about: Option<About>,
+}
+
+/// [`About`] in a schema, without what the caller can't choose.
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[expect(dead_code, reason = "only its schema is used")]
+enum WhoKnows {
+    Project,
+    Yourself,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[expect(dead_code, reason = "only its schema is used")]
+enum WhoKnowsOnBranch {
+    Branch,
+    Project,
+    Yourself,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

@@ -465,9 +465,7 @@ mod tests {
         ]);
         let before = Layout::of(&Tree::of(&plan, &[]));
         plan.branches[0].state = BranchState::Working;
-        plan.branches[0].steps[0].state = StepState::Done {
-            answer: "Added".into(),
-        };
+        plan.branches[0].steps[0].state = StepState::done("Added");
         plan.branches[1].steps[0].returned = 2;
         assert_eq!(Layout::of(&Tree::of(&plan, &[])), before);
     }

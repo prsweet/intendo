@@ -8,9 +8,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_hub_client::{
-    Agent, Asked, Branch, Call, ChangeBranch, ChangePlan, HearUser, Hello, HubLocation,
-    PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId, PlanState, ProjectChange,
-    ProjectState, ProposePlan, ROLE_VARIABLE, Role, Seat, Step, WatchProject, Welcome,
+    Agent, Asked, Branch, Call, ChangeBranch, ChangePlan, HearUser, Hello, HubLocation, MyWork,
+    PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId, ProjectChange, ProjectState,
+    ProposePlan, ROLE_VARIABLE, Role, Seat, Step, WatchProject, Welcome, Work,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -190,19 +190,18 @@ impl Shared {
                     why_team,
                 } = read(call);
                 let plan = Plan {
-                    id: PlanId(self.project.plans.len() as u64 + 1),
-                    project: self.project.project.clone(),
-                    title,
-                    by: Party {
-                        address: Some(TERMINAL.into()),
-                        name: "caller".into(),
-                    },
-                    proposed_ms: 0,
-                    state: PlanState::Proposed,
-                    branches: branches.into_iter().map(Branch::new).collect(),
-                    change: None,
                     why_team,
-                    used: Vec::new(),
+                    ..Plan::new(
+                        PlanId(self.project.plans.len() as u64 + 1),
+                        self.project.project.clone(),
+                        title,
+                        Party {
+                            address: Some(TERMINAL.into()),
+                            name: "caller".into(),
+                        },
+                        0,
+                        branches.into_iter().map(Branch::new).collect(),
+                    )
                 };
                 self.project.plans.push(plan.clone());
                 reply::<ProposePlan>(plan)
@@ -230,6 +229,9 @@ impl Shared {
                 serde_json::to_value(self.project.plans.first()).map_err(|error| error.to_string())
             }
             "work.finish" | "work.remember" => Ok(Value::Null),
+            MyWork::METHOD => reply::<MyWork>(Work {
+                text: "You review step `api`.".into(),
+            }),
             "work.ask" => {
                 serde_json::to_value(Asked { manager: None }).map_err(|error| error.to_string())
             }

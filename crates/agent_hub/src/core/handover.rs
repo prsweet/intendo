@@ -1,14 +1,14 @@
 //! Work that was handed in, on its way into the branch: committed, joined with what
 //! is new, checked, reviewed.
 
-use agent_hub_client::{BranchId, Seat, StepId, StepKind, StepState, Verdict};
+use agent_hub_client::{BranchId, Seat, StepId, StepKind, StepState};
 use agent_worktrees::StepPlace;
 
 use super::records::{SavedPlan, Stage, is_done, reviews_of};
 use super::{Core, Effect, Job};
 
 /// How often work is sent back before its step counts as failed.
-const RETURN_LIMIT: u32 = 4;
+pub(super) const RETURN_LIMIT: u32 = 4;
 
 impl Core {
     /// A check can take a quarter of an hour, for work that was dropped meanwhile.
@@ -127,14 +127,12 @@ impl Core {
         let findings = reviews
             .iter()
             .filter_map(|review| {
-                let (step, record) = saved.step(id, review)?;
-                (record.verdict == Some(Verdict::NeedsChanges)).then(|| {
-                    format!(
-                        "{}:\n{}",
-                        step.draft.title,
-                        step.state.answer().unwrap_or("")
-                    )
-                })
+                let review = branch.step(review)?;
+                Some(format!(
+                    "{}:\n{}",
+                    review.draft.title,
+                    review.state.found()?
+                ))
             })
             .collect::<Vec<_>>();
         if findings.is_empty() {
@@ -209,9 +207,8 @@ pub(super) fn send_back(saved: &mut SavedPlan, id: &BranchId, step_id: &StepId, 
         return;
     };
     for review in reviews_of(branch, step_id) {
-        if let Some((step, record)) = saved.step_mut(id, &review) {
+        if let Some((step, _)) = saved.step_mut(id, &review) {
             step.state = StepState::Waiting;
-            record.verdict = None;
         }
     }
     let Some((step, record)) = saved.step_mut(id, step_id) else {

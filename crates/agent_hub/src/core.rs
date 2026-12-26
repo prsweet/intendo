@@ -7,7 +7,9 @@ mod appoint;
 #[cfg(test)]
 mod asking;
 mod begin;
+mod budget;
 mod change;
+mod changed;
 mod decisions;
 mod delivery;
 mod directory;
@@ -17,17 +19,22 @@ mod endings;
 #[cfg(test)]
 mod flow;
 mod handover;
+mod judging;
 mod merging;
 mod news;
 mod permissions;
+mod recall;
 mod records;
 mod requests;
 mod results;
+mod returns;
 mod run;
 mod seats;
 mod starts;
+mod stops;
 mod terminals;
 mod tree;
+mod try_out;
 mod usage;
 mod work;
 
@@ -37,13 +44,15 @@ use std::path::{Path, PathBuf};
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, FileProblem, InstalledCli, NewAgent, Overlap, Party, Plan, PlanId, Project,
-    ProjectState, RequestId, Role, RunCommand, SavedTeam, Typical,
+    ProjectState, RequestId, Role, Rules, RunCommand, SavedTeam,
 };
 use anyhow::{Context as _, Result, bail};
 
+pub use changed::SHOWN_AT_MOST;
 pub use directory::Worker;
 pub use effects::{Answer, Done, Effect, Job, Merge, Sent, Trial};
 pub use merging::StepCheck;
+pub use recall::Memories;
 pub use records::SavedPlan;
 pub use requests::SavedRequest;
 pub use seats::SavedHub;
@@ -80,6 +89,7 @@ pub struct Files {
     pub teams: Vec<SavedTeam>,
     pub problems: Vec<FileProblem>,
     pub run: RunCommand,
+    pub rules: Option<Rules>,
 }
 
 pub struct Core {
@@ -100,7 +110,7 @@ pub struct Core {
     clis: Vec<InstalledCli>,
     overlaps: HashMap<String, Vec<Overlap>>,
     /// What agents used in all plans.
-    typical: Vec<Typical>,
+    typical: usage::TypicalByProject,
     projects: Projects,
     hub: SavedHub,
     last_request: u64,
@@ -109,6 +119,7 @@ pub struct Core {
     effects: Vec<Effect>,
     /// When to look again although nothing happened.
     wake_ms: Option<u64>,
+    waits_for_limits: bool,
     /// Before this, too little is known to say that an agent stopped.
     judge_from_ms: u64,
     /// Before this, no seat is started again after Herdr could not be reached.
@@ -161,12 +172,13 @@ impl Core {
             files: HashMap::new(),
             clis: Vec::new(),
             overlaps: HashMap::new(),
-            typical: Vec::new(),
+            typical: usage::TypicalByProject::default(),
             projects: Projects::default(),
             hub,
             last_ticket: now_ms,
             effects: Vec::new(),
             wake_ms: None,
+            waits_for_limits: false,
             judge_from_ms: 0,
             start_from_ms: 0,
             has_changed: false,
@@ -271,12 +283,19 @@ impl Core {
             plans: self
                 .plans
                 .values()
-                .filter(|saved| saved.plan.project == project.id())
+                .filter(|saved| saved.plan.project == project.id() && !saved.is_try_out)
                 .map(|saved| saved.plan.clone())
                 .collect(),
+            try_outs: self
+                .plans
+                .values()
+                .filter(|saved| saved.plan.project == project.id())
+                .filter_map(SavedPlan::open_try_out)
+                .collect(),
             overlaps: self.overlaps.get(project.id()).cloned().unwrap_or_default(),
-            typical: self.typical.clone(),
+            typical: self.typical.of(project.id()),
             run: files.map(|files| files.run.clone()).unwrap_or_default(),
+            rules: files.and_then(|files| files.rules.clone()),
         }
     }
 

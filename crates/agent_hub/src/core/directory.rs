@@ -5,7 +5,7 @@ use agent_hub_client::{Agent, AgentStatus, Need, Project, SavedAgent};
 use agent_launch::is_same_name;
 
 use super::Core;
-use super::terminals::{Activity, Terminal};
+use super::terminals::{Activity, StopReport, Terminal};
 
 /// Names the saved agent that a terminal was started from.
 pub const SAVED_AS_LABEL: &str = "intendo.agent";
@@ -14,7 +14,7 @@ pub const STARTED_BY_LABEL: &str = "intendo.started-by";
 
 const MAX_PURPOSE_CHARS: usize = 200;
 
-/// An agent and the folder it may be changing files in.
+/// An agent and the folder in which it may be changing files that others get.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub party: agent_hub_client::Party,
@@ -32,6 +32,10 @@ impl Terminal {
 impl Core {
     pub fn workers(&self) -> Vec<Worker> {
         self.agents()
+            .filter(|terminal| {
+                let role = self.role_of(&terminal.record.address);
+                role.is_none_or(|role| role.may_change_files() && !role.has_a_copy())
+            })
             .filter_map(|terminal| {
                 Some(Worker {
                     party: terminal.party(),
@@ -76,6 +80,9 @@ impl Core {
                         (Some(need), _) => AgentStatus::NeedsUser(need.clone()),
                         (None, Activity::Working) => AgentStatus::Working,
                         (None, Activity::NeedsUser) => AgentStatus::NeedsUser(Need::Screen),
+                        (None, Activity::Stopped) if terminal.stop == StopReport::AtLimit => {
+                            AgentStatus::AtLimit
+                        }
                         (None, Activity::Stopped) if terminal.has_error() => AgentStatus::Error,
                         (None, Activity::Stopped) => AgentStatus::Idle,
                         (None, Activity::Unknown) => AgentStatus::Unknown,

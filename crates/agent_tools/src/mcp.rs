@@ -144,15 +144,12 @@ impl Server {
             .iter()
             .find(|version| requested == Some(**version))
             .or(PROTOCOL_VERSIONS.first());
-        let mut result = json!({
+        Ok(json!({
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": TOOL_SERVER, "version": env!("CARGO_PKG_VERSION") },
-        });
-        if let Some(instructions) = tools.instructions() {
-            result["instructions"] = instructions.into();
-        }
-        Ok(result)
+            "instructions": tools.instructions(),
+        }))
     }
 
     fn introduce(&self, client_name: &str) -> Result<&Arc<Tools>> {

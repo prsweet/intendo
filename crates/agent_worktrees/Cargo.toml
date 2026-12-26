@@ -16,6 +16,7 @@ doctest = false
 agent_hub_client.workspace = true
 anyhow.workspace = true
 log.workspace = true
+serde.workspace = true
 smol.workspace = true
 util.workspace = true
 

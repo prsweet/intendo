@@ -36,6 +36,8 @@ Builds are large: 50 GB for the app and as much for the tests. `cargo clean` rem
 
 ```sh
 ./script/check-crates agent_hub plan_view     # format, clippy and tests of these crates
+./script/check-crates --agents                # everything of ours that needs no window, a minute
+./script/check-crates --app                   # everything else of ours, builds most of the app
 cargo nextest run -p editor                   # one of Zed's crates
 ```
 

@@ -178,6 +178,33 @@ fn a_conflict_with_the_project_is_only_sorted_out_once() {
 }
 
 #[test]
+fn what_the_project_got_is_not_new_in_a_branch_that_took_it_in() {
+    let project = Project::new();
+    let branch = project.branch_with("pr-1", "x.txt", "branch\n");
+    let start = |branch: &BranchPlace| block_on(project.repository.starting_point(branch));
+    write(project.root(), "other.txt", "The project's\n");
+    save(project.root(), "Second");
+    assert_eq!(start(&branch).unwrap(), branch.started_from);
+
+    let below = std::slice::from_ref(&branch);
+    let above = project.try_branch("pr-2", &Base::Project, below).unwrap();
+    write(project.root(), "third.txt", "The project's\n");
+    save(project.root(), "Third");
+    for (branch, expected) in [
+        (&branch, head(project.root())),
+        (&above, above.started_from.clone()),
+    ] {
+        let step = project.step(branch, "sort-out");
+        assert_eq!(
+            project.bring_in(&step.folder, &branch.into),
+            BroughtIn::Joined
+        );
+        project.accept(branch, &step, "Join the project");
+        assert_eq!(start(branch).unwrap(), expected, "{}", branch.git_branch);
+    }
+}
+
+#[test]
 fn what_is_left_after_the_commit_neither_counts_nor_keeps_the_git_branch() {
     let project = Project::new();
     let branch = project.branch("pr-1");
@@ -275,4 +302,66 @@ fn a_tracked_file_counts_whatever_its_name_is() {
     assert!(project.commit(&step.folder, "Work"));
     assert_eq!(git(&step.folder, &["show", "HEAD:data.pyc"]), "two");
     assert_eq!(git(&step.folder, &["show", "HEAD:cache/new.txt"]), "new");
+}
+
+#[test]
+fn what_a_commit_changed_can_be_read() {
+    let project = Project::new();
+    write(project.root(), "old.txt", "a\nb\nc\nd\ne\n");
+    write(project.root(), "gone.txt", "gone\n");
+    save(project.root(), "Second");
+    let branch = project.branch("pr-1");
+    let step = project.step(&branch, "api");
+    write(&step.folder, "shared.txt", "one\n--- two\nthree\n");
+    write(&step.folder, "größe \"new\".txt", "new\n");
+    write(&step.folder, "long.txt", &"long\n".repeat(100));
+    fs::write(step.folder.join("picture.bin"), [0, 1, 2]).unwrap();
+    fs::remove_file(step.folder.join("gone.txt")).unwrap();
+    fs::rename(step.folder.join("old.txt"), step.folder.join("moved.txt")).unwrap();
+    project.commit(&step.folder, "Work");
+    project.accept(&branch, &step, "Work");
+    let changes_of = |commit: &str| {
+        let changes = project.repository.changes_of(commit, 400);
+        block_on(changes).unwrap().into_iter()
+    };
+    let head = || git(&branch.folder, &["rev-parse", "HEAD"]);
+    let changes = changes_of(&head()).map(|it| (it.file, it.patch));
+    let changes = changes.collect::<std::collections::BTreeMap<_, _>>();
+    let patch = |file: &str| changes[file].as_deref();
+    assert_eq!(
+        patch("shared.txt"),
+        Some("@@ -1,3 +1,3 @@\n one\n-two\n+--- two\n three")
+    );
+    assert_eq!(
+        patch(r#""größe \"new\".txt""#),
+        Some("new file mode 100644\n@@ -0,0 +1 @@\n+new")
+    );
+    assert_eq!(patch("gone.txt"), Some("deleted file mode 100644"));
+    assert_eq!(patch("moved.txt"), Some("rename from old.txt"));
+    assert_eq!(patch("long.txt"), None);
+    assert!(patch("picture.bin").unwrap().contains("Binary files"));
+    assert_eq!(changes.len(), 6);
+}
+
+#[test]
+fn of_a_commit_that_brings_in_the_project_only_the_work_is_shown() {
+    let project = Project::new();
+    let branch = project.branch_with("pr-1", "x.txt", "branch\n");
+    write(project.root(), "readme.txt", "The shop\n");
+    write(project.root(), "other.txt", "The project's\n");
+    save(project.root(), "Second");
+    let step = project.step(&branch, "sort-out");
+    assert_eq!(
+        project.bring_in(&step.folder, &branch.into),
+        BroughtIn::Joined
+    );
+    write(&step.folder, "readme.txt", "The shop\nIt has x\n");
+    project.commit(&step.folder, "Sorted out");
+    project.accept(&branch, &step, "Join the project");
+    let commit = git(&branch.folder, &["rev-parse", "HEAD"]);
+    let changes = block_on(project.repository.changes_of(&commit, 400)).unwrap();
+    let files = changes.iter().map(|it| it.file.as_str());
+    assert_eq!(files.collect::<Vec<_>>(), ["readme.txt"]);
+    let patch = changes[0].patch.as_deref().unwrap();
+    assert!(patch.contains("++It has x"), "{patch}");
 }

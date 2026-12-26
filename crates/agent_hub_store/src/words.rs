@@ -16,7 +16,9 @@ pub fn need_in_words(agent: &Agent) -> Option<String> {
     let need = match &agent.status {
         AgentStatus::NeedsUser(need) => need,
         AgentStatus::Error => return Some("stopped with an error".into()),
-        AgentStatus::Working | AgentStatus::Idle | AgentStatus::Unknown => return None,
+        AgentStatus::Working | AgentStatus::Idle | AgentStatus::AtLimit | AgentStatus::Unknown => {
+            return None;
+        }
     };
     Some(match need {
         Need::Screen => "asks something".into(),

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchPlace,
     BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Party, Plan, PlanChange,
-    PlanId, PlanState, ProjectState, Refusal, Role, RunCommand, SavedAgent, Seat, Spent, StepDraft,
-    StepId, StepKind, StepState, Typical, Used,
+    PlanId, PlanState, ProjectState, Refusal, Role, Rules, RunCommand, SavedAgent, Seat, Spent,
+    StepDraft, StepId, StepKind, StepState, Typical, Used,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +166,10 @@ pub fn example_project(example: Example) -> ProjectState {
         saved: saved_agents(),
         plans,
         typical: typical(),
+        rules: Some(Rules {
+            file: "CLAUDE.md".into(),
+            tokens: 19_500,
+        }),
         run: RunCommand {
             saved: None,
             guess: Some("npm run dev".into()),
@@ -382,27 +386,23 @@ fn ready(agents: &mut Vec<Agent>) -> Plan {
 }
 
 fn done(answer: &str) -> StepState {
-    StepState::Done {
-        answer: answer.into(),
-    }
+    StepState::done(answer)
 }
 
 pub(crate) fn plan(branches: Vec<BranchDraft>) -> Plan {
-    Plan {
-        id: PlanId(4),
-        project: "shop".into(),
-        title: "Stay signed in, and pay without an account".into(),
-        by: Party {
+    let mut plan = Plan::new(
+        PlanId(4),
+        "shop".into(),
+        "Stay signed in, and pay without an account".into(),
+        Party {
             address: Some("t1".into()),
             name: "manager".into(),
         },
-        proposed_ms: 1,
-        state: PlanState::Proposed,
-        branches: branches.into_iter().map(Branch::new).collect(),
-        change: None,
-        why_team: String::new(),
-        used: Vec::new(),
-    }
+        1,
+        branches.into_iter().map(Branch::new).collect(),
+    );
+    plan.budget.tokens = Some(1_500_000);
+    plan
 }
 
 pub(crate) fn change(branches: Vec<BranchDraft>) -> PlanChange {
@@ -519,6 +519,7 @@ fn clis() -> Vec<InstalledCli> {
         name: name.into(),
         used_percent,
         resets_ms: None,
+        only_models: Vec::new(),
     };
     let efforts = ["low", "medium", "high"];
     vec![

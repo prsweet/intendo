@@ -1,8 +1,7 @@
 //! A panel on a project whose agents and plans are whatever a test says.
 
 use agent_hub_client::{
-    Agent, Base, Branch, BranchDraft, InstalledCli, Party, Plan, PlanState, Role, SavedAgent,
-    default_limit,
+    Agent, Base, Branch, BranchDraft, InstalledCli, Party, Plan, Role, SavedAgent, default_limit,
 };
 use gpui::{TestAppContext, VisualTestContext};
 use hc_terminal::TerminalRecord;
@@ -61,6 +60,17 @@ impl TestPanel {
         }
     }
 
+    pub(super) fn end_agent(&self, address: &str, cx: &mut VisualTestContext) {
+        let ended = TerminalRecord {
+            address: address.into(),
+            state: "exited".into(),
+            ..TerminalRecord::default()
+        };
+        let terminals = cx.update(|_, cx| HcTerminals::try_global(cx).unwrap());
+        terminals.update(cx, |terminals, cx| terminals.add_test_record(ended, cx));
+        cx.run_until_parked();
+    }
+
     pub(super) fn show(&self, page: Page, cx: &mut VisualTestContext) {
         self.panel
             .update_in(cx, |panel, window, cx| panel.show_page(page, window, cx));
@@ -111,21 +121,17 @@ pub(super) fn project_with_branches(branches: &[&str]) -> ProjectState {
         from: Base::Project,
         limit: default_limit(),
     };
-    let plan = Plan {
-        id: PlanId(3),
-        project: "project".into(),
-        title: "Shop".into(),
-        by: Party {
+    let plan = Plan::new(
+        PlanId(3),
+        "project".into(),
+        "Shop".into(),
+        Party {
             address: None,
             name: "manager".into(),
         },
-        proposed_ms: 0,
-        state: PlanState::Proposed,
-        branches: branches.iter().map(draft).map(Branch::new).collect(),
-        change: None,
-        why_team: String::new(),
-        used: Vec::new(),
-    };
+        0,
+        branches.iter().map(draft).map(Branch::new).collect(),
+    );
     ProjectState {
         project: "project".into(),
         connected: true,

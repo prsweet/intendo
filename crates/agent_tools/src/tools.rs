@@ -12,8 +12,7 @@ mod words;
 use std::time::Duration;
 
 use agent_hub_client::{
-    ClientKind, OWN_TOOLS, ProjectState, ROLE_VARIABLE, RULES_VARIABLE, RequestId, Role, Tool,
-    now_ms,
+    ClientKind, MyWork, OWN_TOOLS, ProjectState, ROLE_VARIABLE, RequestId, Role, Tool, now_ms,
 };
 use anyhow::{Context as _, Result, bail};
 use schemars::JsonSchema;
@@ -30,7 +29,7 @@ const DEFAULT_HOLD: Duration = Duration::from_secs(50);
 pub const HOLD_VARIABLE: &str = "INTENDO_AGENTS_HOLD_SECONDS";
 
 /// For an agent of the user's own that is not a saved one. All others are told by
-/// their standing instructions.
+/// [`where_the_work_is`].
 const OWN_INSTRUCTIONS: &str = "\
 Other agents work in this project, each in its own terminal where the user sees them. When the \
 user names one, or asks to hand work over, use ask_agent: it gives the agent the task and returns \
@@ -80,13 +79,18 @@ pub fn role() -> Result<Option<Role>> {
         .transpose()
 }
 
-// Codex shows its model no more than the first 250 characters or so.
-fn where_the_rules_are(role: Role, rules: &str) -> String {
+/// Every CLI shows its model what a tool server says about itself, whatever became of
+/// the conversation. Codex shows no more than the first 250 characters or so.
+fn where_the_work_is(role: Role) -> String {
     let who = match role {
-        Role::Solo => "You work in Intendo now.".to_owned(),
-        role => format!("You are a {} in Intendo now.", role.id().replace('-', " ")),
+        Role::Solo => "You work in Intendo".to_owned(),
+        role => format!("You are a {} in Intendo", role.id().replace('-', " ")),
     };
-    format!("{who} Read your rules first: {rules}. They replace how you worked before.")
+    format!(
+        "{who}. If your rules or your task are not in this conversation, or only in a summary of \
+         it, call `{}` before anything else.",
+        Tool::MyWork.name()
+    )
 }
 
 impl Tools {
@@ -103,11 +107,9 @@ impl Tools {
         &self.hub
     }
 
-    pub fn instructions(&self) -> Option<String> {
-        match self.role {
-            None => Some(OWN_INSTRUCTIONS.to_owned()),
-            Some(role) => variable(RULES_VARIABLE).map(|rules| where_the_rules_are(role, &rules)),
-        }
+    pub fn instructions(&self) -> String {
+        self.role
+            .map_or_else(|| OWN_INSTRUCTIONS.to_owned(), where_the_work_is)
     }
 
     fn tools(&self) -> &'static [Tool] {
@@ -132,12 +134,16 @@ impl Tools {
     fn run(&self, tool: Tool, arguments: Map<String, Value>, call: Call) -> Result<ToolOutput> {
         let project = &self.hub.project()?;
         let text = match tool {
+            Tool::MyWork => {
+                read::<input::Nothing>(arguments, project)?;
+                self.hub.call(MyWork {})?.text
+            }
             Tool::ListAgents => {
                 read::<input::Nothing>(arguments, project)?;
                 if !project.connected {
                     bail!("Herdr is not running, so no agent can be reached");
                 }
-                words::everybody(project, self.hub.caller_in(project), now_ms())
+                words::everybody(project, self.hub.caller_in(project), self.role, now_ms())
             }
             Tool::ProposePlan => {
                 let (input, problems) = read_partly(arguments, project)?;
@@ -151,20 +157,39 @@ impl Tools {
                 let (input, problems) = read_partly(arguments, project)?;
                 self.plan_branch(input, problems, project)?
             }
+            Tool::TryOut => {
+                let (input, problems) = read_partly(arguments, project)?;
+                self.try_out(input, problems, project)?
+            }
             Tool::CheckPlan => self.check_plan(read(arguments, project)?, project)?,
             Tool::CheckBranch => self.check_branch(read(arguments, project)?, project)?,
             Tool::SendBack => self.send_back(read(arguments, project)?, project)?,
             Tool::Tell => self.tell(read(arguments, project)?)?,
             Tool::AskManager => self.ask_manager(read(arguments, project)?)?,
-            Tool::Finish if self.role == Some(Role::Reviewer) => {
-                let input::FinishReview { verdict, answer } = read(arguments, project)?;
+            Tool::Finish if self.role.is_some_and(Role::judges) => {
+                let input::FinishVerdict { verdict, answer } = read(arguments, project)?;
                 self.finish(answer, verdict)?
+            }
+            Tool::Finish if self.role == Some(Role::BranchManager) => {
+                let input::FinishBranch { answer } = read(arguments, project)?;
+                self.finish(answer, None)?
+            }
+            Tool::Finish if self.role == Some(Role::Runner) => {
+                let input::FinishTryOut { is_so, answer } = read(arguments, project)?;
+                self.finish(answer, is_so.verdict())?
             }
             Tool::Finish => {
                 let input::Finish { answer } = read(arguments, project)?;
                 self.finish(answer, None)?
             }
-            Tool::Remember => self.remember(read(arguments, project)?)?,
+            Tool::Remember if self.role.is_some_and(Role::is_on_a_branch) => {
+                let input::RememberOnBranch { fact, about } = read(arguments, project)?;
+                self.remember(fact, about)?
+            }
+            Tool::Remember => {
+                let input::Remember { fact, about } = read(arguments, project)?;
+                self.remember(fact, about)?
+            }
             Tool::AskAgent => return self.ask_agent(read(arguments, project)?, call),
             Tool::CheckRequest => {
                 let input::CheckRequest { id } = read(arguments, project)?;

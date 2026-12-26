@@ -1,8 +1,11 @@
 //! Does what the core decides, after what it decided is saved.
 
+use agent_hub_client::now_ms;
+use agent_launch::AgentCli;
 use anyhow::Result;
 use hc_client::HcClient;
 
+use super::library::ask;
 use super::{Hub, Input, SCREEN_LINES};
 use crate::core::{
     Answer as CoreAnswer, Effect, Launch, Launched, NotLaunched, SeatStart, Sent, Ticket,
@@ -67,14 +70,17 @@ impl Hub {
                     Some(Input::Sent(address, sent))
                 }),
                 Effect::Launch(ticket, launch) => self.launch(ticket, launch),
-                Effect::ReadUse { start, since_ms } => self.read_use(start, since_ms),
-                Effect::ReadScreen(address) => self.in_herdr(async move |herdr| {
-                    let screen = match &herdr {
-                        Some(herdr) => herdr::read_screen(herdr, &address, SCREEN_LINES).await,
-                        None => String::new(),
-                    };
-                    Some(Input::ScreenRead(address, screen))
-                }),
+                Effect::ReadUse { start, since_ms } => {
+                    self.read_use(start, since_ms);
+                    // It used some of the limits as well.
+                    self.ask_clis(now_ms());
+                }
+                Effect::ReadScreen(address) => self.read_screen(address, None),
+                Effect::LookWhyStopped { address, cli } => {
+                    let mut installed = self.clis.installed().iter();
+                    let cli = installed.find(|it| Some(it.id) == cli.as_deref());
+                    self.read_screen(address, cli.copied());
+                }
                 Effect::End(address) => self.in_herdr(async move |herdr| {
                     if let Some(herdr) = &herdr {
                         herdr::end(herdr, &address).await;
@@ -90,6 +96,21 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// `asked`: the CLI that says first what is left of the user's limits.
+    fn read_screen(&self, address: String, asked: Option<AgentCli>) {
+        let inputs = self.inputs.clone();
+        self.in_herdr(async move |herdr| {
+            if let Some(cli) = asked {
+                ask(&cli, &inputs).await;
+            }
+            let screen = match &herdr {
+                Some(herdr) => herdr::read_screen(herdr, &address, SCREEN_LINES).await,
+                None => String::new(),
+            };
+            Some(Input::ScreenRead(address, screen))
+        })
     }
 
     fn read_use(&self, start: SeatStart, since_ms: u64) {

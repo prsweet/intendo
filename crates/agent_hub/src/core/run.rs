@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use agent_hub_client::{BranchId, BranchState, PlanId, PlanState, StepId};
 
+use super::judging::said_by;
 use super::records::{SavedPlan, is_done, reviewed_by};
+use super::returns::send_tested_back;
 use super::{Core, Effect, Job, Ticket};
 
 /// A job that is under way outside.
@@ -52,10 +54,14 @@ impl Core {
     }
 
     fn advance_plan(&mut self, saved: &mut SavedPlan, now_ms: u64) {
-        if saved.plan.state == PlanState::Running {
-            let branches = saved.plan.branches.iter();
-            let branches = branches.map(|branch| branch.id.clone()).collect::<Vec<_>>();
-            for id in branches {
+        if saved.is_try_out && saved.plan.state == PlanState::Running {
+            self.advance_try_out(saved, now_ms);
+        } else if saved.plan.state == PlanState::Running {
+            // What has begun gets on first, and new branches begin in the room it leaves.
+            let mut branches = saved.plan.branches.iter().collect::<Vec<_>>();
+            branches.sort_by_key(|branch| branch.state == BranchState::Waiting);
+            let branches = branches.into_iter().map(|branch| branch.id.clone());
+            for id in branches.collect::<Vec<_>>() {
                 self.advance_branch(saved, &id, now_ms);
             }
             let is_over = saved.plan.branches.iter().all(|it| it.state.is_over());
@@ -67,7 +73,7 @@ impl Core {
     }
 
     fn advance_branch(&mut self, saved: &mut SavedPlan, id: &BranchId, now_ms: u64) {
-        self.unblock_branch(saved, id);
+        self.unblock_branch(saved, id, now_ms);
         let Some(branch) = saved.plan.branch(id).cloned() else {
             return;
         };
@@ -92,28 +98,30 @@ impl Core {
         // Reviews first, so that work which waits for one does not wait for a free place.
         steps.sort_by_key(|step| branch.step(step).is_none_or(|it| reviewed_by(it).is_none()));
         for step in &steps {
-            self.start_step(saved, id, step);
+            self.start_step(saved, id, step, now_ms);
             self.make_step_folder(saved, id, step);
+            self.copy_work(saved, id, step);
             self.hand_on(saved, id, step);
             self.appoint_employee(saved, id, step, now_ms);
         }
-        if let Some((branch, _)) = saved.branch_mut(id)
-            && branch.manager.is_none()
-            && branch.state == BranchState::Working
-            && !branch.steps.is_empty()
-            && branch.steps.iter().all(is_done)
+        let is_done = saved.plan.branch(id).is_some_and(|branch| {
+            branch.manager.is_none()
+                && branch.state == BranchState::Working
+                && !branch.steps.is_empty()
+                && branch.steps.iter().all(is_done)
+        });
+        if is_done
+            && !send_tested_back(saved, id)
+            && let Some((branch, _)) = saved.branch_mut(id)
         {
-            let answers = branch
-                .steps
-                .iter()
-                .filter_map(|step| Some(format!("{}: {}", step.draft.title, step.state.answer()?)));
-            let summary = answers.collect::<Vec<_>>().join("\n\n");
-            branch.state = BranchState::ready(summary);
+            let steps = branch.steps.iter();
+            let answers = steps.filter_map(|step| said_by(&step.draft.title, step));
+            branch.state = BranchState::ready(answers.collect::<Vec<_>>().join("\n\n"));
         }
     }
 
     /// A branch begins when those that it builds on are there.
-    fn unblock_branch(&mut self, saved: &mut SavedPlan, id: &BranchId) {
+    fn unblock_branch(&mut self, saved: &mut SavedPlan, id: &BranchId, now_ms: u64) {
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
@@ -135,6 +143,7 @@ impl Core {
                 BranchState::Ready { .. } | BranchState::Merged { .. }
             )
         });
+        let is_free = is_free && dropped.is_none() && self.may_begin_branch(saved, branch, now_ms);
         if let Some((branch, _)) = saved.branch_mut(id) {
             if let Some(reason) = dropped {
                 branch.state = BranchState::Failed { reason };

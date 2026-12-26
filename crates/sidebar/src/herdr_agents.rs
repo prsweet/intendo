@@ -38,7 +38,14 @@ pub(super) struct HerdrRow {
 pub(super) enum Opens {
     ProjectManager,
     Branch(PlanId, BranchId),
-    Agent { address: String },
+    /// Whoever tries it out, or the project manager while nobody does.
+    TryOut {
+        id: PlanId,
+        runner: Option<String>,
+    },
+    Agent {
+        address: String,
+    },
 }
 
 /// Who it is, and below that what it does.
@@ -431,7 +438,7 @@ pub(super) fn add_herdr_rows(
                 opens: row.opens,
                 text: row.text.matching(query)?,
                 standing: row.standing,
-                depth: 0,
+                depth: row.depth,
                 workspace: workspace.cloned(),
                 starts_section: false,
                 ends_team: false,

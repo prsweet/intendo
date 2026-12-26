@@ -104,7 +104,7 @@ impl Core {
             Ok(Done::Tried(Trial::Conflict(files))) => self.conflicts(saved, id, files),
             Ok(Done::Tried(Trial::Failed { check, printed })) => {
                 if let Some((_, record)) = saved.branch_mut(id) {
-                    record.fails_joined = true;
+                    record.fails_joined_in = Some(check.step.clone());
                 }
                 let reason = format!(
                     "the check of `{}` does not pass on the branch together with what is in the \
@@ -178,14 +178,20 @@ fn merged(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>) {
     }
     for step in &mut branch.steps {
         step.agent = None;
+        // Its copy goes with the folder of the branch.
+        step.folder = None;
+    }
+    for step in record.steps.values_mut() {
+        step.copy = None;
     }
     let place = branch.place.take();
     record.forget_obstacles();
+    record.forget_changes();
     record.talk = Default::default();
     if let Some(place) = place {
         saved.leftovers.push(Leftover {
             branch: id.clone(),
-            place,
+            place: Some(place),
             step: None,
         });
     }

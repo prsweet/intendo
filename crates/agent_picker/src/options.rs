@@ -96,6 +96,14 @@ impl AgentOptions {
         self.clis.iter().find(|known| known.id == cli)
     }
 
+    /// The CLI of `choice` and when it can be used again, if nothing is left of it.
+    pub fn used_up_until(&self, choice: &AgentChoice, now_ms: u64) -> Option<(&str, u64)> {
+        let cli = self.cli_of(choice)?;
+        let model = self.resolve(choice).model;
+        let until_ms = cli.account.as_ref()?.used_up_until(model, now_ms)?;
+        Some((&cli.name, until_ms))
+    }
+
     fn models(&self, choice: &AgentChoice) -> &[Model] {
         self.cli_of(choice)
             .and_then(|cli| cli.models.as_deref())

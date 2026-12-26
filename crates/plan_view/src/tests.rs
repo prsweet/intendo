@@ -268,7 +268,7 @@ fn whoever_has_not_started_can_be_changed_in_a_running_plan(cx: &mut TestAppCont
 #[gpui::test]
 fn it_says_what_goes_on_and_what_it_will_use(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Proposed, cx);
-    for shown in ["plan-now", "why", "expected"] {
+    for shown in ["plan-now", "why", "expected", "budget"] {
         assert!(test.is_shown(shown), "{shown}");
     }
 }
@@ -378,6 +378,71 @@ fn two_fingers_zoom_the_chart_around_them(cx: &mut TestAppContext) {
         moved.x.abs() < px(1.) && moved.y.abs() < px(1.),
         "{moved:?}"
     );
+}
+
+#[gpui::test]
+fn what_a_plan_may_use_can_be_changed_before_it_runs_and_while_it_does(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::Proposed, cx);
+    let set = |at_once: u32, tokens: u64| {
+        let budget = json!({"at_once": at_once, "tokens": tokens});
+        vec![("plan.set_budget", json!({"plan": 4, "budget": budget}))]
+    };
+    test.change(|state| state.plans[0].budget.tokens = Some(2_000_000));
+    assert!(!test.is_shown("budget-warning"));
+    test.click("more-agents");
+    assert_eq!(test.hub.take_calls(), set(7, 2_000_000));
+    test.click("fewer-tokens");
+    assert_eq!(test.hub.take_calls(), set(6, 1_500_000));
+
+    test.change(|state| state.plans[0].budget.tokens = Some(10_000));
+    assert!(test.is_shown("budget-warning"), "it needs more than that");
+    test.click("fewer-tokens");
+    assert_eq!(test.hub.take_calls(), []);
+
+    let mut running = example_project(Example::Running);
+    running.plans[0].budget.tokens = Some(0);
+    test.change(|state| *state = running);
+    assert!(test.is_shown("budget-warning"), "they are used up");
+    test.click("more-tokens");
+    assert_eq!(test.hub.take_calls(), set(6, 10_000));
+}
+
+#[gpui::test]
+fn a_branch_says_what_keeps_it_from_beginning(cx: &mut TestAppContext) {
+    let mut state = example_project(Example::Running);
+    let last = state.plans[0].branches.len() - 1;
+    let waiting = &mut state.plans[0].branches[last];
+    waiting.state = BranchState::Waiting;
+    waiting.after.clear();
+    let mut test = Test::new(state, cx);
+    let says = |test: &mut Test| {
+        test.view.read_with(test.cx, |view, _| {
+            let branch = &view.tree.as_ref().unwrap().branches[last];
+            view.held_back(branch, 1_000)
+        })
+    };
+    assert_eq!(says(&mut test), None);
+
+    test.change(|state| state.plans[0].budget.at_once = 1);
+    assert_eq!(
+        says(&mut test).as_deref(),
+        Some("Waits until others are done")
+    );
+
+    test.change(|state| {
+        for cli in &mut state.clis {
+            for limit in cli.account.iter_mut().flat_map(|it| &mut it.limits) {
+                limit.used_percent = 100;
+                limit.resets_ms = Some(1_000 + 5 * 60 * 60 * 1_000);
+            }
+        }
+    });
+    let used_up = says(&mut test).unwrap();
+    assert!(used_up.ends_with("is used up, new in 5 h"), "{used_up}");
+
+    test.change(|state| state.plans[0].budget.tokens = Some(0));
+    let more = Some("Waits until you allow more tokens");
+    assert_eq!(says(&mut test).as_deref(), more);
 }
 
 #[gpui::test]
@@ -694,11 +759,7 @@ fn the_board_holds_still_under_the_pointer(cx: &mut TestAppContext) {
     test.cx.run_until_parked();
     let before = test.at("board cart/cart");
     test.move_pointer(before.center());
-    test.change(|state| {
-        state.plans[0].branches[1].steps[0].state = StepState::Done {
-            answer: "Added".into(),
-        }
-    });
+    test.change(|state| state.plans[0].branches[1].steps[0].state = StepState::done("Added"));
     assert_eq!(test.at("board cart/cart"), before);
     test.move_pointer(point(px(1.), px(1.)));
     assert!(test.at("board cart/cart").left() > before.right());

@@ -3,7 +3,7 @@
 use agent_hub_client::StepState;
 use serde_json::json;
 
-use crate::orders::{branch, finish, plan, review, verdict, write};
+use crate::orders::{branch, finish, plan, review, test, verdict, write};
 use crate::world::World;
 
 /// A script, as the writer is told the command and must not read in it what the
@@ -39,7 +39,7 @@ fn a_failing_check_and_a_review_send_the_work_back_until_it_is_right() {
         "a",
         &[
             verdict("needs_changes", "Please say more"),
-            format!("when \"was changed\": {}", verdict("good", "Fine")),
+            format!("when \"The work was changed\": {}", verdict("good", "Fine")),
         ],
     );
     let proposed = world.propose(plan(&[branch("b", &[step, reviewer])]));
@@ -82,4 +82,62 @@ fn the_fourth_time_the_step_has_failed_and_whoever_leads_is_told() {
             .then_some(())
     });
     assert_eq!(world.commits(), ["Begin", "Add the check"]);
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn whoever_judges_may_do_anything_in_a_copy_and_a_test_sends_the_branch_back() {
+    let mut world = World::new();
+    let step = write(
+        "a",
+        "Add a",
+        &[
+            "write a.txt: closed".into(),
+            finish("first"),
+            "when \"A test of the branch\": write a.txt: open".into(),
+            format!("when \"A test of the branch\": {}", finish("second")),
+        ],
+    );
+    let reviewer = review(
+        "look",
+        "a",
+        &[
+            "write a.txt: scribbled on".into(),
+            "write notes.txt: mine".into(),
+            verdict("good", "Fine"),
+            "when \"The work was changed\": write a.txt: scribbled on".into(),
+            format!(
+                "when \"The work was changed\": {}",
+                verdict("good", "Still fine")
+            ),
+        ],
+    );
+    let tester = test(
+        "try",
+        &["a"],
+        &[
+            "read a.txt".into(),
+            "write tried.txt: once".into(),
+            verdict("needs_changes", "It does not open"),
+            "when \"The work was changed\": read a.txt".into(),
+            "when \"The work was changed\": read tried.txt".into(),
+            format!(
+                "when \"The work was changed\": {}",
+                verdict("good", "It opens")
+            ),
+        ],
+    );
+    let proposed = world.propose(plan(&[branch("b", &[step, reviewer, tester])]));
+    world.approve(&proposed);
+
+    world.wait_ready("b");
+    let seen = world.answers("tester", "read a.txt");
+    assert_eq!(seen, ["closed\n", "open\n"]);
+    let left = world.answers("tester", "read tried.txt").join("");
+    assert!(left.contains("No such file"), "{left}");
+    world.merge(&proposed, "b");
+    assert_eq!(world.file("a.txt").as_deref(), Some("open\n"));
+    assert_eq!(world.file("notes.txt"), None);
+    assert_eq!(world.file("tried.txt"), None);
+    world.assert_cleaned_up();
 }

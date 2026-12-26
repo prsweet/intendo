@@ -5,8 +5,9 @@ use agent_hub_client::{Base, BranchPlace, Pushed};
 use anyhow::{Context as _, Result, bail};
 
 use crate::git::{Git, complaint, reference};
+use crate::turns::Turns;
 
-pub async fn push(branch: &BranchPlace, from: &Base) -> Result<Pushed> {
+pub async fn push(branch: &BranchPlace, from: &Base, turns: &Turns) -> Result<Pushed> {
     let git = Git::with_users_rules(&branch.folder);
     if git.setting("remote.origin.url").await?.is_none() {
         bail!("the project has no `origin` to push to");
@@ -14,12 +15,17 @@ pub async fn push(branch: &BranchPlace, from: &Base) -> Result<Pushed> {
     let commit = git.tip(&branch.git_branch).await?;
     let target = target(&git, branch, from, &commit).await?;
     let what = format!("{}:{}", reference(&branch.git_branch), reference(&target));
-    let output = git
-        .output(["push", "--set-upstream", "origin", &what])
-        .await?;
+    let output = git.output(["push", "origin", &what]).await?;
     if !output.status.success() {
         bail!("`origin` did not take it: {}", complaint(&output));
     }
+    // Git could do this too, but at a time when somebody else changes the settings.
+    let setting = |name: &str| format!("branch.{}.{name}", branch.git_branch);
+    let settings = turns.with_settings().await;
+    git.run(["config", &setting("remote"), "origin"]).await?;
+    git.run(["config", &setting("merge"), &reference(&target)])
+        .await?;
+    drop(settings);
     let link = link(&String::from_utf8_lossy(&output.stderr));
     let before = branch.pushed.as_ref();
     Ok(Pushed {

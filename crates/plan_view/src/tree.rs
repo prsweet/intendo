@@ -5,9 +5,7 @@ use agent_hub_client::{
     StepId, StepKind, StepState,
 };
 use agent_hub_store::need_in_words;
-use collections::{HashMap, HashSet};
-
-use crate::edits::Edits;
+use collections::HashMap;
 
 /// Where a branch or a step is in its plan.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -198,50 +196,6 @@ impl Tree {
             None => self.branch(&place.branch).is_some(),
         }
     }
-
-    /// How many agents can be at work at the same time, at most.
-    pub(crate) fn most_at_once(&self, edits: &Edits) -> u32 {
-        let branches = self
-            .branches
-            .iter()
-            .filter(|branch| branch.mark != Mark::Gone && !branch.branch.state.is_over())
-            .collect::<Vec<_>>();
-        self.heaviest(&branches, edits)
-    }
-
-    /// The most agents of branches that can all run together.
-    fn heaviest(&self, branches: &[&TreeBranch], edits: &Edits) -> u32 {
-        let Some((first, others)) = branches.split_first() else {
-            return 0;
-        };
-        let beside = others
-            .iter()
-            .copied()
-            .filter(|other| !self.comes_before(first, other) && !self.comes_before(other, first))
-            .collect::<Vec<_>>();
-        let with_it = first.most_at_once(edits) + self.heaviest(&beside, edits);
-        if beside.len() == others.len() {
-            with_it
-        } else {
-            with_it.max(self.heaviest(others, edits))
-        }
-    }
-
-    fn comes_before(&self, earlier: &TreeBranch, later: &TreeBranch) -> bool {
-        let mut seen = HashSet::default();
-        let mut open = later.branch.after.iter().collect::<Vec<_>>();
-        while let Some(id) = open.pop() {
-            if *id == earlier.branch.id {
-                return true;
-            }
-            if seen.insert(id)
-                && let Some(branch) = self.branch(id)
-            {
-                open.extend(&branch.branch.after);
-            }
-        }
-        false
-    }
 }
 
 impl TreeBranch {
@@ -266,7 +220,9 @@ impl TreeBranch {
     pub(crate) fn done_steps(&self) -> usize {
         let steps = self.steps.iter();
         steps
-            .filter(|step| step.standing == Standing::Done && step.mark != Mark::Gone)
+            .filter(|step| {
+                matches!(step.standing, Standing::Done | Standing::Found) && step.mark != Mark::Gone
+            })
             .count()
     }
 
@@ -283,15 +239,6 @@ impl TreeBranch {
     /// Whether it has begun and there is something left to do in it.
     pub(crate) fn is_at_work(&self) -> bool {
         self.branch.state == BranchState::Working
-    }
-
-    fn most_at_once(&self, edits: &Edits) -> u32 {
-        let limit = edits.limit(&self.branch.id, self.branch.limit);
-        match &self.branch.manager {
-            // It may plan more steps than there are now.
-            Some(_) => 1 + limit,
-            None => limit.min(self.planned_steps() as u32),
-        }
     }
 
     /// Whether its manager can still be given to somebody else.
@@ -311,12 +258,17 @@ impl TreeStep {
         self.mark != Mark::Gone && self.step.state == StepState::Waiting
     }
 
+    /// Whether it has begun and goes on by itself when the user's limit is new.
+    pub(crate) fn is_at_limit(&self) -> bool {
+        self.step.state == StepState::Working && self.standing == Standing::Waiting
+    }
+
     /// The steps of its branch that come before it.
     pub(crate) fn comes_after(&self) -> impl Iterator<Item = &StepId> {
         let draft = &self.step.draft;
         let reviewed = match &draft.kind {
             StepKind::Review { reviews } => Some(reviews),
-            StepKind::Write { .. } | StepKind::Read => None,
+            StepKind::Write { .. } | StepKind::Test | StepKind::Read => None,
         };
         let reviewed = reviewed.filter(|id| !draft.after.contains(id));
         reviewed.into_iter().chain(&draft.after)
@@ -478,23 +430,6 @@ mod tests {
             numbers(&Tree::of(&running, &[])),
             (vec![Some(1), None], vec![Some(1), None, Some(2)])
         );
-    }
-
-    #[test]
-    fn branches_that_wait_for_each_other_do_not_add_up() {
-        let mut first = branch("first", vec![]);
-        first.limit = 2;
-        let mut second = branch("second", vec![]);
-        second.limit = 5;
-        second.after = vec![first.id.clone()];
-        let mut third = branch("third", vec![]);
-        third.limit = 1;
-        third.after = vec![second.id.clone()];
-        let mut beside = branch("beside", vec![writes("one"), writes("two")]);
-        beside.manager = None;
-        let tree = Tree::of(&plan(vec![first, second, third, beside]), &[]);
-        // The second with its manager, and both steps beside it.
-        assert_eq!(tree.most_at_once(&Edits::default()), 6 + 2);
     }
 
     #[test]

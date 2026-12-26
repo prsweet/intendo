@@ -2,9 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use agent_hub_client::{Branch, PlanState};
+use agent_hub_client::{Branch, BranchId, PlanState};
+use agent_worktrees::{StepPlace, name_of_copy};
 
-use super::records::SavedPlan;
+use super::records::{Leftover, SavedPlan, is_done};
 use super::{Core, Job};
 
 /// What `agent_worktrees` calls the folder of a branch itself.
@@ -36,7 +37,13 @@ impl Core {
                 if used.contains(&(saved.plan.project.clone(), folder_name.clone())) {
                     continue;
                 }
-                let steps = branch.steps.iter().map(|step| step.draft.id.0.clone());
+                let steps = branch
+                    .steps
+                    .iter()
+                    .map(|step| match step.draft.kind.judges() {
+                        true => name_of_copy(&step.draft.id.0),
+                        false => step.draft.id.0.clone(),
+                    });
                 // The folder of the branch goes last, as the others are beside it.
                 for name in steps.chain([BRANCH_FOLDER.to_owned()]) {
                     let job = Job::RemoveAbandoned {
@@ -54,12 +61,35 @@ impl Core {
         }
     }
 
+    /// The folder of a step that is done, before it is removed.
+    pub(super) fn free_folder(&self, saved: &SavedPlan, id: &BranchId) -> Option<StepPlace> {
+        let leftovers = saved.leftovers.iter().filter(|it| it.branch == *id);
+        leftovers
+            .filter(|leftover| {
+                leftover.step.as_ref().is_some_and(|step| {
+                    let is_done = saved.step(id, &step.id).is_some_and(|(it, _)| is_done(it));
+                    is_done && !self.has_job(saved.plan.id, id, Some(&step.id))
+                })
+            })
+            .filter_map(Leftover::place)
+            .find(|place| !self.is_taken_over(place))
+    }
+
+    fn is_taken_over(&self, place: &StepPlace) -> bool {
+        self.jobs.values().any(|running| {
+            matches!(&running.job, Job::StartStep { goes_on_in: Some(it), .. } if it == place)
+        })
+    }
+
     pub(super) fn remove_leftovers(&mut self, saved: &mut SavedPlan) {
         for leftover in saved.leftovers.clone() {
             let id = &leftover.branch;
             let step = leftover.step.as_ref().map(|step| &step.id);
             let is_busy = match step {
-                Some(step) => self.has_job(saved.plan.id, id, Some(step)),
+                Some(step) => {
+                    self.has_job(saved.plan.id, id, Some(step))
+                        || leftover.place().is_some_and(|it| self.is_taken_over(&it))
+                }
                 // The folders of its steps go first.
                 None => {
                     self.jobs
@@ -74,15 +104,9 @@ impl Core {
             if is_busy || self.is_somebody_leaving(saved, id) {
                 continue;
             }
-            let branch = leftover.place.clone();
-            let job = match &leftover.step {
-                Some(step) => Job::RemoveStep {
-                    branch,
-                    step: step.place(),
-                },
-                None => Job::RemoveBranch { branch },
-            };
-            self.start_job(saved, id, step, job);
+            if let Some(job) = leftover.removal() {
+                self.start_job(saved, id, step, job);
+            }
         }
     }
 }

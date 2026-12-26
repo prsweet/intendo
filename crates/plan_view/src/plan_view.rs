@@ -2,6 +2,7 @@
 
 mod board;
 mod branch_actions;
+mod budget;
 mod buttons;
 mod cards;
 mod chart;
@@ -26,7 +27,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use agent_hub_client::{
-    AgentChoice, BranchDraft, BranchId, ChooseAgent, ChosenAgent, Plan, PlanId, PlanState, Typical,
+    AgentChoice, BranchDraft, BranchId, ChooseAgent, ChosenAgent, Plan, PlanId, PlanState, Rules,
+    Typical,
 };
 use agent_hub_store::ProjectAgents;
 use agent_picker::AgentOptions;
@@ -84,13 +86,13 @@ pub struct PlanView {
     options: Rc<AgentOptions>,
     /// What agents used before, to tell what this plan will use.
     typical: Vec<Typical>,
+    rules: Option<Rules>,
     plans: Vec<OtherPlan>,
     /// Chosen by the user or whoever embeds this, instead of the newest.
     pinned: Option<PlanId>,
     /// The plan that is shown. It stays while nobody knows how it stands.
     tree: Option<Tree>,
     layout: Rc<Layout>,
-    most_at_once: u32,
     draft: Draft,
     other_drafts: HashMap<PlanId, Draft>,
     selected: Option<Spot>,
@@ -131,11 +133,11 @@ impl PlanView {
             focus_handle: cx.focus_handle(),
             options: Rc::default(),
             typical: Vec::new(),
+            rules: None,
             plans: Vec::new(),
             pinned: None,
             tree: None,
             layout: Rc::default(),
-            most_at_once: 0,
             draft: Draft::default(),
             other_drafts: HashMap::default(),
             selected: None,
@@ -173,7 +175,7 @@ impl PlanView {
             return;
         };
         let options = AgentOptions::of(state);
-        let typical = state.typical.clone();
+        let known = (state.typical.clone(), state.rules.clone());
         let plans = OtherPlan::all(project);
         let shown = self.plan_to_show(project.plans());
         let tree = shown.map(|plan| Tree::of(plan, project.agents()));
@@ -182,8 +184,8 @@ impl PlanView {
             self.options = Rc::new(options);
             cx.notify();
         }
-        if self.typical != typical {
-            self.typical = typical;
+        if (&self.typical, &self.rules) != (&known.0, &known.1) {
+            (self.typical, self.rules) = known;
             cx.notify();
         }
         if self.plans != plans {
@@ -249,7 +251,6 @@ impl PlanView {
             self.selected = None;
         }
         self.board.update(&tree);
-        self.most_at_once = tree.most_at_once(&self.draft.edits);
         self.tree = Some(tree);
         self.update_detail(cx);
         cx.notify();
@@ -321,7 +322,6 @@ impl PlanView {
             let proposed = proposed.branch.limit;
             let edits = &mut self.draft.edits;
             edits.choose_limit(branch.clone(), proposed, limit);
-            self.most_at_once = tree.most_at_once(edits);
             cx.notify();
         }
     }

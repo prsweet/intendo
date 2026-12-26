@@ -232,9 +232,8 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: false
     pub show_count_badge: Option<bool>,
-    /// INTENDO: whether terminals in the agent panel run in herdr-core (`hc`), so
-    /// that agents keep working while the editor is closed. Needs a running `hc`
-    /// server; without one they are ordinary terminals.
+    /// INTENDO: whether agents keep working while Intendo is closed. They run in Herdr
+    /// then, which comes with Intendo. Without it they are ordinary terminals.
     ///
     /// Default: true
     pub persistent_agents: Option<bool>,

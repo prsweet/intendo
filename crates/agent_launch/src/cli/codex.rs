@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{
-    Account, Limit, Model, RULES_VARIABLE, Role, SESSION_VARIABLE, Spent, TOOL_SERVER,
-};
+use agent_hub_client::{Account, Limit, Model, Role, SESSION_VARIABLE, Spent, TOOL_SERVER};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,7 +14,7 @@ use super::{AgentCli, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent, span_in_words};
 use crate::shell::command_line;
 use crate::spent::{Conversation, time_ms};
-use crate::start::{environment, instructions, instructions_again, path_text, tool_names};
+use crate::start::{environment, instructions, path_text, tool_names};
 use crate::{Assignment, Start};
 
 pub(super) const CLI: AgentCli = AgentCli {
@@ -101,8 +99,10 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
     }
 
     match role {
-        Some(Role::Writer) => words.extend(["--sandbox", "workspace-write"].map(str::to_owned)),
         Some(Role::Solo) | None => {}
+        Some(role) if role.may_change_files() => {
+            words.extend(["--sandbox", "workspace-write"].map(str::to_owned));
+        }
         Some(_) => {
             words.extend(
                 ["--sandbox", "read-only", "--ask-for-approval", "never"].map(str::to_owned),
@@ -128,15 +128,8 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
     let instructions = instructions(assignment);
     let mut environment = environment(assignment);
     environment.insert(SESSION_VARIABLE.to_owned(), path_text(assignment.session)?);
-    let mut files = Vec::new();
     if !instructions.is_empty() {
         set(format!("developer_instructions={}", text(&instructions)?));
-        // It reads that setting only for a new conversation. What a tool server
-        // says about itself does reach an old one, but is cut after a sentence or
-        // two, so ours names this file.
-        let again = assignment.session.join("instructions-again.md");
-        environment.insert(RULES_VARIABLE.to_owned(), path_text(&again)?);
-        files.push((again, instructions_again(&instructions)));
     }
     set(format!(
         "mcp_servers={}",
@@ -148,7 +141,7 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
 
     Ok(Start {
         line: command_line(words.iter().map(String::as_str)),
-        files,
+        files: Vec::new(),
         has_message: assignment.message.is_some(),
     })
 }
@@ -302,6 +295,7 @@ fn read_offer(output: &str, offer: &mut Offer) -> Result<()> {
                         .map_or_else(|| "limit".into(), span_in_words),
                     used_percent: percent(window.used_percent),
                     resets_ms: window.resets_at.map(|seconds| seconds * 1_000),
+                    only_models: Vec::new(),
                 })
                 .collect(),
         });

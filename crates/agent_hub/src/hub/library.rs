@@ -1,5 +1,7 @@
 //! What the hub knows from the user's files and from the CLIs.
 
+use agent_launch::AgentCli;
+
 use super::*;
 
 impl Hub {
@@ -75,17 +77,18 @@ impl Hub {
         for cli in self.clis.installed() {
             let cli = *cli;
             let inputs = self.inputs.clone();
-            smol::spawn(async move {
-                match agent_launch::offer(&cli).await {
-                    Ok(offer) => {
-                        if inputs.send(Input::Offer(cli.id.to_owned(), offer)).is_err() {
-                            log::debug!("the hub ended before {} answered", cli.name);
-                        }
-                    }
-                    Err(error) => log::info!("{error:#}"),
-                }
-            })
-            .detach();
+            smol::spawn(async move { ask(&cli, &inputs).await }).detach();
         }
+    }
+}
+
+pub(super) async fn ask(cli: &AgentCli, inputs: &mpsc::Sender<Input>) {
+    match agent_launch::offer(cli).await {
+        Ok(offer) => {
+            if inputs.send(Input::Offer(cli.id.to_owned(), offer)).is_err() {
+                log::debug!("the hub ended before {} answered", cli.name);
+            }
+        }
+        Err(error) => log::info!("{error:#}"),
     }
 }

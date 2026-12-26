@@ -26,6 +26,7 @@ mod questions;
 mod refusals;
 mod retries;
 mod stand_in;
+mod trying;
 mod unfinished;
 mod whole_way;
 mod world;

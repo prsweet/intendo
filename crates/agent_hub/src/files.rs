@@ -42,6 +42,7 @@ pub fn read(root: &Path) -> Result<Files> {
         teams: teams.items,
         problems,
         run: files.run()?,
+        rules: files.rules(),
     })
 }
 
@@ -80,9 +81,9 @@ fn follow_until_closed(
                 }
             })
             .context("watching saved files")?;
-        for folder in folders(&projects) {
-            if let Err(error) = watcher.watch(&folder, RecursiveMode::NonRecursive) {
-                log::warn!("watching {}: {error}", folder.display());
+        for path in watched(&projects) {
+            if let Err(error) = watcher.watch(&path, RecursiveMode::NonRecursive) {
+                log::warn!("watching {}: {error}", path.display());
             }
         }
         for (id, root) in &projects {
@@ -110,30 +111,32 @@ fn follow_until_closed(
     }
 }
 
-/// Those that hold what is saved, or the nearest one that is there of those that
-/// will.
-fn folders(projects: &BTreeMap<String, PathBuf>) -> Vec<PathBuf> {
+/// The folders that hold what is saved, or the nearest one that is there of those that
+/// will, and the rules in the project itself. Not the whole project: a build in it would
+/// never let this rest.
+fn watched(projects: &BTreeMap<String, PathBuf>) -> Vec<PathBuf> {
     let mut bases = Vec::new();
+    let mut watched = Vec::new();
     for root in projects.values() {
         match project(root) {
             Ok(files) => {
-                bases.extend([files.home().folder().to_owned(), files.folder().to_owned()])
+                bases.extend([files.home().folder().to_owned(), files.folder().to_owned()]);
+                watched.extend(files.rule_files());
             }
             Err(error) => log::warn!("finding the files of {}: {error:#}", root.display()),
         }
     }
-    let mut folders = Vec::new();
     for base in bases {
         for kind in ["agents", "teams"] {
             let folder = base.join(kind);
             if let Ok(entries) = std::fs::read_dir(&folder) {
-                folders.extend(
+                watched.extend(
                     entries
                         .filter_map(|entry| Some(entry.ok()?.path()))
                         .filter(|path| path.is_dir()),
                 );
             }
-            folders.extend(
+            watched.extend(
                 folder
                     .ancestors()
                     .find(|it| it.is_dir())
@@ -141,7 +144,7 @@ fn folders(projects: &BTreeMap<String, PathBuf>) -> Vec<PathBuf> {
             );
         }
     }
-    folders.sort();
-    folders.dedup();
-    folders
+    watched.sort();
+    watched.dedup();
+    watched
 }
