@@ -4,22 +4,42 @@
 #
 #   ./script/check-crates agent_hub agent_tools
 #   ./script/check-crates -t a_step_waits agent_hub    only tests with this in their name
+#   ./script/check-crates --agents                     all of ours without a window, a minute
+#   ./script/check-crates --app                        all others of ours, builds most of the app
+#   ./script/check-crates --no-tests --agents          only format and clippy
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
+agents=(agent_files agent_hub agent_hub_client agent_launch agent_tools agent_worktrees)
+app=(
+    agent_changes agent_grid agent_hub_store agent_picker agent_review agent_ui citations hc_client
+    hc_terminal intendo_actions intendo_credentials_provider intendo_disk_changes intendo_env_vars
+    intendo_migration intendo_modes intendo_recent_files intendo_recovery intendo_sync
+    intendo_update json_canvas markdown_export markdown_live_preview markdown_writing math_render
+    note_graph pdf_viewer plan_view sidebar typeset_preview
+)
+
 filter=""
-if [[ ${1:-} == "-t" ]]; then
-    filter=${2:-}
-    shift 2
-fi
-if [[ $# -eq 0 ]]; then
-    sed -n '2,6s/^# \{0,1\}//p' "$0"
+has_tests=true
+crates=()
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -t) filter=${2:-} && shift ;;
+        --no-tests) has_tests=false ;;
+        --agents) crates+=("${agents[@]}") ;;
+        --app) crates+=("${app[@]}") ;;
+        *) crates+=("$1") ;;
+    esac
+    shift
+done
+if [[ ${#crates[@]} -eq 0 ]]; then
+    sed -n '2,9s/^# \{0,1\}//p' "$0"
     exit 2
 fi
 
 packages=()
-for crate in "$@"; do
+for crate in "${crates[@]}"; do
     packages+=(-p "$crate")
 done
 shown=${LINES_SHOWN:-120}
@@ -46,6 +66,8 @@ else
     echo "== clippy"
     cargo clippy "${packages[@]}" --all-targets -- --deny warnings 2>&1 | findings
     [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(clippy)
+fi
+if [[ -z $filter && $has_tests == true ]]; then
     echo "== tests"
     cargo test --no-fail-fast "${packages[@]}" 2>&1 |
         grep -E '^error|panicked|FAILED|failed|^test result|^ *(left|right):|-->' |

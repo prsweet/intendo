@@ -1,0 +1,56 @@
+# Checks what is ours, on `main` and in pull requests. What is Zed's is tested by Zed, and
+# by us when we merge it, see docs/intendo/maintaining.
+name: Intendo Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest state is of interest.
+concurrency:
+  group: intendo-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Nobody debugs these builds, and without it they fit on the disk of the machine.
+  CARGO_PROFILE_DEV_DEBUG: "false"
+  CARGO_INCREMENTAL: "0"
+  LINES_SHOWN: "1000"
+
+jobs:
+  agents:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: ./script/check-crates --agents
+
+  # Intendo is only tried out on macOS. This keeps Linux from breaking without notice.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: ./script/check-keymaps && ./script/check-todos
+      - run: ./script/check-crates --no-tests --agents
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: ./script/check-crates --app
