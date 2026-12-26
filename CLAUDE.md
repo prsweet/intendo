@@ -109,8 +109,8 @@ sets a 60s slow-timeout that terminates hung tests, serializes `db` tests, and g
 macOS with `Too many open files (os error 24)`.
 
 Other checks CI runs: `./script/prettier`, `./script/check-todos`, `./script/check-keymaps`.
-Intendo has no user documentation of its own yet; Zed's manual, its workflows and its legal texts
-are not in this repository (`DROPPED` in `script/rename-from-zed`).
+Our own pages, for users too, are in `docs/intendo`; `script/rename-from-zed` drops everything else in
+`docs/` as Zed's manual, along with its workflows and legal texts (`DROPPED`).
 Visual regression tests: `cargo run -p intendo --bin intendo-visual-test-runner --features visual-tests`
 (prefix with `UPDATE_BASELINE=1` to re-record).
 

@@ -7,6 +7,8 @@ manager what you want, approve its plan, and watch the work move. Your own Claud
 Codex or Antigravity subscription does it. When you want to read, change or debug the
 code yourself, a full editor is one key away.
 
+![A plan that waits for approval](./docs/intendo/pictures/plan.webp)
+
 > [!NOTE]
 > Intendo is early. macOS on Apple silicon is the only build that is tried out.
 
@@ -28,6 +30,13 @@ code yourself, a full editor is one key away.
   LaTeX, PDFs and notebooks.
 
 All you install besides Intendo is the CLI of an agent that you already use.
+
+## Read more
+
+- [Demo](./docs/intendo/demo.md): one real plan, from the first sentence to the merge.
+- [How to use it](./docs/intendo/how-to-use.md): your first plan, shortcuts, files, and help when stuck.
+- [Features](./docs/intendo/features.md), and the [plan](./docs/intendo/roadmap.md) with what doesn't work yet.
+- [Decisions and compromises](./docs/intendo/decisions.md): why it is built this way.
 
 ## Build it
 
