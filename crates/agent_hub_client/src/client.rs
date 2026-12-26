@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::protocol::{Call, ClientKind, ExitHub, Hello, PROJECT_CHANGED, PROTOCOL, ProjectChange};
+use crate::{Call, ClientKind, ExitHub, Hello, PROJECT_CHANGED, PROTOCOL, ProjectChange};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubEvent {

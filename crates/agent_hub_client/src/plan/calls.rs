@@ -1,0 +1,186 @@
+//! What agents and the user ask of the hub about a plan.
+
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+/// From the project manager, or from an agent that is not part of a plan.
+/// Returns at once, with the plan `Proposed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposePlan {
+    pub title: String,
+    #[serde(default)]
+    pub why_team: String,
+    pub branches: Vec<BranchDraft>,
+}
+
+/// From whoever proposed a plan that runs now: the plan as it should be. It
+/// waits for the user in [`Plan::change`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePlan {
+    pub id: PlanId,
+    pub why: String,
+    pub branches: Vec<BranchDraft>,
+}
+
+/// From a branch manager, about its own branch: all steps as they should be.
+/// Needs no approval, as the user approved the branch with its limit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeBranch {
+    pub steps: Vec<StepDraft>,
+    /// What is new or different and why, for the user. Not for the first plan.
+    #[serde(default)]
+    pub why: String,
+}
+
+/// Only for the editor: somebody else for a step or a branch of a running plan, which
+/// did not begin yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChooseAgent {
+    pub plan: PlanId,
+    pub chosen: ChosenAgent,
+}
+
+/// Only for the editor: a plan is the user's to decide about. If a change to it
+/// waits, this is about the change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecidePlan {
+    pub id: PlanId,
+    pub decision: Decision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum Decision {
+    Approve {
+        /// Whoever the user gave a branch or a step to, if not as proposed.
+        #[serde(default)]
+        choices: Vec<ChosenAgent>,
+        /// Other limits than proposed.
+        #[serde(default)]
+        limits: BTreeMap<BranchId, u32>,
+    },
+    AskForChanges {
+        note: String,
+    },
+    /// Drops the change, or stops the plan with everybody who works on it. What
+    /// they made stays in the branches.
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenAgent {
+    pub branch: BranchId,
+    /// The manager of the branch if unset.
+    #[serde(default)]
+    pub step: Option<StepId>,
+    pub who: AgentChoice,
+}
+
+/// Only for the editor, except that the project manager may send a branch back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideBranch {
+    pub plan: PlanId,
+    pub branch: BranchId,
+    pub decision: BranchDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum BranchDecision {
+    /// Into [`BranchPlace::into`], in the project's own folder, once the checks of its
+    /// steps pass on what that results in. Its folder and its git branch are gone
+    /// afterwards. [`Branch::merging`] says how it goes.
+    Merge,
+    /// The same without these checks, also while they run.
+    MergeUnchecked,
+    /// Ends the checks of a merge, and merges nothing.
+    StopMerge,
+    /// To `origin`: to its pull request if it started from one, otherwise as a
+    /// new git branch.
+    Push,
+    /// Back to its manager with what to change, or to who wrote last in it.
+    SendBack { note: String },
+    /// The user has read what a branch found out that changes nothing. Its folder goes.
+    Close,
+    /// Stops everybody who works on it. Its folder goes, its git branch stays.
+    Drop,
+}
+
+/// Only for the editor, except that the manager of the branch may send a step
+/// back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideStep {
+    pub plan: PlanId,
+    pub branch: BranchId,
+    pub step: StepId,
+    pub decision: StepDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum StepDecision {
+    /// It is good as it is, whatever the check or a review says.
+    Accept,
+    /// It has to be done again, with what to change.
+    SendBack { note: String },
+}
+
+/// From a branch manager or an employee: its work is done. A branch manager can
+/// only say so when all steps of its branch are done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finish {
+    /// The complete answer. Others see nothing else.
+    pub answer: String,
+    /// Only for a step that [judges](StepKind::judges), and always for one. What a runner
+    /// tried is good if it is so, and has no verdict if that did not become clear.
+    #[serde(default)]
+    pub verdict: Option<Verdict>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Good,
+    NeedsChanges,
+}
+
+/// From an employee to the manager of its branch, or from a branch manager to
+/// whoever made the plan. The answer comes as a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskManager {
+    pub question: String,
+}
+
+/// From a manager to somebody who works for it: the id of a branch from the
+/// project manager, the id of a step from a branch manager.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tell {
+    pub to: String,
+    pub message: String,
+}
+
+/// From a saved agent: something to know later as well.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remember {
+    /// Empty if one is only taken back.
+    pub fact: String,
+    /// A fact, or a part of it, that is not true any more.
+    #[serde(default)]
+    pub instead_of: Option<String>,
+    #[serde(default)]
+    pub about: About,
+}
+
+/// Who has to know a fact, and with that for how long it is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum About {
+    /// Everybody who works in the project, from now on.
+    #[default]
+    Project,
+    /// Everybody on the branch of the agent, until it is merged.
+    Branch,
+    /// Only the agent itself, whatever it does in the project.
+    Yourself,
+}

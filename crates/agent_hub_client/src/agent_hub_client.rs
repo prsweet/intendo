@@ -4,25 +4,33 @@
 //! they ask each other. The tools inside each agent and the editor are its
 //! clients; none of them keeps any of this itself.
 
+mod agent;
 mod budget;
+mod cli;
 mod client;
 mod estimate;
 mod location;
 mod plan;
 mod project;
+mod project_state;
 mod protocol;
+mod request;
 mod role;
 mod rules;
 mod spent;
 mod try_out;
 
+pub use agent::*;
 pub use budget::{Budget, SetBudget};
+pub use cli::*;
 pub use client::{HubClient, HubEvent, HubEvents, Rejected};
 pub use estimate::{Basis, Estimate, Known, Share, Typical, tokens_in_words};
 pub use location::HubLocation;
 pub use plan::*;
 pub use project::Project;
+pub use project_state::*;
 pub use protocol::*;
+pub use request::*;
 pub use role::*;
 pub use rules::Rules;
 pub use spent::Spent;

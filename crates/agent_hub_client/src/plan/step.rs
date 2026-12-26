@@ -1,0 +1,201 @@
+//! A step of a branch, which one agent does.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+/// What a manager proposes for one step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepDraft {
+    pub id: StepId,
+    /// A few words, for the chart.
+    pub title: String,
+    /// Everything the employee needs to know. It sees nothing else, except the
+    /// goal of the branch and the answers of the steps in `after`.
+    pub task: String,
+    pub who: AgentChoice,
+    #[serde(flatten)]
+    pub kind: StepKind,
+    /// The steps of the same branch that have to be done first.
+    #[serde(default)]
+    pub after: Vec<StepId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "does", rename_all = "snake_case")]
+pub enum StepKind {
+    /// Changes files, in a folder of its own. Its work goes into the branch once
+    /// the check and every review of it passed.
+    Write {
+        /// A command that has to succeed in its folder, such as `cargo test`.
+        /// What it prints goes back to the employee when it fails.
+        #[serde(default)]
+        check: Option<String>,
+    },
+    /// Judges what another step made, before that goes into the branch. If it is not
+    /// good, it goes back to whoever made it.
+    Review { reviews: StepId },
+    /// Uses what is in the branch as its user would, and says whether it works. If it
+    /// does not, the manager of the branch decides what to do about it. Without one, it
+    /// goes back to whoever wrote last.
+    Test,
+    /// Reads the branch and answers. It changes nothing.
+    Read,
+}
+
+impl StepKind {
+    pub fn check(&self) -> Option<&str> {
+        match self {
+            Self::Write { check } => check.as_deref(),
+            Self::Review { .. } | Self::Test | Self::Read => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    #[serde(flatten)]
+    pub draft: StepDraft,
+    pub state: StepState,
+    /// Who does it, for as long as it is there.
+    pub agent: Option<Party>,
+    /// Where it works, for as long as that folder exists.
+    pub folder: Option<PathBuf>,
+    /// How often its work was sent back by a check, a review or a test.
+    #[serde(default)]
+    pub returned: u32,
+    /// Everything that it changed, once that is in the branch.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// Whether the user chose who does it, which the manager of the branch keeps to.
+    #[serde(default)]
+    pub is_users_choice: bool,
+    /// Why the manager of the branch added or changed it when the branch had steps
+    /// already. The user approved the branch, and not this.
+    #[serde(default)]
+    pub why_later: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum StepState {
+    /// For approval, for what comes before it, or for a free place in the branch.
+    Waiting,
+    Working,
+    /// Its check runs.
+    Checking,
+    /// Its check passed, and others read its work now.
+    InReview {
+        answer: String,
+    },
+    /// Its work is in the branch, or its answer is there.
+    Done {
+        answer: String,
+        /// Of a step that [judges](StepKind::judges).
+        #[serde(default)]
+        verdict: Option<Verdict>,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl StepState {
+    /// Whether it can be given to somebody else, who goes on with what is there.
+    pub fn can_change_hands(&self) -> bool {
+        matches!(self, Self::Waiting | Self::Working | Self::Failed { .. })
+    }
+
+    /// Without a verdict.
+    pub fn done(answer: impl Into<String>) -> Self {
+        Self::Done {
+            answer: answer.into(),
+            verdict: None,
+        }
+    }
+
+    pub fn answer(&self) -> Option<&str> {
+        match self {
+            Self::InReview { answer } | Self::Done { answer, .. } => Some(answer),
+            _ => None,
+        }
+    }
+
+    /// What a review or a test found, if it found that something has to change.
+    pub fn found(&self) -> Option<&str> {
+        match self {
+            Self::Done {
+                answer,
+                verdict: Some(Verdict::NeedsChanges),
+            } => Some(answer),
+            _ => None,
+        }
+    }
+}
+
+impl Step {
+    /// Not started yet.
+    pub fn new(draft: StepDraft) -> Self {
+        Self {
+            draft,
+            state: StepState::Waiting,
+            agent: None,
+            folder: None,
+            returned: 0,
+            commit: None,
+            is_users_choice: false,
+            why_later: None,
+        }
+    }
+
+    /// The same work goes on, also when somebody else is to do it. Other work starts
+    /// again.
+    pub fn follow(&self, draft: StepDraft) -> Self {
+        if self.draft == draft {
+            self.clone()
+        } else if self.goes_on_with(&draft) {
+            let mut step = Self {
+                draft,
+                agent: None,
+                is_users_choice: false,
+                ..self.clone()
+            };
+            if let StepState::Failed { .. } = step.state {
+                step.begin_again();
+            }
+            step
+        } else {
+            self.anew(draft)
+        }
+    }
+
+    /// Whether what is there is of use for `draft`.
+    pub fn goes_on_with(&self, draft: &StepDraft) -> bool {
+        let by_another = StepDraft {
+            who: draft.who.clone(),
+            ..self.draft.clone()
+        };
+        self.draft == *draft || (self.state.can_change_hands() && by_another == *draft)
+    }
+
+    /// Work goes on after it has failed.
+    pub fn begin_again(&mut self) {
+        self.returned = 0;
+        let writes = matches!(self.draft.kind, StepKind::Write { .. });
+        self.state = match writes && self.folder.is_none() {
+            true => StepState::Waiting,
+            false => StepState::Working,
+        };
+    }
+
+    /// To be done from the start, as `draft` says now.
+    pub fn anew(&self, draft: StepDraft) -> Self {
+        Self {
+            is_users_choice: self.is_users_choice && self.draft.who == draft.who,
+            why_later: self.why_later.clone(),
+            ..Self::new(draft)
+        }
+    }
+}

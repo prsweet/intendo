@@ -19,7 +19,7 @@ shows agents asks it.
 
 | Part | Crate | Owns | Must not |
 | --- | --- | --- | --- |
-| Contract | `agent_hub_client` | Messages (`protocol.rs`), the tree (`plan.rs`), roles with their tools and instructions (`role.rs`, `roles/`) | Decide anything |
+| Contract | `agent_hub_client` | The calls (`protocol.rs`), what the hub says about a project (`project_state.rs`), the tree (`plan.rs`, `plan/`), roles with their tools and instructions (`role.rs`, `roles/`) | Decide anything |
 | Rules | `agent_hub`, `core` | Who may do what, delivery, running plans | Touch files, clock, processes, sockets |
 | Doing | `agent_hub`, the rest | Carrying out the `Effect`s of `core` | Decide anything |
 | Folders and git | `agent_worktrees` | Making, committing, joining and removing the folders of branches and steps | Know plans or agents |
