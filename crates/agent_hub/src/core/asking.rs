@@ -1,0 +1,543 @@
+//! What the user's own agents ask each other, seen through calls and events with a
+//! made-up clock.
+
+use std::path::Path;
+
+use agent_hub_client::{AgentProgram, Ask, Need, Outcome, Request, RequestId, StartAgent};
+use hc_client::{Foreground, TerminalRecord};
+
+use super::requests::FINISHED_REQUESTS_KEPT;
+use super::*;
+
+const PROJECT: &str = "/projects/app";
+
+/// Plays Herdr and the clock.
+struct World {
+    core: Core,
+    now_ms: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Typed {
+    address: String,
+    text: String,
+}
+
+impl World {
+    fn new(agents: &[(&str, &str)]) -> Self {
+        Self::with_requests(agents, vec![])
+    }
+
+    fn with_requests(agents: &[(&str, &str)], requests: Vec<SavedRequest>) -> Self {
+        let mut world = Self {
+            core: Core::new(requests, vec![], SavedHub::new("hub".into()), 1_000_000),
+            now_ms: 1_000_000,
+        };
+        for (address, _) in agents {
+            world.core.tools_connected(address, world.now_ms);
+        }
+        let records = agents
+            .iter()
+            .map(|(address, name)| claude(address, name))
+            .collect();
+        world.core.herdr_connected(records, world.now_ms);
+        world.pass(10_000);
+        world
+    }
+
+    fn pass(&mut self, ms: u64) {
+        self.now_ms += ms;
+        self.core.advance(self.now_ms);
+    }
+
+    fn agent(address: &str) -> Caller {
+        Caller::Agent(address.into())
+    }
+
+    fn ask(&mut self, from: &str, to: &str, task: &str) -> Result<RequestId> {
+        let ask = Ask {
+            agent: to.into(),
+            task: task.into(),
+        };
+        let request = self.core.ask(&Self::agent(from), ask, self.now_ms)?;
+        Ok(request.id)
+    }
+
+    fn reply(&mut self, from: &str, id: RequestId, text: &str) -> Result<Request> {
+        self.core.reply(&Self::agent(from), id, text, self.now_ms)
+    }
+
+    fn outcome(&self, id: RequestId) -> Outcome {
+        self.core.request(id).expect("request").outcome.clone()
+    }
+
+    fn update(&mut self, address: &str, update: impl FnOnce(&mut TerminalRecord)) {
+        self.core.terminal_updated(address, self.now_ms, update);
+    }
+
+    fn works(&mut self, address: &str) {
+        let now_ms = self.now_ms;
+        self.update(address, |record| {
+            record.status = Some("working".into());
+            record.status_ms = Some(now_ms);
+        });
+    }
+
+    fn stops(&mut self, address: &str) {
+        let now_ms = self.now_ms;
+        self.update(address, |record| {
+            record.status = Some("idle".into());
+            record.status_ms = Some(now_ms);
+            record.turn = Some(record.turn.unwrap_or(0) + 1);
+        });
+    }
+
+    /// Types what the core wants typed, and returns it.
+    fn typed(&mut self) -> Vec<Typed> {
+        let sends = self
+            .core
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Send { address, text, .. } => Some(Typed { address, text }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for typed in &sends {
+            let turn = self.core.terminals[&typed.address].record.turn;
+            let turn = turn.unwrap_or(0);
+            self.core
+                .sent(&typed.address, Sent::In { turn }, self.now_ms);
+        }
+        sends
+    }
+
+    fn typed_text(&mut self) -> String {
+        match self.typed().as_slice() {
+            [typed] => typed.text.clone(),
+            other => panic!("expected one message, got {other:?}"),
+        }
+    }
+
+    fn reads_screen(&mut self) -> bool {
+        self.core
+            .take_effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::ReadScreen(_)))
+    }
+
+    fn launches(&mut self) -> Vec<(Ticket, Launch)> {
+        self.core
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Launch(id, launch) => Some((id, launch)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Runs what the core wants started. It has not reported anything yet.
+    fn launch(&mut self, address: &str) -> Launch {
+        let mut launches = self.launches();
+        assert_eq!(launches.len(), 1);
+        let (id, launch) = launches.remove(0);
+        let mut record = claude(address, launch.name.as_deref().unwrap_or(address));
+        record.status = None;
+        record.created_ms = self.now_ms;
+        record.parent = launch.parent.clone();
+        record.labels = launch.labels.clone().into_iter().collect();
+        let launched = Launched {
+            record,
+            has_message: launch.message.is_some(),
+        };
+        self.core.launched(id, Ok(launched), self.now_ms);
+        launch
+    }
+
+    /// One that runs a command of the user's own, so its instructions are typed.
+    fn save_agent(&mut self, name: &str, instructions: &str) {
+        let agent = AgentFile {
+            name: name.into(),
+            description: String::new(),
+            program: agent_files::Program::Command("claude".into()),
+            instructions: instructions.into(),
+            for_all_projects: true,
+        };
+        let project = Project::of(Path::new(PROJECT)).id().to_owned();
+        self.core.set_files(
+            project,
+            Files {
+                agents: vec![agent],
+                ..Files::default()
+            },
+        );
+    }
+}
+
+mod starting;
+
+fn claude(address: &str, name: &str) -> TerminalRecord {
+    TerminalRecord {
+        address: address.into(),
+        name: Some(name.into()),
+        cwd: PROJECT.into(),
+        state: "live".into(),
+        status: Some("idle".into()),
+        turn: Some(3),
+        foreground: Some(Foreground {
+            name: "claude".into(),
+            argv: vec!["claude".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_task_is_typed_once_and_answered_with_the_reply_tool() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Build it").unwrap();
+    let text = world.typed_text();
+    assert!(
+        text.starts_with("Build it\n\n(Request 1 from orc."),
+        "{text}"
+    );
+    assert!(text.contains("`reply` tool"), "{text}");
+    assert_eq!(world.outcome(id), Outcome::Working);
+
+    world.works("t2");
+    world.pass(600_000);
+    world.reply("t2", id, "Done").unwrap();
+    world.stops("t2");
+    world.pass(600_000);
+    let text = "Done".to_owned();
+    assert_eq!(world.outcome(id), Outcome::Answered { text });
+    assert_eq!(world.typed(), []);
+    assert!(!world.core.is_needed());
+}
+
+#[test]
+fn a_busy_agent_gets_one_task_after_the_other() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    world.works("t2");
+    let first = world.ask("t1", "worker", "First").unwrap();
+    let second = world.ask("t3", "worker", "Second").unwrap();
+    assert_eq!(world.typed(), []);
+    assert_eq!(world.outcome(first), Outcome::Waiting);
+
+    world.stops("t2");
+    assert!(world.typed_text().starts_with("First"));
+    // It replies and goes on for a while, which the next task must not disturb.
+    world.works("t2");
+    world.reply("t2", first, "ok").unwrap();
+    assert_eq!(world.typed(), []);
+    world.stops("t2");
+    assert!(world.typed_text().starts_with("Second"));
+    assert_eq!(world.outcome(second), Outcome::Working);
+}
+
+#[test]
+fn an_agent_that_stops_without_replying_is_reminded_once() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Build it").unwrap();
+    world.typed();
+    world.works("t2");
+    world.stops("t2");
+    assert_eq!(world.typed(), []);
+    world.pass(2_000);
+    assert!(world.typed_text().contains("still open"));
+
+    world.works("t2");
+    world.stops("t2");
+    world.pass(2_000);
+    assert!(world.reads_screen());
+    let screen = "It is built".to_owned();
+    world.core.screen_read("t2", screen.clone(), world.now_ms);
+    assert_eq!(world.outcome(id), Outcome::NoReply { screen });
+
+    // Better late than never.
+    world.reply("t2", id, "Built").unwrap();
+    assert!(matches!(world.outcome(id), Outcome::Answered { .. }));
+    assert!(world.reply("t2", id, "Again").is_err());
+}
+
+#[test]
+fn without_tools_the_screen_is_the_answer() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    world.core.tools_disconnected("t2", world.now_ms);
+    let id = world.ask("t1", "worker", "Build it").unwrap();
+    assert!(world.typed_text().contains("read from your screen"));
+    world.works("t2");
+    world.stops("t2");
+    world.pass(2_000);
+    assert!(world.reads_screen());
+    // It went on by itself while the screen was read.
+    world.works("t2");
+    world.core.screen_read("t2", "half".into(), world.now_ms);
+    assert_eq!(world.outcome(id), Outcome::Working);
+    world.stops("t2");
+    world.pass(2_000);
+    assert!(world.reads_screen());
+}
+
+#[test]
+fn an_agent_that_waits_for_the_user_or_another_agent_is_left_alone() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "helper")]);
+    let outer = world.ask("t1", "worker", "Build it").unwrap();
+    world.typed();
+    world.works("t2");
+    world.update("t2", |record| {
+        record.status = Some("blocked".into());
+        record.turn = Some(4);
+    });
+    world.pass(3_600_000);
+    assert_eq!(world.typed(), []);
+    let request = world.core.request(outer).unwrap().clone();
+    assert_eq!(
+        world.core.note(&request, world.now_ms),
+        "worker is waiting for the user"
+    );
+
+    world.works("t2");
+    let inner = world.ask("t2", "helper", "Look it up").unwrap();
+    assert!(world.typed_text().starts_with("Look it up"));
+    world.works("t3");
+    world.stops("t2");
+    world.pass(3_600_000);
+    assert_eq!(world.typed(), []);
+    assert_eq!(world.outcome(outer), Outcome::Working);
+
+    world.reply("t3", inner, "Found").unwrap();
+    world.pass(1_000);
+    assert_eq!(world.typed(), []);
+    world.pass(1_000);
+    assert!(
+        world
+            .typed_text()
+            .contains("Request 1 from orc is still open")
+    );
+}
+
+#[test]
+fn nobody_can_wait_for_itself() {
+    let mut world = World::new(&[("t1", "a"), ("t2", "b"), ("t3", "c")]);
+    assert!(world.ask("t1", "a", "Me").is_err());
+    world.ask("t1", "b", "Task").unwrap();
+    world.ask("t2", "c", "Task").unwrap();
+    let error = world.ask("t3", "a", "Task").unwrap_err().to_string();
+    assert!(error.contains("both would wait"), "{error}");
+    // Two askers of the same agent are no circle.
+    world.ask("t1", "c", "Task").unwrap();
+}
+
+#[test]
+fn agents_only_reach_their_own_project() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    world.update("t2", |record| record.cwd = "/projects/other".into());
+    let error = world.ask("t1", "worker", "Task").unwrap_err().to_string();
+    assert!(
+        error.contains("no agent in this project is called worker"),
+        "{error}"
+    );
+    let state = world.core.project_state(Path::new(PROJECT));
+    assert_eq!(state.agents.len(), 1);
+}
+
+#[test]
+fn an_agent_that_ends_fails_its_requests() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let ended = world.ask("t1", "worker", "Task").unwrap();
+    world.typed();
+    world.core.terminal_ended("t2", End::Finished, world.now_ms);
+    let reason = "worker ended before it answered".to_owned();
+    assert_eq!(world.outcome(ended), Outcome::Failed { reason });
+
+    // Its program ended, but the shell it was started from is still there.
+    world.works("t3");
+    let left = world.ask("t1", "other", "Task").unwrap();
+    world.update("t3", |record| {
+        record.status = None;
+        record.foreground = Some(Foreground {
+            name: "fish".into(),
+            ..Default::default()
+        });
+    });
+    assert_eq!(world.typed(), []);
+    assert_eq!(world.outcome(left), Outcome::Waiting);
+    world.pass(2_000);
+    assert_eq!(world.typed(), []);
+    assert!(matches!(world.outcome(left), Outcome::Failed { .. }));
+}
+
+#[test]
+fn an_agent_that_herdr_brings_back_is_told_what_it_was_doing() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Task").unwrap();
+    world.typed();
+    world.works("t2");
+    world.core.terminal_lost("t2", world.now_ms);
+    world.pass(30_000);
+    assert_eq!(world.outcome(id), Outcome::Working);
+    let mut record = claude("t2", "worker");
+    record.turn = Some(0);
+    world.core.terminal_changed(record, world.now_ms);
+    assert!(
+        world
+            .typed_text()
+            .contains("Request 1 from orc is still open: Task")
+    );
+
+    world.core.terminal_lost("t2", world.now_ms);
+    world.pass(1);
+    world.pass(60_000);
+    assert!(matches!(world.outcome(id), Outcome::Failed { .. }));
+}
+
+#[test]
+fn nothing_is_typed_twice() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Task").unwrap();
+    world.core.take_effects();
+    world.core.sent("t2", Sent::NotNow, world.now_ms);
+    assert_eq!(world.outcome(id), Outcome::Waiting);
+    assert_eq!(world.typed(), []);
+    world.pass(1_000);
+    let sends = world.core.take_effects();
+    assert!(matches!(
+        sends.as_slice(),
+        [Effect::Send {
+            only_if_idle: true,
+            ..
+        }]
+    ));
+    // The connection broke: it may have arrived.
+    world.core.sent("t2", Sent::Unknown, world.now_ms);
+    world.pass(20_000);
+    assert_eq!(world.typed(), []);
+    assert_eq!(world.outcome(id), Outcome::Working);
+    world.pass(10_000);
+    assert!(world.reads_screen());
+
+    let id = world.ask("t1", "worker", "Other").unwrap();
+    world.core.screen_read("t2", String::new(), world.now_ms);
+    world.pass(30_000);
+    world.core.take_effects();
+    let reason = "no such terminal".to_owned();
+    world
+        .core
+        .sent("t2", Sent::Refused(reason.clone()), world.now_ms);
+    assert_eq!(world.outcome(id), Outcome::Failed { reason });
+}
+
+#[test]
+fn an_answer_that_nobody_waits_for_is_told_once() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Task").unwrap();
+    world.typed();
+    let orc = World::agent("t1");
+    world.core.answer_later(&orc, id).unwrap();
+    world.works("t1");
+    world.reply("t2", id, "The answer").unwrap();
+    assert_eq!(world.typed(), []);
+    assert!(world.core.is_needed());
+    world.stops("t1");
+    assert!(world.typed_text().contains("The answer"));
+    assert!(!world.core.is_needed());
+
+    world.stops("t2");
+    let id = world.ask("t1", "worker", "Task").unwrap();
+    world.typed();
+    world.core.answer_later(&orc, id).unwrap();
+    world.works("t1");
+    world.reply("t2", id, "The answer").unwrap();
+    // It looked by itself before it could be told.
+    world.core.looked_at(id);
+    world.stops("t1");
+    assert_eq!(world.typed(), []);
+}
+
+#[test]
+fn a_new_hub_goes_on_with_the_requests_of_the_last_one() {
+    let agents = [("t1", "orc"), ("t2", "worker"), ("t3", "other")];
+    let mut world = World::new(&agents);
+    let working = world.ask("t1", "worker", "Working").unwrap();
+    let waiting = world.ask("t1", "worker", "Waiting").unwrap();
+    world.typed();
+    world.works("t2");
+    let mut requests = world.core.requests.values().cloned().collect::<Vec<_>>();
+    let mut starting = requests[1].clone();
+    starting.request.id = RequestId(9);
+    starting.request.to.address = None;
+    requests.push(starting);
+
+    let mut world = World::with_requests(&agents, requests);
+    assert!(matches!(
+        world.outcome(RequestId(9)),
+        Outcome::Failed { .. }
+    ));
+    assert_eq!(world.typed(), []);
+    world.reply("t2", working, "ok").unwrap();
+    assert!(world.typed_text().starts_with("Waiting"));
+    assert_eq!(world.outcome(waiting), Outcome::Working);
+    assert_eq!(world.ask("t3", "orc", "New").unwrap(), RequestId(10));
+}
+
+#[test]
+fn only_the_starter_or_the_user_stops_an_agent() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    world.update("t2", |record| record.parent = Some("t1".into()));
+    assert!(world.core.stop(&World::agent("t3"), "worker").is_err());
+    world.core.stop(&World::agent("t1"), "worker").unwrap();
+    world.core.stop(&Caller::Editor, "t2").unwrap();
+    let effects = world.core.take_effects();
+    let ends = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::End(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(ends, [&Effect::End("t2".into()), &Effect::End("t2".into())]);
+}
+
+#[test]
+fn an_assistant_without_a_terminal_can_ask_and_look() {
+    let mut world = World::new(&[("t2", "worker")]);
+    let manager = Caller::Assistant("Manager".into(), PROJECT.into());
+    let ask = Ask {
+        agent: "worker".into(),
+        task: "Task".into(),
+    };
+    let id = world.core.ask(&manager, ask, world.now_ms).unwrap().id;
+    assert!(world.typed_text().contains("from Manager"));
+    world.reply("t2", id, "ok").unwrap();
+    assert!(world.core.request_of(&manager, id).is_ok());
+    assert!(world.core.request_of(&World::agent("t2"), id).is_err());
+}
+
+#[test]
+fn old_requests_are_forgotten() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    for _ in 0..FINISHED_REQUESTS_KEPT + 3 {
+        let id = world.ask("t1", "worker", "Task").unwrap();
+        world.typed();
+        world.works("t2");
+        world.reply("t2", id, "ok").unwrap();
+        world.stops("t2");
+    }
+    assert_eq!(world.core.requests.len(), FINISHED_REQUESTS_KEPT);
+    assert!(world.core.request(RequestId(3)).is_none());
+}
+
+#[test]
+fn nothing_is_typed_into_a_question_and_the_user_is_needed() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Task").unwrap();
+    world.core.take_effects();
+    world.core.sent("t2", Sent::Question, world.now_ms);
+    assert_eq!(world.outcome(id), Outcome::Waiting);
+    assert_eq!(world.core.terminals["t2"].need, Some(Need::Screen));
+    assert_eq!(world.typed(), []);
+    // The user answered it, so the next look finds none.
+    world.pass(3_000);
+    assert!(world.typed_text().starts_with("Task"));
+    assert_eq!(world.core.terminals["t2"].need, None);
+}

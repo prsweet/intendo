@@ -1,0 +1,545 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use agent_hub_client::{Limit, Model, Role, Spent};
+use serde_json::{Value, json};
+
+use crate::cli::{antigravity, codex, grok, pi};
+use crate::shell::command_line;
+use crate::start::git_directories;
+use crate::{
+    AgentCli, Assignment, Hook, Offer, Start, ToolServer, answer_hook, is_suited, known_agents,
+    read_hook, start,
+};
+
+fn cli(id: &str) -> &'static AgentCli {
+    known_agents()
+        .iter()
+        .find(|cli| cli.id == id)
+        .expect("a known CLI")
+}
+
+fn tools() -> ToolServer {
+    ToolServer {
+        program: PathBuf::from("/app/intendo-agents"),
+        environment: BTreeMap::from([("INTENDO_HOME".to_owned(), "/home/me/.intendo".to_owned())]),
+    }
+}
+
+fn assignment<'a>(
+    cli: &'static AgentCli,
+    role: Option<Role>,
+    tools: &'a ToolServer,
+) -> Assignment<'a> {
+    Assignment {
+        cli,
+        model: Some("small"),
+        effort: Some("low"),
+        role,
+        instructions: if role.is_some() {
+            "Follow the rules."
+        } else {
+            ""
+        },
+        message: Some("Fix it"),
+        folder: Path::new("/trees/shop/writer"),
+        project: Path::new("/code/shop"),
+        worktrees: Some(Path::new("/trees")),
+        session: Path::new("/tmp/session"),
+        tools,
+    }
+}
+
+// The two that ask the computer something are given the answer here.
+fn started(assignment: &Assignment) -> Start {
+    match assignment.cli.id {
+        "codex" if assignment.role.is_some_and(|role| !role.may_change_files()) => {
+            codex::line(assignment, &["node_repl".to_owned()])
+        }
+        "codex" => codex::line(assignment, &[]),
+        "agy" => antigravity::line(assignment, false),
+        _ => start(assignment),
+    }
+    .expect("it can be started")
+}
+
+fn roles() -> impl Iterator<Item = Option<Role>> {
+    std::iter::once(None).chain(Role::ALL.map(Some))
+}
+
+#[test]
+fn every_cli_and_role_starts_with_exactly_this() {
+    let tools = tools();
+    let mut snapshots = String::new();
+    for cli in known_agents() {
+        for role in roles() {
+            let title = role.map_or("no role", Role::id);
+            snapshots.push_str(&format!("=== {} as {title}\n", cli.id));
+            if role.is_some_and(|role| !is_suited(cli, role)) {
+                snapshots.push_str("not offered\n");
+                continue;
+            }
+            let start = started(&assignment(cli, role, &tools));
+            snapshots.push_str(&format!(
+                "{}\nsays what it begins with: {}\n",
+                start.line, start.has_message
+            ));
+            for (path, content) in start.files {
+                snapshots.push_str(&format!("--- {}\n{content}\n", path.display()));
+            }
+        }
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snapshots.txt");
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::write(&path, &snapshots).expect("writing the snapshots");
+    }
+    let expected = std::fs::read_to_string(path).expect("reading the snapshots");
+    pretty_assertions::assert_eq!(snapshots, expected);
+}
+
+#[test]
+fn whoever_may_not_change_files_gets_no_way_to_write() {
+    let tools = tools();
+    for cli in known_agents() {
+        for role in Role::ALL {
+            if role.may_change_files() || !is_suited(cli, role) {
+                continue;
+            }
+            let start = started(&assignment(cli, Some(role), &tools));
+            let line = &start.line;
+            for word in [
+                "workspace-write",
+                "danger",
+                "yolo",
+                "acceptEdits",
+                "mode auto",
+            ] {
+                assert!(!line.contains(word), "{} {role:?}: {line}", cli.id);
+            }
+            match cli.id {
+                "claude" => {
+                    assert!(line.contains("--permission-mode dontAsk"), "{line}");
+                    assert!(line.contains("--strict-mcp-config"), "{line}");
+                    assert!(!line.contains("Edit") && !line.contains("Write"), "{line}");
+                }
+                "codex" => assert!(
+                    line.contains("--sandbox read-only --ask-for-approval never"),
+                    "{line}"
+                ),
+                "agy" => {
+                    assert!(line.contains(" --sandbox "), "{line}");
+                    let (_, settings) = start.files.last().expect("its settings");
+                    assert!(
+                        settings.contains("write_file(/trees/shop/writer)"),
+                        "{settings}"
+                    );
+                }
+                other => panic!("say here what keeps {other} from writing"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_role_that_a_cli_cannot_keep_is_refused() {
+    let tools = tools();
+    let error = start(&assignment(cli("pi"), Some(Role::ProjectManager), &tools))
+        .expect_err("pi has no sandbox");
+    assert_eq!(
+        error.to_string(),
+        "pi can't be held to what a project manager may do"
+    );
+}
+
+#[test]
+fn a_shell_gets_every_word_back_as_it_was() {
+    let words = [
+        "",
+        "plain",
+        "two words",
+        "it's",
+        "'",
+        "a\\b",
+        "ends with \\",
+        "\\'",
+        "$HOME `id` $(id)",
+        "line\nand another",
+        "\"quoted\" {a,b} * ~ # ; & | > <",
+        "=x",
+    ];
+    let line = command_line(["printf", "%s\\0"].into_iter().chain(words));
+    let expected: Vec<u8> = words
+        .iter()
+        .flat_map(|word| word.bytes().chain([0]))
+        .collect();
+    for shell in ["sh", "bash", "zsh", "fish"] {
+        let output = smol::block_on(
+            util::command::new_command(shell)
+                .args(["-c", &line])
+                .output(),
+        );
+        match output {
+            Ok(output) => assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&expected),
+                "{shell}"
+            ),
+            // Not every computer has all of them.
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{shell}"),
+        }
+    }
+}
+
+#[test]
+fn claude_asks_the_user_and_passes_the_answer_on() {
+    let claude = cli("claude");
+    let question = r#"{"tool_name":"Bash","tool_input":{"command":"cargo test"}}"#;
+    let hook = read_hook(claude, Some(Role::Writer), question).expect("a question");
+    assert_eq!(
+        hook,
+        Hook::AsksUser {
+            tool: "Bash".to_owned(),
+            detail: "cargo test".to_owned()
+        }
+    );
+    let allowed = answer_hook(claude, Some(true)).expect("an answer");
+    assert!(allowed.contains(r#""behavior":"allow""#), "{allowed}");
+    assert_eq!(answer_hook(claude, None).expect("no decision"), "");
+    let refused = read_hook(claude, Some(Role::Reviewer), question).expect("decided");
+    assert!(matches!(refused, Hook::Decided(answer) if answer.contains("deny")));
+}
+
+#[test]
+fn antigravity_is_held_back_by_its_hook() {
+    let decision = |role, call: Value| {
+        let question = json!({ "toolCall": call }).to_string();
+        let hook = read_hook(cli("agy"), role, &question).expect("decided");
+        let Hook::Decided(answer) = hook else {
+            panic!("it can't ask");
+        };
+        let answer: Value = serde_json::from_str(&answer).expect("JSON");
+        answer["decision"] != "deny"
+    };
+    let run = |bypass| json!({ "name": "run_command", "args": { "BypassSandbox": bypass } });
+    let server = |name: &str| json!({ "name": "call_mcp_tool", "args": { "ServerName": name } });
+    let write = json!({ "name": "write_file" });
+    let subagent = json!({ "name": "invoke_subagent" });
+
+    let reviewer = Some(Role::Reviewer);
+    assert!(decision(reviewer, run(false)));
+    assert!(!decision(reviewer, run(true)));
+    assert!(!decision(reviewer, write.clone()));
+    assert!(!decision(reviewer, subagent));
+    assert!(!decision(reviewer, server("github")));
+    assert!(decision(reviewer, server("intendo_intendo")));
+    assert!(decision(reviewer, json!({ "name": "read_file" })));
+    assert!(!decision(Some(Role::ProjectManager), run(false)));
+    for role in [None, Some(Role::Writer)] {
+        assert!(decision(role, write.clone()));
+        assert!(decision(role, server("github")));
+        assert!(!decision(role, server("intendo")));
+    }
+}
+
+#[test]
+fn grok_and_pi_list_their_models() {
+    let mut offer = Offer::default();
+    grok::read_models(
+        "You are logged in.\n\nDefault model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n",
+        &mut offer,
+    )
+    .expect("a list");
+    assert_eq!(offer.models, [Model::new("grok-4.7", "grok-4.7")]);
+
+    pi::read_models(
+        "provider      model     context  max-out  thinking  images\n\
+         openai-codex  gpt-5.4   272K     128K     yes       yes\n",
+        &mut offer,
+    )
+    .expect("a list");
+    assert_eq!(offer.models[0].id, "openai-codex/gpt-5.4");
+    assert_eq!(offer.models[0].efforts.len(), 6);
+}
+
+/// Everything that a CLI says when it is asked, as it printed it on 26 December 2026.
+fn read_all(id: &str, said: &[&str]) -> Offer {
+    let mut offer = Offer::default();
+    for (question, said) in cli(id).recipe.questions().iter().zip(said) {
+        (question.read)(said, &mut offer).expect(id);
+    }
+    offer
+}
+
+#[test]
+fn claude_says_what_it_offers_and_what_is_left() {
+    let offer = read_all(
+        "claude",
+        &[concat!(
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","supportedEffortLevels":["low","high"]},{"value":"claude-opus-5-6","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","description":"For complex work","supportsEffort":true,"supportedEffortLevels":["low","high","max"]},{"value":"haiku","displayName":"Haiku 5.5"}],"account":{"email":"someone@example.com","subscriptionType":"Claude Pro"}}}}"#,
+            "\n",
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"rate_limits":{"five_hour":{"utilization":19.9,"resets_at":"2026-12-26T02:30:00+00:00"},"seven_day":{"utilization":39,"resets_at":null},"seven_day_opus":null}}}}"#,
+        )],
+    );
+    let names = offer
+        .models
+        .iter()
+        .map(|it| (it.id.as_str(), it.name.as_str()));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [("claude-opus-5-6", "Opus 5.6"), ("haiku", "Haiku 5.5")]
+    );
+    assert_eq!(offer.models[0].efforts, ["low", "high", "max"]);
+    let account = offer.account.expect("an account");
+    assert_eq!(account.plan.as_deref(), Some("Claude Pro"));
+    assert_eq!(
+        account.limits,
+        [
+            Limit {
+                name: "5 hours".into(),
+                used_percent: 19,
+                resets_ms: Some(1_798_252_200_000),
+            },
+            Limit {
+                name: "week".into(),
+                used_percent: 39,
+                resets_ms: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn codex_says_what_it_offers_and_what_is_left() {
+    let offer = read_all(
+        "codex",
+        &[concat!(
+            r#"{"id":1,"result":{"userAgent":"intendo"}}"#,
+            "\n",
+            r#"{"id":2,"result":{"data":[{"id":"gpt-6-luna","displayName":"GPT-6-Luna","description":"Fast","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}]},{"id":"old","displayName":"Old","hidden":true,"supportedReasoningEfforts":[]}]}}"#,
+            "\n",
+            r#"{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":1440,"resetsAt":1798285224},"secondary":null,"planType":"free"}}}"#,
+        )],
+    );
+    assert_eq!(offer.models.len(), 1);
+    assert_eq!(offer.models[0].efforts, ["low", "high"]);
+    let account = offer.account.expect("an account");
+    assert_eq!(account.plan.as_deref(), Some("Codex free"));
+    assert_eq!(account.limits[0].name, "day");
+    assert_eq!(account.limits[0].used_percent, 25);
+    assert_eq!(account.limits[0].resets_ms, Some(1_798_285_224_000));
+}
+
+#[test]
+fn the_efforts_of_antigravity_belong_to_one_model() {
+    let offer = read_all(
+        "agy",
+        &[
+            "Fetching available models...\n\
+             gemini-helium-high\tGemini Helium (High)\n\
+             gemini-helium-low\tGemini Helium (Low)\n\
+             gemini-3-flash\tGemini 3 Flash\n",
+            "Gemini Models\tWeekly Limit Remaining\t71%\t2026-12-28T04:08:57Z\n\
+             Gemini Models\tFive Hour Limit Remaining\t65%\t2026-12-26T00:21:35Z\n",
+        ],
+    );
+    assert_eq!(
+        offer.models,
+        [
+            Model {
+                efforts: vec!["low".into(), "high".into()],
+                ..Model::new("gemini-helium", "Gemini Helium")
+            },
+            Model::new("gemini-3-flash", "Gemini 3 Flash"),
+        ]
+    );
+    let limits = offer.account.expect("an account").limits;
+    let used = limits.iter().map(|it| (it.name.as_str(), it.used_percent));
+    assert_eq!(used.collect::<Vec<_>>(), [("week", 29), ("5 hours", 35)]);
+}
+
+#[test]
+fn what_claude_used_is_counted_once_and_from_then_on() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let record = folder.path().join("other-project/one.jsonl");
+    let copy = folder.path().join("project/two.jsonl");
+    let helper = folder.path().join("project/two/subagents/agent-1.jsonl");
+    std::fs::create_dir_all(record.parent().expect("a folder")).expect("folders");
+    std::fs::create_dir_all(helper.parent().expect("a folder")).expect("folders");
+    let line = |time: &str, id: &str, output: u32| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-26T0{time}:00:00.000Z","message":{{"id":"{id}","usage":{{"input_tokens":1,"cache_creation_input_tokens":20,"cache_read_input_tokens":300,"output_tokens":{output}}}}}}}"#
+        ) + "\n"
+    };
+    // An answer is written again as it grows, and into the copy of a conversation.
+    let old = line("1", "a", 9);
+    std::fs::write(
+        &record,
+        old.clone() + &line("3", "b", 1) + &line("3", "b", 5),
+    )
+    .expect("it");
+    std::fs::write(&copy, old + &line("3", "b", 5) + &line("4", "c", 7)).expect("it");
+    std::fs::write(&helper, line("4", "d", 2)).expect("it");
+
+    let session = folder.path().join("session");
+    std::fs::create_dir_all(&session).expect("a folder");
+    let entry = |id: &str, record: &Path| {
+        format!(r#"{{"session_id":"{id}","transcript_path":{record:?},"source":"resume"}}"#)
+    };
+    // Its hook writes no end of line.
+    let named = folder.path().join("project/one.jsonl");
+    let entries = entry("one", &named) + &entry("two", &copy) + &entry("two", &copy);
+    std::fs::write(session.join("conversations.jsonl"), entries).expect("it");
+    let conversations = crate::conversations(&session);
+    assert_eq!(conversations.len(), 2);
+
+    let since = crate::spent::time_ms("2026-12-26T02:00:00Z").expect("a time");
+    let spent = crate::spent(cli("claude"), &conversations, since);
+    assert_eq!(
+        spent.expect("it is read"),
+        Some(Spent {
+            input: 3,
+            kept: 60,
+            again: 900,
+            output: 14,
+        })
+    );
+    assert_eq!(
+        crate::spent(cli("agy"), &conversations, 0).expect("it"),
+        None
+    );
+}
+
+#[test]
+fn a_worktree_has_two_git_directories() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = folder.path().canonicalize().expect("its path");
+    let own = root.join("project/.git/worktrees/step");
+    let step = root.join("step");
+    std::fs::create_dir_all(&own).expect("folders");
+    std::fs::create_dir_all(step.join("src")).expect("folders");
+    std::fs::write(step.join(".git"), format!("gitdir: {}\n", own.display())).expect("a file");
+    std::fs::write(own.join("commondir"), "../..\n").expect("a file");
+
+    assert_eq!(
+        git_directories(&step.join("src")),
+        [own, root.join("project/.git")]
+    );
+    assert_eq!(
+        git_directories(&root.join("project")),
+        [root.join("project/.git")]
+    );
+}
+
+#[test]
+fn antigravity_is_never_given_one_denied_path_inside_another() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = folder.path().canonicalize().expect("its path");
+    let own = root.join("project/.git/worktrees/step");
+    let step = root.join("step");
+    std::fs::create_dir_all(&own).expect("folders");
+    std::fs::create_dir_all(&step).expect("folders");
+    std::fs::write(step.join(".git"), format!("gitdir: {}\n", own.display())).expect("a file");
+    std::fs::write(own.join("commondir"), "../..\n").expect("a file");
+    let project = root.join("project");
+
+    let tools = tools();
+    for (folder, expected) in [
+        (&step, vec![step.clone(), project.join(".git")]),
+        (&project, vec![project.clone()]),
+    ] {
+        let mut assignment = assignment(cli("agy"), Some(Role::Reviewer), &tools);
+        assignment.folder = folder;
+        assignment.project = &project;
+        let start = antigravity::line(&assignment, false).expect("a start");
+        let (_, settings) = start.files.last().expect("its settings");
+        let settings: Value = serde_json::from_str(settings).expect("JSON");
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|path| format!("write_file({})", path.display()))
+            .collect();
+        assert_eq!(settings["permissions"]["deny"], json!(expected));
+    }
+}
+
+#[test]
+fn a_message_that_pi_would_read_as_a_flag_is_typed_instead() {
+    let tools = tools();
+    let mut assignment = assignment(cli("pi"), None, &tools);
+    assignment.message = Some("-h");
+    let start = start(&assignment).expect("a start");
+    assert!(!start.has_message);
+    assert!(!start.line.contains("-h"), "{}", start.line);
+}
+
+#[test]
+fn antigravity_warms_up_unless_the_user_just_opens_their_own_agent() {
+    let tools = tools();
+    let line = |role, message| {
+        let mut assignment = assignment(cli("agy"), role, &tools);
+        assignment.message = message;
+        antigravity::line(&assignment, false).expect("a start").line
+    };
+    for (role, message, warms_up) in [
+        (None, None, false),
+        (Some(Role::Solo), None, false),
+        (None, Some("Fix it"), true),
+        (Some(Role::ProjectManager), None, true),
+        (Some(Role::Writer), Some("Fix it"), true),
+    ] {
+        let line = line(role, message);
+        assert_eq!(line.contains("--prompt-interactive"), warms_up, "{line}");
+        assert!(!line.contains("Fix it"), "{line}");
+    }
+}
+
+#[test]
+fn a_manager_reads_the_folders_of_its_branches_and_no_more() {
+    let tools = tools();
+    let claude = |role| {
+        let mut assignment = assignment(cli("claude"), Some(role), &tools);
+        assignment.folder = Path::new("/trees/discount/branch");
+        let start = started(&assignment);
+        assert!(!start.line.contains("--add-dir"), "{}", start.line);
+        start
+            .files
+            .into_iter()
+            .find(|(path, _)| path.ends_with("settings.json"))
+            .map(|(_, contents)| serde_json::from_str::<Value>(&contents).expect("JSON"))
+            .expect("its settings")
+    };
+    for (role, rule) in [
+        (Role::ProjectManager, "Read(//trees/**)"),
+        (Role::BranchManager, "Read(//trees/discount/**)"),
+    ] {
+        assert_eq!(
+            claude(role)["permissions"],
+            json!({ "allow": [rule, "Read(//tmp/session/instructions.md)"] }),
+        );
+    }
+}
+
+#[test]
+fn whoever_has_rules_gets_them_again_in_an_old_conversation() {
+    let tools = tools();
+    for role in roles() {
+        let claude = started(&assignment(cli("claude"), role, &tools));
+        let codex = started(&assignment(cli("codex"), role, &tools));
+        let told = |start: &Start| {
+            let mut files = start.files.iter();
+            let file = files.find(|(path, _)| path.ends_with("instructions-again.md"));
+            file.is_some_and(|(_, told)| told.contains("Follow the rules."))
+        };
+        assert_eq!(told(&claude), role.is_some(), "{role:?}");
+        assert_eq!(told(&codex), role.is_some(), "{role:?}");
+        // Without a line that says so, nobody would read the file.
+        let hooked = claude.files.iter().any(|(_, text)| {
+            text.contains("resume|fork") && text.contains("cat /tmp/session/instructions-again.md")
+        });
+        assert_eq!(hooked, role.is_some(), "{role:?}");
+        assert_eq!(
+            codex.line.contains("INTENDO_AGENTS_RULES"),
+            role.is_some(),
+            "{role:?}"
+        );
+    }
+}

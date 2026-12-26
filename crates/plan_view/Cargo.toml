@@ -1,0 +1,45 @@
+[package]
+name = "plan_view"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/plan_view.rs"
+doctest = false
+
+[features]
+test-support = []
+
+[dependencies]
+agent_hub_client.workspace = true
+agent_hub_store.workspace = true
+agent_picker.workspace = true
+anyhow.workspace = true
+collections.workspace = true
+editor.workspace = true
+gpui.workspace = true
+hc_terminal.workspace = true
+log.workspace = true
+markdown.workspace = true
+menu.workspace = true
+theme.workspace = true
+ui.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+agent_hub_store = { workspace = true, features = ["test-support"] }
+assets.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["headless-renderer", "text-system"] }
+hc_terminal = { workspace = true, features = ["test-support"] }
+image.workspace = true
+release_channel.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true

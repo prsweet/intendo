@@ -1,0 +1,324 @@
+//! The Model Context Protocol over standard input and output.
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use agent_hub_client::{ProjectState, SESSION_VARIABLE, TOOL_SERVER};
+use agent_launch::note_conversation;
+use anyhow::Result;
+use futures::channel::oneshot;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::hub_link::{self, variable};
+use crate::input::Input;
+use crate::tools::{self, ToolOutput, Tools};
+
+/// The argument that starts the program in the place of its former version.
+pub const TAKE_OVER: &str = "take-over";
+
+/// Newest first.
+const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+const INVALID_REQUEST: i32 = -32600;
+const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+const PARSE_ERROR: i32 = -32700;
+
+/// Serves the CLI that started this program, until it closes the connection. `client`
+/// is its name if it has introduced itself to a former version of this program.
+pub fn serve(client: Option<&str>) -> Result<()> {
+    let server = Arc::new(Server::default());
+    if let Some(client) = client {
+        server.introduce(client)?;
+        notify("notifications/tools/list_changed", json!({}));
+    }
+    let mut input = Input::open()?;
+    while let Some(line) = input.next_line(|program| server.hand_over(program))? {
+        if !line.trim().is_empty() {
+            server.receive(&line);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Message {
+    id: Option<Value>,
+    method: Option<String>,
+    #[serde(default)]
+    params: Map<String, Value>,
+}
+
+/// One tool call, and its connection to whoever made it.
+pub struct Call {
+    pub cancelled: oneshot::Receiver<()>,
+    progress_token: Option<Value>,
+    progress: u64,
+}
+
+impl Call {
+    /// Keeps the caller from giving up, and tells it what is happening.
+    pub fn report_progress(&mut self, message: &str) {
+        if let Some(token) = &self.progress_token {
+            self.progress += 1;
+            notify(
+                "notifications/progress",
+                json!({
+                    "progressToken": token,
+                    "progress": self.progress,
+                    "message": message,
+                }),
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct Server {
+    /// Set by `initialize`, which says who the caller is.
+    tools: OnceLock<Arc<Tools>>,
+    client_name: OnceLock<String>,
+    /// The tools as the caller last got them.
+    listed: Arc<Mutex<Option<Value>>>,
+    /// The calls that are running. Dropping an entry cancels it.
+    calls: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// The one that the last call came from.
+    conversation: Mutex<Option<String>>,
+}
+
+impl Server {
+    fn receive(self: &Arc<Self>, line: &str) {
+        let message = match serde_json::from_str::<Message>(line) {
+            Ok(message) => message,
+            Err(error) => {
+                let error = failure(PARSE_ERROR, &format!("unreadable message: {error}"));
+                return respond(Value::Null, Err(error));
+            }
+        };
+        let Some(id) = message.id else {
+            if message.method.as_deref() == Some("notifications/cancelled")
+                && let Some(id) = message.params.get("requestId")
+            {
+                lock(&self.calls).remove(&id.to_string());
+            }
+            return;
+        };
+        let Some(method) = message.method else {
+            return respond(id, Err(failure(INVALID_REQUEST, "there is no method")));
+        };
+        let params = message.params;
+        match method.as_str() {
+            // In order, because everything else depends on it.
+            "initialize" => respond(id, self.initialize(&params)),
+            "ping" => respond(id, Ok(json!({}))),
+            "tools/list" => self.in_background(move |server| respond(id, server.list_tools())),
+            "tools/call" => self.call_tool(id, params),
+            _ => {
+                let error = failure(METHOD_NOT_FOUND, &format!("there is no method {method}"));
+                respond(id, Err(error));
+            }
+        }
+    }
+
+    /// Calls can take long, and others come in meanwhile.
+    fn in_background(self: &Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
+        let server = self.clone();
+        std::thread::spawn(move || work(&server));
+    }
+
+    fn initialize(&self, params: &Map<String, Value>) -> Result<Value, Value> {
+        let client_name = params
+            .get("clientInfo")
+            .and_then(|client| client.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("assistant");
+        let tools = self
+            .introduce(client_name)
+            .map_err(|error| failure(INVALID_REQUEST, &format!("{error:#}")))?;
+
+        let requested = params.get("protocolVersion").and_then(Value::as_str);
+        let version = PROTOCOL_VERSIONS
+            .iter()
+            .find(|version| requested == Some(**version))
+            .or(PROTOCOL_VERSIONS.first());
+        let mut result = json!({
+            "protocolVersion": version,
+            "capabilities": { "tools": { "listChanged": true } },
+            "serverInfo": { "name": TOOL_SERVER, "version": env!("CARGO_PKG_VERSION") },
+        });
+        if let Some(instructions) = tools.instructions() {
+            result["instructions"] = instructions.into();
+        }
+        Ok(result)
+    }
+
+    fn introduce(&self, client_name: &str) -> Result<&Arc<Tools>> {
+        let caller = hub_link::caller(client_name)?;
+        let role = tools::role()?;
+        self.client_name.get_or_init(|| client_name.to_owned());
+        let tools = self
+            .tools
+            .get_or_init(|| Arc::new(Tools::new(caller, role, client_name)));
+        // From now on others can see that this agent is able to reply. Whoever
+        // is no agent only needs the hub when it uses a tool.
+        if tools.hub().has_terminal() {
+            self.connect(tools);
+        }
+        Ok(tools)
+    }
+
+    /// Becomes `program`, unless something is still to be answered. Only comes back if
+    /// that does not happen.
+    fn hand_over(self: &Arc<Self>, program: &Path) {
+        // Whatever works on an answer holds the server.
+        if Arc::strong_count(self) > 1 {
+            return;
+        }
+        // So that nothing is cut off in the middle of a message.
+        let _output = std::io::stdout().lock();
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+
+            let mut successor = std::process::Command::new(program);
+            if let Some(client_name) = self.client_name.get() {
+                successor.args([TAKE_OVER, client_name]);
+            }
+            let error = successor.exec();
+            log::warn!("handing over to {}: {error}", program.display());
+        }
+    }
+
+    fn connect(&self, tools: &Arc<Tools>) {
+        let listed = self.listed.clone();
+        let connected = tools.hub().start({
+            let tools = tools.clone();
+            move |project| {
+                let current = tools.definitions(project);
+                let mut listed = lock(&listed);
+                if listed.as_ref().is_some_and(|listed| *listed != current) {
+                    *listed = Some(current);
+                    notify("notifications/tools/list_changed", json!({}));
+                }
+            }
+        });
+        if let Err(error) = connected {
+            log::error!("{error:#}");
+        }
+    }
+
+    fn list_tools(&self) -> Result<Value, Value> {
+        let tools = self.initialized()?;
+        let project = match tools.hub().has_terminal() {
+            true => tools.hub().project().unwrap_or_else(|error| {
+                log::warn!("listing the tools without knowing the project: {error:#}");
+                ProjectState::default()
+            }),
+            false => ProjectState::default(),
+        };
+        let tools = tools.definitions(&project);
+        *lock(&self.listed) = Some(tools.clone());
+        Ok(json!({ "tools": tools }))
+    }
+
+    fn initialized(&self) -> Result<&Arc<Tools>, Value> {
+        self.tools
+            .get()
+            .ok_or_else(|| failure(INVALID_REQUEST, "initialize comes first"))
+    }
+
+    /// Codex says with each call which conversation makes it. That is how it is known
+    /// later what the agent used.
+    fn note_conversation(&self, params: &Map<String, Value>) {
+        let meta = params.get("_meta");
+        let conversation = meta.and_then(|meta| meta.get("threadId")?.as_str());
+        let (Some(conversation), Some(session)) = (conversation, variable(SESSION_VARIABLE)) else {
+            return;
+        };
+        let mut noted = lock(&self.conversation);
+        if noted.as_deref() != Some(conversation) {
+            *noted = Some(conversation.to_owned());
+            if let Err(error) = note_conversation(Path::new(&session), conversation) {
+                log::warn!("noting the conversation: {error:#}");
+            }
+        }
+    }
+
+    fn call_tool(self: &Arc<Self>, id: Value, mut params: Map<String, Value>) {
+        self.note_conversation(&params);
+        let (sender, cancelled) = oneshot::channel();
+        let key = id.to_string();
+        lock(&self.calls).insert(key.clone(), sender);
+        let call = Call {
+            cancelled,
+            progress_token: params
+                .get("_meta")
+                .and_then(|meta| meta.get("progressToken"))
+                .cloned(),
+            progress: 0,
+        };
+        self.in_background(move |server| {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let arguments = match params.remove("arguments") {
+                Some(Value::Object(arguments)) => arguments,
+                _ => Map::new(),
+            };
+            let result = server.run_tool(&name, arguments, call);
+            // Whoever cancelled a call does not expect a reply to it.
+            if lock(&server.calls).remove(&key).is_some() {
+                respond(id, result);
+            }
+        });
+    }
+
+    fn run_tool(
+        &self,
+        name: &str,
+        arguments: Map<String, Value>,
+        call: Call,
+    ) -> Result<Value, Value> {
+        let tools = self.initialized()?;
+        self.connect(tools);
+        let output = tools
+            .call(name, arguments, call)
+            .ok_or_else(|| failure(INVALID_PARAMS, &format!("there is no tool {name}")))?
+            .unwrap_or_else(|error| ToolOutput::error(format!("{error:#}")));
+        Ok(json!({
+            "content": [{ "type": "text", "text": output.text }],
+            "isError": output.is_error,
+        }))
+    }
+}
+
+fn failure(code: i32, message: &str) -> Value {
+    json!({ "code": code, "message": message })
+}
+
+fn respond(id: Value, result: Result<Value, Value>) {
+    write(&match result {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+    });
+}
+
+fn notify(method: &str, params: Value) {
+    write(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+}
+
+fn write(message: &Value) {
+    let mut output = std::io::stdout().lock();
+    if let Err(error) = writeln!(output, "{message}").and_then(|()| output.flush()) {
+        log::warn!("writing to the CLI: {error}");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

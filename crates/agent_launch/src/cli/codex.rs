@@ -1,0 +1,416 @@
+//! Codex.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
+
+use agent_hub_client::{
+    Account, Limit, Model, RULES_VARIABLE, Role, SESSION_VARIABLE, Spent, TOOL_SERVER,
+};
+use anyhow::{Context as _, Result, bail};
+use serde::Deserialize;
+use serde_json::Value;
+use util::command::new_command;
+
+use super::{AgentCli, Recipe, ends_with_hint};
+use crate::models::{Input, Offer, Question, percent, span_in_words};
+use crate::shell::command_line;
+use crate::spent::{Conversation, time_ms};
+use crate::start::{environment, instructions, instructions_again, path_text, tool_names};
+use crate::{Assignment, Start};
+
+pub(super) const CLI: AgentCli = AgentCli {
+    id: "codex",
+    name: "Codex",
+    program: "codex",
+    chat_id: "codex-acp",
+    reports_status: true,
+    recipe: &Codex,
+};
+
+#[derive(Debug)]
+struct Codex;
+
+impl Recipe for Codex {
+    fn is_suited(&self, _role: Role) -> bool {
+        true
+    }
+
+    // Its trust screen, its offer to update and popups such as the yearly recap
+    // take what is typed, while the status that Codex reports is not `blocked`.
+    // Enter accepts the trust question and would run the update.
+    fn shows_question(&self, screen: &str) -> bool {
+        ends_with_hint(screen, &["enter continue", "esc dismiss"])
+    }
+
+    fn start(&self, assignment: &Assignment) -> Result<Start> {
+        let others = match assignment.role {
+            Some(role) if !role.may_change_files() => configured_servers(assignment)?,
+            _ => Vec::new(),
+        };
+        line(assignment, &others)
+    }
+
+    fn questions(&self) -> &'static [Question] {
+        &[Question {
+            arguments: &["app-server"],
+            input: Some(Input {
+                text: concat!(
+                    r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"intendo","version":"1"},"capabilities":{}}}"#,
+                    "\n",
+                    r#"{"method":"initialized"}"#,
+                    "\n",
+                    r#"{"id":2,"method":"model/list","params":{}}"#,
+                    "\n",
+                    r#"{"id":3,"method":"account/rateLimits/read"}"#,
+                    "\n",
+                ),
+                is_last: |line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|line| line["id"] == 3)
+                },
+            }),
+            read: read_offer,
+        }]
+    }
+
+    fn spent(&self, conversations: &[Conversation], since_ms: u64) -> Result<Option<Spent>> {
+        let Some(home) = home() else {
+            return Ok(None);
+        };
+        let records = records(&home.join("sessions"));
+        let mut all = Spent::default();
+        for conversation in conversations {
+            let end = format!("-{}.jsonl", conversation.id);
+            let is_wanted = |path: &&PathBuf| path.to_string_lossy().ends_with(&end);
+            if let Some(path) = records.iter().find(is_wanted) {
+                all += spent_in(path, since_ms)?;
+            }
+        }
+        Ok(Some(all))
+    }
+}
+
+/// `others` are the tool servers of the user, which a role that may not write
+/// does not get: one of them could write for it.
+pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> {
+    let role = assignment.role;
+    let may_write = role.is_none_or(Role::may_change_files);
+    let mut words = vec![CLI.program.to_owned()];
+    if let Some(model) = assignment.model {
+        words.extend(["--model".to_owned(), model.to_owned()]);
+    }
+
+    match role {
+        Some(Role::Writer) => words.extend(["--sandbox", "workspace-write"].map(str::to_owned)),
+        Some(Role::Solo) | None => {}
+        Some(_) => {
+            words.extend(
+                [
+                    "--sandbox",
+                    "read-only",
+                    "--ask-for-approval",
+                    "never",
+                    "--disable",
+                    "apps",
+                    "--disable",
+                    "plugins",
+                ]
+                .map(str::to_owned),
+            );
+        }
+    }
+
+    let mut set = |setting: String| words.extend(["--config".to_owned(), setting]);
+    if let Some(effort) = assignment.effort {
+        set(format!("model_reasoning_effort={}", text(effort)?));
+    }
+    // Its question whether to update would stand before the first message.
+    set("check_for_update_on_startup=false".to_owned());
+    if !may_write {
+        set("agents.enabled=false".to_owned());
+    }
+    // Its sandboxes read everything, so a manager needs no more than to know
+    // where the folders are.
+    let instructions = instructions(assignment);
+    let mut environment = environment(assignment);
+    environment.insert(SESSION_VARIABLE.to_owned(), path_text(assignment.session)?);
+    let mut files = Vec::new();
+    if !instructions.is_empty() {
+        set(format!("developer_instructions={}", text(&instructions)?));
+        // It reads that setting only for a new conversation. What a tool server
+        // says about itself does reach an old one, but is cut after a sentence or
+        // two, so ours names this file.
+        let again = assignment.session.join("instructions-again.md");
+        environment.insert(RULES_VARIABLE.to_owned(), path_text(&again)?);
+        files.push((again, instructions_again(&instructions)));
+    }
+    set(format!(
+        "mcp_servers={}",
+        servers(assignment, &environment, others)?
+    ));
+    if let Some(message) = assignment.message {
+        words.extend(["--".to_owned(), message.to_owned()]);
+    }
+
+    Ok(Start {
+        line: command_line(words.iter().map(String::as_str)),
+        files,
+        has_message: assignment.message.is_some(),
+    })
+}
+
+// One table for all servers: a second `mcp_servers` setting would replace it.
+fn servers(
+    assignment: &Assignment,
+    environment: &BTreeMap<String, String>,
+    others: &[String],
+) -> Result<String> {
+    let environment = environment
+        .iter()
+        .map(|(name, value)| Ok(format!("{}={}", text(name)?, text(value)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let tools = tool_names(assignment.role)
+        .map(text)
+        .collect::<Result<Vec<_>>>()?;
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        TOOL_SERVER.to_owned(),
+        format!(
+            "{{command={},env={{{}}},env_vars=[\"HC_TERMINAL_ID\",\"HC_TERMINAL_SOCKET\"],\
+             default_tools_approval_mode=\"approve\",enabled_tools=[{}],\
+             omit_tools_from=[\"code_mode\"]}}",
+            text(&path_text(&assignment.tools.program)?)?,
+            environment.join(","),
+            tools.join(","),
+        ),
+    );
+    for name in others.iter().filter(|name| *name != TOOL_SERVER) {
+        servers.insert(name.clone(), "{enabled=false}".to_owned());
+    }
+    // Codex's own server, which starts threads and sends them messages. This
+    // takes those tools away. Listing, reading, waiting for, naming and
+    // archiving threads stay: no setting removes them, and none of them changes
+    // a file or starts an agent.
+    if !matches!(assignment.role, None | Some(Role::Solo)) {
+        servers.insert(
+            "codex_tui".to_owned(),
+            "{command=\"none\",enabled=false}".to_owned(),
+        );
+    }
+    let entries = servers
+        .iter()
+        .map(|(name, value)| Ok(format!("{}={value}", text(name)?)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(format!("{{{}}}", entries.join(",")))
+}
+
+/// A TOML string. JSON writes them the same way.
+fn text(value: &str) -> Result<String> {
+    serde_json::to_string(value).context("writing a setting")
+}
+
+fn configured_servers(assignment: &Assignment) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Server {
+        name: String,
+    }
+    // `start` is not async, and this takes a few milliseconds.
+    let output = smol::block_on(
+        new_command(CLI.program)
+            .args([
+                "mcp",
+                "list",
+                "--json",
+                "--disable",
+                "plugins",
+                "--disable",
+                "apps",
+            ])
+            .current_dir(assignment.folder)
+            .output(),
+    )
+    .context("asking which tool servers are set up")?;
+    if !output.status.success() {
+        bail!(
+            "it did not list its tool servers: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let servers: Vec<Server> =
+        serde_json::from_slice(&output.stdout).context("reading the list of tool servers")?;
+    Ok(servers.into_iter().map(|server| server.name).collect())
+}
+
+fn read_offer(output: &str, offer: &mut Offer) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Listed {
+        id: String,
+        display_name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        hidden: bool,
+        #[serde(default)]
+        supported_reasoning_efforts: Vec<Effort>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Effort {
+        reasoning_effort: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Limits {
+        primary: Option<Window>,
+        secondary: Option<Window>,
+        plan_type: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Window {
+        used_percent: f64,
+        window_duration_mins: Option<u64>,
+        resets_at: Option<u64>,
+    }
+    let answers = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect::<Vec<_>>();
+    let answer = |id: u64| answers.iter().find(|line| line["id"] == id);
+    let list = answer(2).context("it did not list its models")?;
+    let list = Vec::<Listed>::deserialize(&list["result"]["data"]).context("reading its models")?;
+    offer.models = list
+        .into_iter()
+        .filter(|model| !model.hidden)
+        .map(|model| Model {
+            efforts: model
+                .supported_reasoning_efforts
+                .into_iter()
+                .map(|effort| effort.reasoning_effort)
+                .collect(),
+            about: model.description,
+            ..Model::new(model.id, model.display_name)
+        })
+        .collect();
+    // With an API key there are no limits.
+    let limits = answer(3).map(|answer| &answer["result"]["rateLimits"]);
+    offer.account = limits
+        .and_then(|limits| Limits::deserialize(limits).ok())
+        .map(|limits| Account {
+            plan: limits.plan_type.map(|plan| format!("Codex {plan}")),
+            limits: [limits.primary, limits.secondary]
+                .into_iter()
+                .flatten()
+                .map(|window| Limit {
+                    name: window
+                        .window_duration_mins
+                        .map_or_else(|| "limit".into(), span_in_words),
+                    used_percent: percent(window.used_percent),
+                    resets_ms: window.resets_at.map(|seconds| seconds * 1_000),
+                })
+                .collect(),
+        });
+    Ok(())
+}
+
+fn home() -> Option<PathBuf> {
+    match std::env::var_os("CODEX_HOME") {
+        Some(home) => Some(home.into()),
+        None => Some(std::env::home_dir()?.join(".codex")),
+    }
+}
+
+/// The records of all conversations, which are in a folder for each day.
+fn records(sessions: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![sessions.to_owned()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let entries = std::fs::read_dir(folder).into_iter().flatten();
+        for entry in entries.filter_map(Result::ok) {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(_) => found.push(entry.path()),
+                Err(_) => {}
+            }
+        }
+    }
+    found
+}
+
+/// It writes how much the conversation used in all, so what was before is taken off.
+fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
+    #[derive(Deserialize)]
+    struct Line {
+        timestamp: Option<String>,
+        payload: Payload,
+    }
+    #[derive(Deserialize)]
+    struct Payload {
+        info: Option<Info>,
+    }
+    #[derive(Deserialize)]
+    struct Info {
+        total_token_usage: Usage,
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Usage {
+        input_tokens: u64,
+        cached_input_tokens: u64,
+        cache_write_input_tokens: u64,
+        output_tokens: u64,
+    }
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let (mut before, mut all) = (Usage::default(), Usage::default());
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        if !line.contains("\"token_count\"") {
+            continue;
+        }
+        let Ok(Line {
+            timestamp,
+            payload: Payload { info: Some(info) },
+        }) = serde_json::from_str::<Line>(&line)
+        else {
+            continue;
+        };
+        let time = timestamp.as_deref().and_then(time_ms);
+        if time.is_none_or(|time| time < since_ms) {
+            before = info.total_token_usage;
+        } else {
+            all = info.total_token_usage;
+        }
+    }
+    let since = |of: fn(&Usage) -> u64| of(&all).saturating_sub(of(&before));
+    let (again, kept) = (
+        since(|it| it.cached_input_tokens),
+        since(|it| it.cache_write_input_tokens),
+    );
+    Ok(Spent {
+        // All of what it read, also what it read again.
+        input: since(|it| it.input_tokens).saturating_sub(again + kept),
+        kept,
+        again,
+        output: since(|it| it.output_tokens),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CLI;
+
+    const COMPOSER: &str =
+        "› Ask Codex to do anything\n\n  GPT-6-Luna low\n  ← for agents · ? for shortcuts\n";
+
+    #[test]
+    fn its_questions_are_told_from_its_composer() {
+        let trust = "  Trust this folder? Codex can read, edit, and run files here. Your trust decision will be saved.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ⌃c quit\n";
+        let update = "  Update available · 0.179.0 → 0.180.0\n\n› 1. Update now (runs `brew upgrade --cask codex`)\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n";
+        let recap = "  Your 2026 Codex Recap\n› Watch now\n  Don’t ask again for 2026\n\n  ↑↓ choose · enter select · esc dismiss · type to continue\n\n";
+        assert!(CLI.shows_question(trust));
+        assert!(CLI.shows_question(update));
+        assert!(CLI.shows_question(&format!("{recap}{COMPOSER}")));
+        assert!(!CLI.shows_question(COMPOSER));
+    }
+}

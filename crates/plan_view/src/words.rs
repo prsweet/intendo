@@ -1,0 +1,316 @@
+use agent_hub_client::{Base, Branch, BranchState, Plan, PlanState, Standing, StepKind, StepState};
+
+use crate::tree::{Mark, Tree, TreeBranch, TreeStep};
+
+/// What a step does, or how it goes: the line at the bottom of its card.
+pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
+    let draft = &step.step.draft;
+    if step.standing == Standing::NeedsYou {
+        return need_line(step.need.as_deref());
+    }
+    match &step.step.state {
+        StepState::Waiting if branch.is_at_work() && step.mark == Mark::Same => {
+            starts_when(step, branch)
+        }
+        StepState::Waiting => what_it_does(&draft.kind, branch),
+        StepState::Working => match step.step.returned {
+            0 => "Working".into(),
+            times => format!("Working again, sent back {}", how_often(times)),
+        },
+        StepState::Checking => match &draft.kind {
+            StepKind::Write { check: Some(check) } => format!("Checking: {}", in_one_line(check)),
+            _ => "Checking".into(),
+        },
+        StepState::InReview { .. } => match step.step.returned {
+            0 => "In review".into(),
+            times => format!("In review, sent back {}", how_often(times)),
+        },
+        StepState::Done { answer } => match in_one_line(answer) {
+            answer if answer.is_empty() => "Done".into(),
+            answer => answer,
+        },
+        StepState::Failed { reason } => format!("Failed: {}", in_one_line(reason)),
+    }
+}
+
+/// What a step waits for that comes next in a branch that has begun.
+fn starts_when(step: &TreeStep, branch: &TreeBranch) -> String {
+    if let StepKind::Review { reviews } = &step.step.draft.kind
+        && let Some(reviewed) = branch.step(reviews)
+        && !matches!(
+            reviewed.step.state,
+            StepState::InReview { .. } | StepState::Done { .. }
+        )
+    {
+        let reviewed = reviewed.number.map(|number| vec![number]);
+        return format!(
+            "Reviews {} once it is written",
+            numbered("step", "steps", &reviewed.unwrap_or_default())
+        );
+    }
+    let open = step
+        .comes_after()
+        .filter_map(|id| branch.step(id))
+        .filter(|before| {
+            !matches!(
+                before.step.state,
+                StepState::InReview { .. } | StepState::Done { .. }
+            )
+        })
+        .filter_map(|before| before.number)
+        .collect::<Vec<_>>();
+    match open.len() {
+        0 => "Waits for its turn".into(),
+        1 => format!("Starts when {} is done", numbered("step", "steps", &open)),
+        _ => format!("Starts when {} are done", numbered("step", "steps", &open)),
+    }
+}
+
+pub(crate) fn what_it_does(kind: &StepKind, branch: &TreeBranch) -> String {
+    match kind {
+        StepKind::Write { check: Some(check) } => format!("Check: {}", in_one_line(check)),
+        StepKind::Write { check: None } => "Changes files, without a check".into(),
+        StepKind::Read => "Only reads".into(),
+        StepKind::Review { reviews } => match branch.step(reviews).and_then(|step| step.number) {
+            Some(number) => format!("Reviews step {number}"),
+            None => format!("Reviews {reviews}"),
+        },
+    }
+}
+
+/// What a card is, such as "1 Write".
+pub(crate) fn step_name(step: &TreeStep) -> String {
+    let does = match step.step.draft.kind {
+        StepKind::Write { .. } => "Write",
+        StepKind::Review { .. } => "Review",
+        StepKind::Read => "Read",
+    };
+    match step.number {
+        Some(number) => format!("{number} {does}"),
+        None => does.into(),
+    }
+}
+
+pub(crate) fn branch_name(branch: &TreeBranch) -> String {
+    match branch.number {
+        Some(number) => format!("Branch {number}"),
+        None => "Branch".into(),
+    }
+}
+
+/// How a branch goes: the line at the bottom of its card.
+pub(crate) fn branch_line(branch: &TreeBranch, tree: &Tree) -> String {
+    match (&branch.branch.state, branch.standing) {
+        (_, Standing::NeedsYou) => {
+            let mut steps = branch.steps.iter();
+            match steps.find(|step| step.standing == Standing::NeedsYou) {
+                Some(step) if branch.need.is_none() => match step.number {
+                    Some(number) => format!("Step {number} needs you"),
+                    None => format!("“{}” needs you", step.step.draft.title),
+                },
+                _ => need_line(branch.need.as_deref()),
+            }
+        }
+        (BranchState::Failed { reason }, _) => format!("Failed: {}", in_one_line(reason)),
+        (_, Standing::Failed) => "A step failed".into(),
+        (BranchState::Ready { .. }, _) => match &branch.branch.place {
+            Some(place) => format!("Ready to merge into {}", place.into),
+            None => "Ready to merge".into(),
+        },
+        (BranchState::Merged { .. }, _) => "Merged".into(),
+        (BranchState::Dropped, _) => "Closed".into(),
+        (BranchState::Waiting, _) => {
+            waits_for(branch, tree).unwrap_or_else(|| "About to start".into())
+        }
+        (BranchState::Working, _) if branch.is_to_be_planned() => {
+            "Its manager plans the steps".into()
+        }
+        (BranchState::Working, _) => {
+            format!(
+                "{} of {}",
+                branch.done_steps(),
+                steps(branch.planned_steps())
+            ) + " done"
+        }
+    }
+}
+
+/// `None` if nothing has to be ready before it.
+pub(crate) fn waits_for(branch: &TreeBranch, tree: &Tree) -> Option<String> {
+    let before = branch.branch.after.iter().filter_map(|id| tree.branch(id));
+    let unfinished = before
+        .filter(|before| {
+            let state = &before.branch.state;
+            !matches!(
+                state,
+                BranchState::Ready { .. } | BranchState::Merged { .. }
+            )
+        })
+        .filter_map(|before| before.number)
+        .collect::<Vec<_>>();
+    let names = numbered("branch", "branches", &unfinished);
+    match unfinished.len() {
+        0 => None,
+        1 => Some(format!("Starts when {names} is ready")),
+        _ => Some(format!("Starts when {names} are ready")),
+    }
+}
+
+/// Such as "branches 1, 2 and 4".
+fn numbered(one: &str, many: &str, numbers: &[usize]) -> String {
+    let words = numbers.iter().map(usize::to_string).collect::<Vec<_>>();
+    match words.split_last() {
+        None => format!("the {one} before"),
+        Some((only, [])) => format!("{one} {only}"),
+        Some((last, others)) => format!("{many} {} and {last}", others.join(", ")),
+    }
+}
+
+/// What to say of running plans instead of that they run, once all that is left of
+/// one is for the user to merge.
+pub fn to_merge<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<String> {
+    match plans.into_iter().map(only_to_merge).sum() {
+        0 => None,
+        1 => Some("1 branch to merge".into()),
+        count => Some(format!("{count} branches to merge")),
+    }
+}
+
+/// How many branches wait for the user, if nothing else is left of the plan.
+fn only_to_merge(plan: &Plan) -> usize {
+    let open = plan.branches.iter();
+    let open = open.filter(|branch| plan.state == PlanState::Running && !branch.state.is_over());
+    let is_ready = |branch: &Branch| matches!(branch.state, BranchState::Ready { .. });
+    match open.clone().all(is_ready) {
+        true => open.count(),
+        false => 0,
+    }
+}
+
+/// Where a branch starts, if that is not simply where the project is.
+pub(crate) fn starts_from(base: &Base) -> Option<String> {
+    match base {
+        Base::Project => None,
+        Base::Commit(commit) => Some(format!("From {commit}")),
+        Base::PullRequest(number) => Some(format!("Pull request {number}")),
+    }
+}
+
+pub(crate) fn agents(count: u32) -> String {
+    match count {
+        1 => "1 agent".into(),
+        count => format!("{count} agents"),
+    }
+}
+
+pub(crate) fn steps(count: usize) -> String {
+    match count {
+        1 => "1 step".into(),
+        count => format!("{count} steps"),
+    }
+}
+
+pub(crate) fn how_often(times: u32) -> String {
+    match times {
+        1 => "once".into(),
+        2 => "twice".into(),
+        times => format!("{times} times"),
+    }
+}
+
+fn need_line(need: Option<&str>) -> String {
+    need.map_or_else(|| "Needs you".into(), |need| format!("It {need}"))
+}
+
+/// Of a longer text, enough for a line that is cut off at the end.
+pub(crate) fn in_one_line(text: &str) -> String {
+    let words = text.split_whitespace().take(40);
+    // The marks of code are noise where it is not set as code.
+    words.collect::<Vec<_>>().join(" ").replace('`', "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::example::{Example, example_project};
+
+    fn tree(example: Example) -> Tree {
+        let project = example_project(example);
+        Tree::of(&project.plans[0], &project.agents)
+    }
+
+    fn lines(tree: &Tree) -> Vec<String> {
+        let mut lines = Vec::new();
+        for branch in &tree.branches {
+            lines.push(branch_line(branch, tree));
+            lines.extend(branch.steps.iter().map(|step| step_line(step, branch)));
+        }
+        lines
+    }
+
+    #[test]
+    fn a_plan_that_only_waits_to_be_merged_says_so() {
+        let mut plan = example_project(Example::Running).plans.remove(0);
+        assert_eq!(to_merge([&plan]), None);
+        for branch in &mut plan.branches {
+            branch.state = BranchState::Ready {
+                summary: String::new(),
+            };
+        }
+        assert_eq!(to_merge([&plan]).as_deref(), Some("3 branches to merge"));
+        let still_works = example_project(Example::Running).plans.remove(0);
+        assert_eq!(
+            to_merge([&plan, &still_works, &plan]).as_deref(),
+            Some("6 branches to merge")
+        );
+        plan.branches[0].state = BranchState::Merged {
+            summary: String::new(),
+            commit: None,
+        };
+        plan.branches[1].state = BranchState::Dropped;
+        assert_eq!(to_merge([&plan]).as_deref(), Some("1 branch to merge"));
+        plan.branches[2].state = BranchState::Merged {
+            summary: String::new(),
+            commit: None,
+        };
+        assert_eq!(to_merge([&plan]), None);
+    }
+
+    #[test]
+    fn a_proposal_says_what_will_happen() {
+        assert_eq!(
+            lines(&tree(Example::Proposed)),
+            [
+                "About to start",
+                "Check: cargo test",
+                "Reviews step 1",
+                "Check: cargo test",
+                "Check: cargo test",
+                "Starts when branch 1 is ready",
+                "Check: cargo test",
+                "Check: cargo test",
+                "Only reads",
+                "About to start",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_running_plan_says_how_it_goes() {
+        assert_eq!(
+            lines(&tree(Example::Running)),
+            [
+                "Step 4 needs you",
+                "In review, sent back once",
+                "Working",
+                "Starts when step 2 is done",
+                "It asks: Should old sessions end at once?",
+                "1 of 3 steps done",
+                "Checking: cargo test",
+                "Starts when step 1 is done",
+                "Four places need a customer: cart.rs, pay.rs, mail.rs, tax.rs.",
+                "Its manager plans the steps",
+            ]
+        );
+    }
+}

@@ -1,0 +1,851 @@
+use agent_hub_client::{
+    Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchState,
+    InstalledCli, Limit, Model, Need, NewAgent, Outcome, Overlap, Party, Plan, PlanId, PlanState,
+    ProjectState, Request, RequestId, Role, SavedAgent, SavedTeam, Seat, StepDraft, StepId,
+    StepKind, StepState, Tool, Typical,
+};
+use serde_json::{Value, json};
+
+use super::*;
+
+fn model(id: &str, efforts: &[&str]) -> Model {
+    Model {
+        efforts: efforts.iter().map(|effort| effort.to_string()).collect(),
+        ..Model::new(id, format!("{} 5", id.to_uppercase()))
+    }
+}
+
+fn saved(name: &str, cli: Option<&str>, purpose: Option<&str>) -> SavedAgent {
+    SavedAgent {
+        name: name.into(),
+        cli: cli.map(str::to_owned),
+        purpose: purpose.map(str::to_owned),
+        ..SavedAgent::default()
+    }
+}
+
+/// Runs on Claude and has a model and an effort of its own.
+fn on_opus(name: &str, purpose: Option<&str>) -> SavedAgent {
+    SavedAgent {
+        model: Some("opus".into()),
+        effort: Some("low".into()),
+        ..saved(name, Some("claude"), purpose)
+    }
+}
+
+fn project() -> ProjectState {
+    let plan_roles = vec![
+        Role::BranchManager,
+        Role::Writer,
+        Role::Reviewer,
+        Role::Reader,
+    ];
+    ProjectState {
+        project: "shop".into(),
+        connected: true,
+        clis: vec![
+            InstalledCli {
+                id: "claude".into(),
+                name: "Claude Code".into(),
+                roles: plan_roles,
+                models: Some(vec![
+                    model("opus", &["low", "high"]),
+                    model("haiku", &["low"]),
+                ]),
+                account: None,
+            },
+            InstalledCli {
+                id: "codex".into(),
+                name: "Codex".into(),
+                roles: vec![Role::Writer],
+                ..InstalledCli::default()
+            },
+            InstalledCli {
+                id: "amp".into(),
+                name: "Amp".into(),
+                roles: vec![],
+                ..InstalledCli::default()
+            },
+        ],
+        saved: vec![
+            on_opus("lead", None),
+            saved("maker", Some("codex"), Some("Writes code")),
+            on_opus("checker", Some("Reviews code")),
+            saved("script", None, None),
+        ],
+        teams: vec![SavedTeam {
+            name: "careful".into(),
+            purpose: "For risky changes".into(),
+            manager: Some(choice("lead")),
+            steps: vec![],
+            limit: 5,
+            for_all_projects: true,
+        }],
+        ..ProjectState::default()
+    }
+}
+
+fn choice(name: &str) -> AgentChoice {
+    AgentChoice::Saved {
+        name: name.into(),
+        model: None,
+        effort: None,
+    }
+}
+
+fn arguments(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(arguments) => arguments,
+        other => panic!("{other} is no object"),
+    }
+}
+
+fn propose(value: Value) -> Result<Vec<BranchDraft>, String> {
+    let project = project();
+    let (input, mut problems) =
+        read_partly::<input::ProposePlan>(arguments(value), &project).unwrap();
+    let branches = drafts::branches(input.branches, None, &project, &mut problems);
+    match problems.check() {
+        Ok(()) => Ok(branches),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn step(value: Value) -> Value {
+    let mut step = arguments(json!({
+        "id": "code", "title": "Code", "task": "Write it", "agent": { "name": "maker" },
+        "does": "write",
+    }));
+    step.extend(arguments(value));
+    Value::Object(step)
+}
+
+fn branch(value: Value) -> Value {
+    let mut branch = arguments(json!({ "id": "pr-1", "title": "One", "goal": "It works" }));
+    branch.extend(arguments(value));
+    Value::Object(branch)
+}
+
+fn plan_of(branches: Value) -> Value {
+    json!({ "title": "Work", "why_this_team": "It is small", "branches": branches })
+}
+
+/// The problems that a plan is refused with.
+fn problems(branches: Value) -> Vec<String> {
+    let refusal = propose(plan_of(branches)).expect_err("this plan has mistakes");
+    let mut lines = refusal.lines();
+    assert_eq!(
+        lines.next(),
+        Some("Nothing was done. Correct this and call the tool again:")
+    );
+    lines
+        .map(|line| line.trim_start_matches("- ").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_plan_becomes_what_the_hub_takes() {
+    let branches = propose(plan_of(json!([
+        branch(json!({
+            "steps": [
+                step(json!({ "check": "cargo test" })),
+                step(json!({
+                    "id": "look", "does": "review", "reviews": "code",
+                    "agent": { "name": "checker", "model": "opus", "effort": "high" },
+                })),
+            ],
+            "starts_from": "#12",
+            "employees_at_once": 2,
+        })),
+        branch(json!({ "id": "pr-2", "manager": { "name": "lead" }, "after": ["pr-1"] })),
+        branch(json!({ "id": "pr-3", "team": "careful", "starts_from": "main" })),
+    ])))
+    .unwrap();
+
+    let draft = |id: &str| BranchDraft {
+        id: BranchId(id.into()),
+        title: "One".into(),
+        goal: "It works".into(),
+        staffing: None,
+        manager: Some(choice("lead")),
+        steps: vec![],
+        after: vec![],
+        from: Base::Project,
+        limit: 3,
+    };
+    let code = StepDraft {
+        id: StepId("code".into()),
+        title: "Code".into(),
+        task: "Write it".into(),
+        who: choice("maker"),
+        kind: StepKind::Write {
+            check: Some("cargo test".into()),
+        },
+        after: vec![],
+    };
+    let look = StepDraft {
+        id: StepId("look".into()),
+        who: AgentChoice::Saved {
+            name: "checker".into(),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+        },
+        kind: StepKind::Review {
+            reviews: StepId("code".into()),
+        },
+        ..code.clone()
+    };
+    assert_eq!(
+        branches,
+        [
+            BranchDraft {
+                manager: None,
+                steps: vec![code, look],
+                from: Base::PullRequest(12),
+                limit: 2,
+                ..draft("pr-1")
+            },
+            BranchDraft {
+                after: vec![BranchId("pr-1".into())],
+                ..draft("pr-2")
+            },
+            BranchDraft {
+                from: Base::Commit("main".into()),
+                limit: 5,
+                ..draft("pr-3")
+            },
+        ]
+    );
+}
+
+#[test]
+fn small_mistakes_that_can_only_mean_one_thing_are_put_right() {
+    let sloppy = propose(json!({
+        "title": "Work",
+        "why_this_team": "It is small",
+        // One branch instead of a list, and written as text.
+        "branches": branch(json!({
+            "id": "PR 1",
+            "manager": null,
+            "team": "",
+            "employees_at_once": "2",
+            "steps": [
+                step(json!({ "id": 1, "after": null, "agent": { "name": "Maker" } })),
+                step(json!({
+                    "id": "look",
+                    "does": "Review",
+                    "reviews": 1,
+                    // It would wait for itself.
+                    "after": "1",
+                    "agent": { "name": "checker", "model": "OPUS 5", "new": null },
+                })),
+            ],
+        })).to_string(),
+    }))
+    .unwrap();
+    let exact = propose(plan_of(json!([branch(json!({
+        "id": "pr-1",
+        "employees_at_once": 2,
+        "steps": [
+            step(json!({ "id": "1" })),
+            step(json!({
+                "id": "look",
+                "does": "review",
+                "reviews": "1",
+                "agent": { "name": "checker", "model": "opus" },
+            })),
+        ],
+    }))])))
+    .unwrap();
+    assert_eq!(sloppy, exact);
+}
+
+#[test]
+fn all_mistakes_are_said_at_once_with_their_place_and_what_is_possible() {
+    assert_eq!(
+        problems(json!([
+            { "id": "pr-1", "title": "One", "colour": "red", "steps": [
+                step(json!({ "agent": { "name": "nobody" }, "after": ["later"] })),
+                step(json!({ "id": "look", "does": "judge" })),
+                step(json!({ "id": "look", "does": "review", "agent": { "name": "maker" } })),
+            ]},
+            branch(json!({ "after": "pr-9", "starts_from": "#main" })),
+        ])),
+        [
+            "branches[0].goal: is missing",
+            "branches[0].steps[1].does: there is no \"judge\". Choose from: write, review, read",
+            "branches[0].colour: does not exist. What can be set here: id, title, goal, staffing, \
+             manager, steps, team, after, starts_from, employees_at_once",
+            "branches[1].id: pr-1 is used twice",
+            "branches[0].steps[2].id: look is used twice",
+            "branches[0].steps[0].after[0]: there is no \"later\". There is: code, look",
+            "branches[0].steps[0].agent: there is no agent \"nobody\". These are saved: lead, maker, \
+             checker, script. Describe a new one in `new`",
+            "branches[0].steps[2].reviews: is missing: the id of the step whose work it reads",
+            "branches[0].steps[2].agent: it runs on codex, which can't be set up to review. What can \
+             review: claude",
+            "branches[1].after[0]: there is no \"pr-9\". There is: pr-1",
+            "branches[1].starts_from: has to be a git branch, or `#` with the number of a pull \
+             request",
+            "branches[1]: nobody works on it. Give it a `manager` or `steps`",
+        ]
+    );
+}
+
+#[test]
+fn a_mistake_of_shape_says_where_the_thing_goes() {
+    let new = json!({ "cli": "codex", "instructions": "x", "why": "y", "model": "opus" });
+    let review = json!({
+        "id": "look", "does": "review", "reviews": "code", "agent": { "name": "checker" },
+    });
+    assert_eq!(
+        problems(json!([
+            branch(json!({ "steps": [step(json!({ "agent": { "name": "fresh", "new": new } }))] })),
+            branch(json!({ "id": "pr-2", "steps": [step(review)] })),
+        ])),
+        [
+            "branches[0].steps[0].agent.new.model: does not exist here: model and effort go beside \
+             `name`",
+            "branches[1].steps[0].reviews: there is no \"code\". There is: look. `reviews` names a \
+             step of the same branch: put the review into the branch of the work it reads",
+        ]
+    );
+}
+
+#[test]
+fn no_step_takes_the_folder_of_its_branch() {
+    let steps = json!([step(json!({ "id": "Branch" }))]);
+    assert_eq!(
+        problems(json!([branch(json!({ "steps": steps }))])),
+        [
+            "branches[0].steps[0].id: a step can't be called branch, because the folder of the branch is"
+        ]
+    );
+}
+
+#[test]
+fn an_agent_has_to_be_able_to_do_its_step() {
+    let problem = |changes: Value| {
+        let problems = problems(json!([branch(json!({ "steps": [step(changes)] }))]));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        problems[0].replace("branches[0].steps[0].", "")
+    };
+    for (changes, expected) in [
+        (
+            json!({ "agent": { "name": "script" } }),
+            "agent: script runs a command of the user's own, so it can't be part of a plan",
+        ),
+        (
+            json!({ "agent": { "name": "checker", "model": "gpt" } }),
+            "agent.model: claude has no model \"gpt\". It has: opus, haiku",
+        ),
+        (
+            json!({ "agent": { "name": "checker", "model": "haiku", "effort": "high" } }),
+            "agent.effort: haiku has no \"high\". It has: low",
+        ),
+        (
+            json!({ "does": "read", "agent": { "name": "checker" }, "check": "ls" }),
+            "check: only a step that writes has a check",
+        ),
+        (
+            json!({ "reviews": "code" }),
+            "reviews: only a step that does `review` has this",
+        ),
+        (
+            json!({ "agent": { "name": "new", "new": { "cli": "amp", "instructions": "x", "why": "y" } } }),
+            "agent.new.cli: there is no \"amp\". Choose from: claude, codex",
+        ),
+        (
+            json!({ "agent": { "name": "maker", "new": { "cli": "codex", "instructions": "x", "why": "y" } } }),
+            "agent: there is a saved agent maker already. Leave `new` out to take it, or choose \
+             another name",
+        ),
+    ] {
+        assert_eq!(problem(changes), expected);
+    }
+}
+
+#[test]
+fn a_new_agent_is_described_once_and_named_after_that() {
+    let new = json!({ "cli": "claude", "instructions": "You test.", "why": "Nobody tests" });
+    let described = json!({ "name": "Tester", "model": "haiku", "effort": "low", "new": new });
+    let steps = json!([
+        step(json!({ "agent": { "name": "tester" } })),
+        step(json!({ "id": "more", "agent": described })),
+    ]);
+    let branches = propose(plan_of(json!([branch(json!({ "steps": steps }))]))).unwrap();
+    let tester = AgentChoice::New(NewAgent {
+        name: "tester".into(),
+        cli: "claude".into(),
+        model: Some("haiku".into()),
+        effort: Some("low".into()),
+        instructions: "You test.".into(),
+        why: "Nobody tests".into(),
+    });
+    let who = branches[0].steps.iter().map(|step| step.who.clone());
+    assert_eq!(who.collect::<Vec<_>>(), [tester.clone(), tester]);
+
+    let other = json!({ "cli": "codex", "instructions": "You test.", "why": "Nobody tests" });
+    let steps = json!([
+        step(json!({ "agent": described })),
+        step(json!({ "id": "more", "agent": { "name": "tester", "new": other } })),
+    ]);
+    assert_eq!(
+        problems(json!([branch(json!({ "steps": steps }))])),
+        [
+            "branches[0].steps[1].agent: tester is described twice, and not in the same way. \
+             Describe it once and only name it after that",
+        ]
+    );
+}
+
+#[test]
+fn a_new_agent_has_the_model_and_effort_that_each_step_needs() {
+    let new = json!({ "cli": "claude", "instructions": "You write.", "why": "Nobody writes" });
+    let described = json!({ "name": "coder", "model": "opus", "effort": "high", "new": new });
+    let steps = |last: Value| {
+        json!([branch(json!({ "steps": [
+            step(json!({ "agent": described })),
+            step(json!({ "id": "docs", "agent": last })),
+        ] }))])
+    };
+    let docs = json!({ "name": "coder", "model": "haiku", "effort": "low" });
+    let branches = propose(plan_of(steps(docs))).unwrap();
+    let runs_on = branches[0].steps.iter().map(|step| match &step.who {
+        AgentChoice::New(agent) => (agent.model.as_deref(), agent.effort.as_deref()),
+        AgentChoice::Saved { .. } => panic!("it is new"),
+    });
+    assert_eq!(
+        runs_on.collect::<Vec<_>>(),
+        [(Some("opus"), Some("high")), (Some("haiku"), Some("low"))]
+    );
+    assert_eq!(
+        problems(steps(json!({ "name": "coder", "model": "haiku" }))),
+        ["branches[0].steps[1].agent.effort: haiku has no \"high\". It has: low"]
+    );
+}
+
+#[test]
+fn somebody_has_to_decide_about_the_model() {
+    let mut project = project();
+    // The user saved it without a model, so it would run on whatever Claude takes.
+    project.saved[2] = saved("checker", Some("claude"), None);
+    let problems_of = |agent: Value| {
+        let plan = plan_of(json!([branch(
+            json!({ "steps": [step(json!({ "agent": agent }))] })
+        )]));
+        let (input, mut problems) =
+            read_partly::<input::ProposePlan>(arguments(plan), &project).unwrap();
+        drafts::branches(input.branches, None, &project, &mut problems);
+        problems.check().err().map(|error| error.to_string())
+    };
+    let refused = |agent: Value, words: &str| {
+        let problems = problems_of(agent).expect("it is refused");
+        assert!(problems.contains(words), "{problems}");
+    };
+    refused(
+        json!({ "name": "checker" }),
+        "agent.model: is missing, as the agent has none of its own. Choose the one that the work \
+         needs. claude has: opus, haiku",
+    );
+    refused(
+        json!({ "name": "checker", "model": "opus" }),
+        "agent.effort: is missing, as the agent has none of its own. Choose the one that the work \
+         needs. opus has: low, high",
+    );
+    let chosen = json!({ "name": "checker", "model": "haiku", "effort": "low" });
+    assert_eq!(problems_of(chosen), None);
+    // Nobody can choose from what is not known.
+    assert_eq!(problems_of(json!({ "name": "maker" })), None);
+}
+
+/// A plan with `pr-1`, which has the steps `code` and `docs`, and `pr-2` after it.
+fn running_plan() -> Plan {
+    let branches = propose(plan_of(json!([
+        branch(json!({
+            "manager": { "name": "lead" },
+            "steps": [step(json!({})), step(json!({ "id": "docs", "after": ["code"] }))],
+            "employees_at_once": 1,
+        })),
+        branch(json!({ "id": "pr-2", "manager": { "name": "lead" }, "after": ["pr-1"] })),
+    ])));
+    Plan {
+        id: PlanId(3),
+        project: "shop".into(),
+        title: "Work".into(),
+        by: party("t1", "manager"),
+        proposed_ms: 0,
+        state: PlanState::Running,
+        branches: branches.unwrap().into_iter().map(Branch::new).collect(),
+        change: None,
+        why_team: String::new(),
+        used: Vec::new(),
+    }
+}
+
+fn party(address: &str, name: &str) -> Party {
+    Party {
+        address: Some(address.into()),
+        name: name.into(),
+    }
+}
+
+fn change(value: Value) -> Result<Vec<BranchDraft>, String> {
+    let (project, plan) = (project(), running_plan());
+    let mut change = arguments(json!({ "plan": 3, "why": "It is better" }));
+    change.extend(arguments(value));
+    let (input, mut problems) = read_partly::<input::ChangePlan>(change, &project).unwrap();
+    let plan = Some((&plan, input.drop.as_slice()));
+    let branches = drafts::branches(input.branches, plan, &project, &mut problems);
+    match problems.check() {
+        Ok(()) => Ok(branches),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[test]
+fn a_change_leaves_everything_as_it_is_that_it_does_not_name() {
+    let before = running_plan().branches;
+    let before = before.iter().map(Branch::draft).collect::<Vec<_>>();
+
+    let new = branch(json!({ "id": "pr-3", "team": "careful", "after": "pr-2" }));
+    let after = change(json!({ "branches": [new] })).unwrap();
+    assert_eq!(after[..2], before[..]);
+    assert_eq!(after[2].after, [BranchId("pr-2".into())]);
+
+    let other = branch(json!({ "goal": "More", "steps": [step(json!({ "task": "Again" }))] }));
+    let after = change(json!({ "branches": [other] })).unwrap();
+    let mut expected = before;
+    expected[0].goal = "More".into();
+    expected[0].steps[0].task = "Again".into();
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn what_is_dropped_is_waited_for_by_nobody() {
+    let after = change(json!({ "drop": "pr-1" })).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!((after[0].id.0.as_str(), &after[0].after), ("pr-2", &vec![]));
+
+    let after = change(json!({ "drop": ["pr-1/code"] })).unwrap();
+    let steps = after[0]
+        .steps
+        .iter()
+        .map(|step| (step.id.0.as_str(), step.after.len()));
+    assert_eq!(steps.collect::<Vec<_>>(), [("docs", 0)]);
+
+    assert!(
+        change(json!({ "drop": ["pr-7"] }))
+            .unwrap_err()
+            .contains("drop[0]: there is no \"pr-7\". There is: pr-1, pr-1/code, pr-1/docs, pr-2")
+    );
+}
+
+#[test]
+fn a_branch_manager_changes_single_steps() {
+    let (project, branch) = (project(), running_plan().branches.remove(0));
+    let mut problems = Problems::default();
+    let input =
+        json!({ "steps": step(json!({ "id": "tests", "after": ["code"] })), "drop": "docs" });
+    let input::PlanBranch { steps, drop, .. } = read(arguments(input), &project).unwrap();
+    let steps = drafts::steps(steps, &drop, &branch, &project, &mut problems);
+    problems.check().unwrap();
+    assert_eq!(steps[0], branch.steps[0].draft);
+    assert_eq!(steps[1].id.0, "tests");
+    assert_eq!(steps.len(), 2);
+}
+
+#[test]
+fn only_a_reviewer_gives_a_verdict_and_always_does() {
+    let project = project();
+    let finish = |role: Role| {
+        let tools = definitions::definitions(Some(role), role.tools(), &project);
+        let finish = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["name"] == "finish");
+        finish.unwrap()["inputSchema"].clone()
+    };
+    assert_eq!(
+        finish(Role::Reviewer)["required"],
+        json!(["verdict", "answer"])
+    );
+    assert_eq!(
+        finish(Role::Reviewer)["properties"]["verdict"]["enum"],
+        json!(["good", "needs_changes"])
+    );
+    for role in [Role::Writer, Role::Reader, Role::BranchManager] {
+        assert_eq!(finish(role)["required"], json!(["answer"]));
+        assert!(finish(role)["properties"].get("verdict").is_none());
+    }
+    let review = json!({ "verdict": "Needs changes", "answer": "a.rs:1 is wrong" });
+    let review = read::<input::FinishReview>(arguments(review), &project).unwrap();
+    assert_eq!(
+        review.verdict,
+        Some(agent_hub_client::Verdict::NeedsChanges)
+    );
+}
+
+#[test]
+fn a_schema_is_plain_and_says_what_can_be_chosen() {
+    let schema = schema::schema_of::<input::ProposePlan>(&Choices::of(&project()));
+    let text = schema.to_string();
+    for noise in [
+        "$ref",
+        "$defs",
+        "anyOf",
+        "oneOf",
+        "null",
+        "choices",
+        "\"default\"",
+    ] {
+        assert!(!text.contains(noise), "{noise} in {text}");
+    }
+    let branch = &schema["properties"]["branches"]["items"];
+    assert_eq!(branch["required"], json!(["id", "title", "goal"]));
+    assert_eq!(branch["additionalProperties"], false);
+    assert_eq!(branch["properties"]["team"]["enum"], json!(["careful"]));
+    let step = &branch["properties"]["steps"]["items"];
+    assert_eq!(
+        step["required"],
+        json!(["id", "title", "task", "agent", "does"])
+    );
+    assert_eq!(step["properties"]["does"]["type"], "string");
+    assert_eq!(
+        step["properties"]["agent"]["properties"]["new"]["properties"]["cli"]["enum"],
+        json!(["claude", "codex"])
+    );
+}
+
+#[test]
+fn every_field_that_is_not_obvious_is_described() {
+    fn undescribed(schema: &Value, at: &str, found: &mut Vec<String>) {
+        for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+            let at = format!("{at}.{name}");
+            if field.get("description").is_none() {
+                found.push(at.clone());
+            }
+            undescribed(field, &at, found);
+            undescribed(&field["items"], &at, found);
+        }
+    }
+    let mut found = Vec::new();
+    for role in Role::ALL {
+        let tools = definitions::definitions(Some(role), role.tools(), &project());
+        for tool in tools.as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            undescribed(&tool["inputSchema"], name, &mut found);
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert_eq!(found, ["propose_plan.branches", "tell.message"]);
+}
+
+#[test]
+fn only_what_is_saved_or_installed_changes_the_tools() {
+    let definitions = |project: &ProjectState| definitions::definitions(None, OWN_TOOLS, project);
+    let mut project = project();
+    let before = definitions(&project);
+    let text = before.to_string();
+    assert!(text.contains("maker (codex): Writes code"), "{text}");
+    assert!(text.contains("careful (lead): For risky changes"), "{text}");
+    assert!(
+        text.contains("claude (models: opus, haiku; efforts: low, high)"),
+        "{text}"
+    );
+    assert!(text.contains("codex (can only write)"), "{text}");
+
+    project.agents.push(Agent::default());
+    project.plans.push(running_plan());
+    assert_eq!(definitions(&project), before);
+    project.saved.pop();
+    assert_ne!(definitions(&project), before);
+}
+
+#[test]
+fn the_list_shows_everything_that_matters() {
+    let agent = |address: &str, name: &str, status, seat| Agent {
+        address: address.into(),
+        name: name.into(),
+        cli: Some("claude".into()),
+        status,
+        seat,
+        ..Agent::default()
+    };
+    let mut project = ProjectState {
+        agents: vec![
+            agent("t1", "orc", AgentStatus::Working, None),
+            agent(
+                "t2",
+                "pr-1",
+                AgentStatus::NeedsUser(Need::Screen),
+                Some(Seat::BranchManager {
+                    plan: PlanId(3),
+                    branch: BranchId("pr-1".into()),
+                }),
+            ),
+        ],
+        requests: vec![Request {
+            id: RequestId(4),
+            project: "shop".into(),
+            from: party("t1", "orc"),
+            to: party("t2", "pr-1"),
+            task: "Task".into(),
+            asked_ms: 0,
+            finished_ms: None,
+            outcome: Outcome::Waiting,
+        }],
+        overlaps: vec![Overlap {
+            path: "src/a.rs".into(),
+            agents: vec![party("t1", "orc"), party("t2", "pr-1")],
+        }],
+        typical: vec![Typical {
+            role: Role::Writer,
+            cli: "claude".into(),
+            model: Some("opus".into()),
+            tokens: 63_900,
+            seats: 4,
+        }],
+        ..project()
+    };
+    let claude = &mut project.clis[0];
+    claude.account = Some(Account {
+        plan: Some("Claude Pro".into()),
+        limits: vec![Limit {
+            name: "5 hours".into(),
+            used_percent: 23,
+            resets_ms: Some(2 * 60 * 60 * 1_000),
+        }],
+    });
+    let models = claude.models.as_mut().unwrap();
+    models[0].about = Some("For hard work".into());
+    assert_eq!(
+        words::everybody(&project, project.agent("t1"), 0),
+        "Running in this project:\n\
+         - orc (t1, claude, working, you)\n\
+         - pr-1 (t2, claude, needs the user, who has to answer in its terminal, manages pr-1 of \
+         plan 3)\n\
+         Saved agents:\n\
+         - lead (claude, opus, low)\n\
+         - maker (codex): Writes code\n\
+         - checker (claude, opus, low): Reviews code\n\
+         - script (not for plans)\n\
+         Saved teams:\n\
+         - careful (lead): For risky changes\n\
+         Installed command line agents:\n\
+         - claude\n  \
+           - subscription: Claude Pro\n  \
+           - limit: 5 hours, 23% used, new in 2 h\n  \
+           - model opus (efforts: low, high): For hard work\n  \
+           - model haiku (efforts: low)\n\
+         - codex (can only write)\n\
+         - amp (not for plans)\n\
+         What one agent used for its part of a plan so far, half of them less:\n\
+         - write on claude, opus: 64k tokens\n\
+         Open requests:\n\
+         - 4: orc asked pr-1\n\
+         Worked on by more than one agent and not committed or merged yet:\n\
+         - src/a.rs (orc, pr-1)"
+    );
+}
+
+#[test]
+fn a_report_says_how_everything_stands_and_what_to_do() {
+    let mut plan = running_plan();
+    let tools = Role::ProjectManager.tools();
+    plan.branches[0].state = BranchState::Working;
+    plan.branches[0].steps[0].state = StepState::Done {
+        answer: "Added\nit".into(),
+    };
+    assert_eq!(
+        reports::report_plan(&plan, &[], tools),
+        "Plan 3, \"Work\", is running.\n\
+         - pr-1, \"One\": working\n  \
+           - code: done\n  \
+           - docs: waiting\n\
+         - pr-2, \"One\": waiting, comes after pr-1\n\
+         There is nothing for you to do now."
+    );
+    assert_eq!(
+        reports::report_branch(plan.id, &plan.branches[0], &[]),
+        "Branch pr-1, \"One\": working.\n\
+         Goal: It works\n\
+         - code, \"Code\", by maker: done\n  \
+           Added\n  \
+           it\n\
+         - docs, \"Code\", by maker: waiting, comes after code\n\
+         There is nothing for you to do now. End your turn: you get a message when there is."
+    );
+
+    plan.branches[0].state = BranchState::Ready {
+        summary: "All there".into(),
+    };
+    let report = reports::report_plan(&plan, &[], tools);
+    assert!(
+        report.contains("- pr-1, \"One\": ready. All there\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Compare pr-1 with what the user asked for"),
+        "{report}"
+    );
+    let own = reports::report_plan(&plan, &[], OWN_TOOLS);
+    assert!(!own.contains("send_back"), "{own}");
+}
+
+#[test]
+fn without_a_number_the_open_plans_are_shown() {
+    let mut project = project();
+    let tools: &[Tool] = Role::ProjectManager.tools();
+    assert_eq!(
+        reports::open_plans(&project, tools),
+        "There is no open plan."
+    );
+    let mut done = running_plan();
+    done.state = PlanState::Done;
+    let mut unwanted = running_plan();
+    unwanted.id = PlanId(4);
+    unwanted.state = PlanState::ChangesWanted {
+        note: "Smaller".into(),
+    };
+    project.plans = vec![done, unwanted];
+    let report = reports::open_plans(&project, tools);
+    assert!(report.starts_with("Plan 4, "), "{report}");
+    assert!(
+        report.ends_with(
+            "What the user wants: Smaller\nCall propose_plan with the plan as it should be."
+        ),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_call_ends_before_the_cli_gives_up_on_it() {
+    assert_eq!(hold_of("claude-code", None), None);
+    assert_eq!(hold_of("codex-mcp-client", None), Some(DEFAULT_HOLD));
+    let chosen = Some(Duration::from_secs(600));
+    assert_eq!(hold_of("codex-mcp-client", Some("600")), chosen);
+    assert_eq!(hold_of("claude-code", Some("nonsense")), None);
+}
+
+#[test]
+fn who_does_the_work_is_for_the_manager_of_a_branch_that_has_one() {
+    let staffing = "claude writes, codex reviews";
+    let managed = branch(json!({ "staffing": staffing, "manager": { "name": "lead" } }));
+    let team = branch(json!({ "id": "pr-2", "staffing": staffing, "team": "careful" }));
+    let drafts = propose(plan_of(json!([managed, team]))).unwrap();
+    for draft in drafts {
+        assert_eq!(draft.staffing.as_deref(), Some(staffing), "{}", draft.id.0);
+    }
+
+    let alone = branch(json!({ "staffing": staffing, "steps": [step(json!({}))] }));
+    assert_eq!(
+        problems(json!([alone])),
+        [
+            "branches[0].staffing: is told to the manager, and this branch has none. Choose the \
+             `agent` of each step by it, or give the branch a `manager`"
+        ]
+    );
+}

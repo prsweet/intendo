@@ -1,0 +1,426 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+source script/lib/blob-store.sh
+source script/lib/herdr-core.sh
+
+build_flag="--release"
+intendo_features=""
+remote_server_features=""
+target_dir="release"
+open_result=false
+local_install=false
+can_code_sign=false
+
+# Intendo signs with Harry's Developer ID; notarization authenticates with an
+# Apple ID + app-specific password (same secrets as AgentFit's release flow).
+IDENTITY="DataMonet LLC"
+APPLE_NOTARIZATION_TEAM="L9Z6LP9K93"
+
+# Function for displaying help info
+help_info() {
+  echo "
+Usage: ${0##*/} [options] [architecture=host]
+Build the application bundle for macOS.
+
+Options:
+  -d    Compile in debug mode
+  -o    Open dir with the resulting DMG or launch the app itself in local mode.
+  -i    Install the resulting DMG into /Applications.
+  -h    Display this help and exit.
+  "
+}
+
+while getopts 'dloih' flag
+do
+    case "${flag}" in
+        o) open_result=true;;
+        d)
+            export CARGO_INCREMENTAL=true
+            build_flag="";
+            intendo_features="--features util/debug-embed"
+            remote_server_features="--features debug-embed"
+            target_dir="debug"
+            ;;
+        i) local_install=true;;
+        h)
+           help_info
+           exit 0
+           ;;
+    esac
+done
+
+shift $((OPTIND-1))
+
+if [[ -z "${SDKROOT+x}" ]]; then
+    SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+fi
+if [[ "$SDKROOT" != /* || ! -f "$SDKROOT/SDKSettings.plist" ]] ||
+    ! sdk_name=$(/usr/libexec/PlistBuddy -c 'Print :CanonicalName' "$SDKROOT/SDKSettings.plist" 2>/dev/null) ||
+    ! sdk_version=$(/usr/libexec/PlistBuddy -c 'Print :Version' "$SDKROOT/SDKSettings.plist" 2>/dev/null) ||
+    [[ ! "$sdk_name" =~ ^macosx[0-9]+(\.[0-9]+){0,2}$ ||
+       ! "$sdk_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] ||
+    (( 10#${sdk_version%%.*} < 26 )); then
+    echo "macOS SDK 26 or newer is required; set SDKROOT to a valid macOS SDK directory (selected: $SDKROOT)." >&2
+    exit 1
+fi
+export SDKROOT
+export MACOSX_DEPLOYMENT_TARGET=12.0
+echo "Using macOS SDK $sdk_version at $SDKROOT (deployment target 12.0)"
+
+# Get release channel
+pushd crates/intendo
+channel=$(<RELEASE_CHANNEL)
+export INTENDO_RELEASE_CHANNEL="${channel}"
+popd
+
+export INTENDO_BUNDLE=true
+export CARGO_BUNDLE_SKIP_BUILD=true
+
+cargo_bundle_version=$(cargo -q bundle --help 2>&1 | head -n 1 || echo "")
+if [ "$cargo_bundle_version" != "cargo-bundle v0.6.1-zed" ]; then
+    cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy
+fi
+
+# Deal with versions of macOS that don't include libstdc++ headers
+export CXXFLAGS="-stdlib=libc++"
+
+version_info=$(rustc --version --verbose)
+host_line=$(echo "$version_info" | grep host)
+target_triple=${host_line#*: }
+if [[ $# -gt 0 && -n "$1" ]]; then
+    target_triple="$1"
+fi
+arch_suffix=""
+
+if [[ "$target_triple" = "x86_64-apple-darwin" ]]; then
+    arch_suffix="x86_64"
+elif [[ "$target_triple" = "aarch64-apple-darwin" ]]; then
+    arch_suffix="aarch64"
+else
+    echo "Unsupported architecture $target_triple"
+    exit 1
+fi
+
+# Generate the licenses first, so they can be baked into the binaries
+script/generate-licenses
+
+rustup target add $target_triple
+
+echo "Compiling intendo binaries"
+if [[ "$target_dir" = "release" ]]; then
+    cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${intendo_features} --package intendo --bin intendo --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
+    cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple
+else
+    cargo --config .cargo/bundle-config.toml build ${build_flag} ${intendo_features} --package intendo --package cli --target $target_triple
+fi
+# Build remote_server in separate invocation to prevent feature unification from other crates
+# from influencing dynamic libraries required by it.
+cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
+# INTENDO: the tools that agents use to reach each other, run by their CLIs.
+cargo --config .cargo/bundle-config.toml build ${build_flag} --package agent_tools --target $target_triple
+
+echo "Creating application bundle"
+pushd crates/intendo
+cp Cargo.toml Cargo.toml.backup
+sed \
+    -i.backup \
+    "s/package.metadata.bundle-${channel}/package.metadata.bundle/" \
+    Cargo.toml
+
+app_path=$(cargo bundle ${build_flag} --target $target_triple --select-workspace-root | xargs)
+
+mv Cargo.toml.backup Cargo.toml
+popd
+echo "Bundled ${app_path}"
+
+# DocumentTypes.plist references CFBundleTypeIconFile "Document", so the bundle must contain Document.icns.
+# We use the app icon as a placeholder document icon for now.
+document_icon_source="crates/intendo/resources/Document.icns"
+document_icon_target="${app_path}/Contents/Resources/Document.icns"
+if [[ -f "${document_icon_source}" ]]; then
+    mkdir -p "$(dirname "${document_icon_target}")"
+    cp "${document_icon_source}" "${document_icon_target}"
+else
+    echo "cargo::warning=Missing ${document_icon_source}; macOS document icons may not appear in Finder."
+fi
+
+# INTENDO: begin. macOS 26 shades an .icns-only icon with automatic glass, which
+# turns the flat ink pebble into a soft grey gradient in the Dock. An asset
+# catalog compiled from AppIcon.icon draws it flat there; older macOS ignores
+# CFBundleIconName and keeps using the .icns cargo-bundle made. Regenerate with:
+#   xcrun actool crates/intendo/resources/AppIcon.icon --compile <dir> --app-icon AppIcon \
+#     --platform macosx --minimum-deployment-target 10.15 --output-partial-info-plist <dir>/p.plist
+#   cp <dir>/Assets.car crates/intendo/resources/AppIcon.car
+if [[ "$channel" == "dev" ]]; then
+    cp "crates/intendo/resources/AppIcon.car" "${app_path}/Contents/Resources/Assets.car"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "${app_path}/Contents/Info.plist"
+    # INTENDO: Finder shows our version; the one in Cargo.toml is Zed's.
+    intendo_version=$(sed -n 's/^pub const INTENDO_VERSION: &str = "\(.*\)";$/\1/p' crates/intendo_update/src/intendo_update.rs)
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${intendo_version:?}" "${app_path}/Contents/Info.plist"
+fi
+# INTENDO: end
+
+if [[ -n "${MACOS_CERTIFICATE:-}" && -n "${MACOS_CERTIFICATE_PASSWORD:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+    can_code_sign=true
+
+    echo "Setting up keychain for code signing..."
+    security create-keychain -p "$MACOS_CERTIFICATE_PASSWORD" intendo.keychain || echo ""
+    security default-keychain -s intendo.keychain
+    security unlock-keychain -p "$MACOS_CERTIFICATE_PASSWORD" intendo.keychain
+    # Calling set-keychain-settings without `-t` disables the auto-lock timeout
+    security set-keychain-settings intendo.keychain
+    echo "$MACOS_CERTIFICATE" | base64 --decode > /tmp/intendo-certificate.p12
+    security import /tmp/intendo-certificate.p12 -k intendo.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+    rm /tmp/intendo-certificate.p12
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_CERTIFICATE_PASSWORD" intendo.keychain
+
+    function cleanup() {
+        echo "Cleaning up keychain"
+        security default-keychain -s login.keychain
+        security delete-keychain intendo.keychain
+    }
+
+    trap cleanup EXIT
+fi
+
+GIT_VERSION="v2.56.1"
+GIT_VERSION_SHA="238326e"
+GIT_ARM64_SHA256="a882ec6882416b57d212a22bac845ae27944f96cf73453a864f6a12c17863a79"
+GIT_X64_SHA256="3fdb0c2f102fe0273d64b5d5fb77315c19f2b4648a154593723cb9ed98f2bc7d"
+
+function download_and_unpack() {
+    local url=$1
+    local expected_sha256=$2
+    local path_to_unpack=$3
+    local target_path=$4
+
+    temp_dir=$(mktemp -d)
+
+    if ! command -v curl &> /dev/null; then
+        echo "curl is not installed. Please install curl to continue."
+        exit 1
+    fi
+
+    local archive="$temp_dir/archive.tar.gz"
+    curl --silent --fail --location --output "$archive" "$url"
+
+    local actual_sha256
+    actual_sha256=$(shasum --algorithm 256 "$archive" | cut -d ' ' -f 1)
+    if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+        echo "SHA-256 mismatch for $url: expected $expected_sha256, got $actual_sha256"
+        rm -rf "$temp_dir"
+        exit 1
+    fi
+
+    tar -xvz -C "$temp_dir" -f "$archive" $path_to_unpack
+
+    mv "$temp_dir/$path_to_unpack" "$target_path"
+
+    rm -rf "$temp_dir"
+}
+
+function download_git() {
+    local architecture=$1
+    local target_binary=$2
+
+    tmp_dir=$(mktemp -d)
+    pushd "$tmp_dir"
+
+    case "$architecture" in
+        aarch64-apple-darwin)
+            download_and_unpack "https://github.com/desktop/dugite-native/releases/download/${GIT_VERSION}/dugite-native-${GIT_VERSION}-${GIT_VERSION_SHA}-macOS-arm64.tar.gz" "$GIT_ARM64_SHA256" bin/git ./git
+            ;;
+        x86_64-apple-darwin)
+            download_and_unpack "https://github.com/desktop/dugite-native/releases/download/${GIT_VERSION}/dugite-native-${GIT_VERSION}-${GIT_VERSION_SHA}-macOS-x64.tar.gz" "$GIT_X64_SHA256" bin/git ./git
+            ;;
+        *)
+            echo "Unsupported architecture: $architecture"
+            exit 1
+            ;;
+    esac
+
+    popd
+
+    mv "${tmp_dir}/git" "${target_binary}"
+    rm -rf "$tmp_dir"
+}
+
+function sign_app_binaries() {
+    rm -rf "${app_path}/Contents/Frameworks"
+    mkdir -p "${app_path}/Contents/Frameworks"
+
+    echo "Downloading git binary"
+    download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
+
+    echo "Downloading herdr-core bundle"
+    bundle_herdr_macos "${target_triple}" "${app_path}"
+
+    # INTENDO: we don't embed Zed's provisioning profile: it belongs to Zed's
+    # team, and none of the entitlements Intendo signs with require one.
+
+    if [[ $can_code_sign = true ]]; then
+        echo "Code signing binaries"
+        # sequence of codesign commands modeled after this example: https://developer.apple.com/forums/thread/701514
+        /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/cli" -v
+        /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/intendo-agents" -v # INTENDO
+        /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "${app_path}/Contents/MacOS/git" -v
+        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/intendo/resources/intendo.entitlements --sign "$IDENTITY" "${app_path}/Contents/MacOS/intendo" -v
+        /usr/bin/codesign --force --timestamp --options runtime --entitlements crates/intendo/resources/intendo.entitlements --sign "$IDENTITY" "${app_path}" -v
+    else
+        echo "One or more of the following variables are missing: MACOS_CERTIFICATE, MACOS_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID"
+
+        echo "====== WARNING ======"
+        echo "This bundle is being signed without all entitlements, some features (e.g. universal links) will not work"
+        echo "====== WARNING ======"
+
+        # NOTE: if you need to test universal links you have a few paths forward:
+        # - create a PR and tag it with the `run-bundling` label, and download the .dmg file from there.
+        # - get a signing key for the MQ55VZLNZQ team from Nathan.
+        # - create your own signing key, and update references to MQ55VZLNZQ to your own team ID
+        # then comment out this line.
+        cat crates/intendo/resources/intendo.entitlements | sed '/com.apple.developer.associated-domains/,+1d' > "${app_path}/Contents/Resources/intendo.entitlements"
+
+        local_sign_key="${MACOS_SIGNING_KEY:--}"
+        # Sign our own binaries and the outer bundle without --deep so Herdr Core.app keeps its own signature.
+        /usr/bin/codesign --force --sign "${local_sign_key}" "${app_path}/Contents/MacOS/cli" -v
+        /usr/bin/codesign --force --sign "${local_sign_key}" "${app_path}/Contents/MacOS/intendo-agents" -v # INTENDO
+        /usr/bin/codesign --force --sign "${local_sign_key}" "${app_path}/Contents/MacOS/git" -v
+        /usr/bin/codesign --force --entitlements "${app_path}/Contents/Resources/intendo.entitlements" --sign "${local_sign_key}" "${app_path}/Contents/MacOS/intendo" -v
+        /usr/bin/codesign --force --entitlements "${app_path}/Contents/Resources/intendo.entitlements" --sign "${local_sign_key}" "${app_path}" -v
+    fi
+
+    /usr/bin/codesign --verify --deep --strict "${app_path}"
+
+    bundle_name=$(basename "$app_path")
+
+    if [ "$local_install" = true ]; then
+        rm -rf "/Applications/$bundle_name"
+        mv "$app_path" "/Applications/$bundle_name"
+        echo "Installed application bundle: /Applications/$bundle_name"
+        if [ "$open_result" = true ]; then
+            echo "Opening /Applications/$bundle_name"
+            open "/Applications/$bundle_name"
+        fi
+    elif [ "$open_result" = true ]; then
+        open "$app_path"
+    fi
+
+    # A local install has already moved the bundle into /Applications, so there
+    # is nothing left in the build directory for hdiutil to package.
+    if [[ "$target_dir" = "debug" || "$local_install" = true ]]; then
+        echo "Skipping DMG creation and signing"
+        if [ "$local_install" = false ]; then
+            echo "Created application bundle:"
+            echo "$app_path"
+        fi
+    else
+        dmg_target_directory="target/${target_triple}/${target_dir}"
+        dmg_source_directory="${dmg_target_directory}/dmg"
+        dmg_file_path="${dmg_target_directory}/Intendo-${arch_suffix}.dmg"
+        xcode_bin_dir_path="$(xcode-select -p)/usr/bin"
+
+        rm -rf ${dmg_source_directory}
+        mkdir -p ${dmg_source_directory}
+        mv "${app_path}" "${dmg_source_directory}"
+
+        echo "Adding symlink to /Applications to ${dmg_source_directory}"
+        ln -s /Applications ${dmg_source_directory}
+
+        echo "Creating final DMG at ${dmg_file_path} using ${dmg_source_directory}"
+        hdiutil create -volname Intendo -srcfolder "${dmg_source_directory}" -ov -format UDZO "${dmg_file_path}"
+
+        # If someone runs this bundle script locally, a symlink will be placed in `dmg_source_directory`.
+        # This symlink causes CPU issues with Intendo if the Intendo codebase is the project being worked on, so we simply remove it for now.
+        echo "Removing symlink to /Applications from ${dmg_source_directory}"
+        rm ${dmg_source_directory}/Applications
+
+        # Intendo embeds its terms of service into the DMG here; those terms are
+        # Zed Industries' and do not apply to Intendo builds, so skip them.
+
+        if [[ $can_code_sign = true ]]; then
+            echo "Notarizing DMG with Apple"
+            /usr/bin/codesign --deep --force --timestamp --options runtime --sign "$IDENTITY" "$(pwd)/${dmg_file_path}" -v
+            "${xcode_bin_dir_path}/notarytool" submit --wait --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" "${dmg_file_path}"
+            "${xcode_bin_dir_path}/stapler" staple "${dmg_file_path}"
+        fi
+
+        if [ "$open_result" = true ]; then
+            open $dmg_target_directory
+        fi
+    fi
+}
+
+function sign_binary() {
+    local binary_path=$1
+
+    if [[ $can_code_sign = true ]]; then
+        echo "Code signing executable $binary_path"
+        /usr/bin/codesign --deep --force --timestamp --options runtime --entitlements crates/intendo/resources/intendo.entitlements --sign "$IDENTITY" "${binary_path}" -v
+    fi
+}
+
+debug_symbols_extracted=false
+function extract_debug_symbols() {
+    if [ "$debug_symbols_extracted" = true ]; then
+        return
+    fi
+    debug_symbols_extracted=true
+    if ! dsymutil --flat "target/${target_triple}/${target_dir}/intendo" 2> target/dsymutil.log; then
+        echo "dsymutil failed"
+        cat target/dsymutil.log
+        exit 1
+    fi
+    if ! dsymutil --flat "target/${target_triple}/${target_dir}/remote-server" 2> target/dsymutil.log; then
+        echo "dsymutil failed"
+        cat target/dsymutil.log
+        exit 1
+    fi
+}
+
+function upload_debug_symbols() {
+    if [ "$local_install" = true ]; then
+        echo "local install; skipping sentry upload."
+    elif [[ -n "${SENTRY_AUTH_TOKEN:-}" ]]; then
+        echo "Uploading intendo debug symbols to sentry..."
+        extract_debug_symbols
+        # Try uploading up to 3 times
+        for attempt in 1 2 3; do
+            echo "Sentry upload attempt $attempt..."
+            if sentry-cli debug-files upload --include-sources --wait -p intendo -o intendo-dev \
+                "target/${target_triple}/${target_dir}/intendo.dwarf" \
+                "target/${target_triple}/${target_dir}/remote-server.dwarf"; then
+                break
+            else
+                echo "Sentry upload failed on attempt $attempt"
+                if [ $attempt -eq 3 ]; then
+                    echo "All sentry upload attempts failed"
+                    exit 1
+                fi
+            fi
+        done
+    else
+        echo "missing SENTRY_AUTH_TOKEN. skipping sentry upload."
+    fi
+}
+
+upload_debug_symbols
+
+# Sentry receives the extracted intendo.dwarf, not the binary, so debug symbols
+# must be extracted before the binaries are stripped below. The .dwarf files
+# also keep symbols recoverable when the sentry upload is skipped.
+if [[ "$target_dir" == "release" && "$local_install" != true ]]; then
+    extract_debug_symbols
+    strip -x "target/${target_triple}/${target_dir}/intendo"
+    strip -x "target/${target_triple}/${target_dir}/cli"
+    strip -x "target/${target_triple}/${target_dir}/intendo-agents" # INTENDO
+    strip -x "target/${target_triple}/${target_dir}/remote-server"
+fi
+
+cp target/${target_triple}/${target_dir}/intendo "${app_path}/Contents/MacOS/intendo"
+cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
+cp target/${target_triple}/${target_dir}/intendo-agents "${app_path}/Contents/MacOS/intendo-agents" # INTENDO
+sign_app_binaries
+
+sign_binary "target/$target_triple/release/remote-server"
+gzip -f --stdout --best target/$target_triple/release/remote-server > target/intendo-remote-server-macos-$arch_suffix.gz

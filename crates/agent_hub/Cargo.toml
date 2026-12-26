@@ -1,0 +1,35 @@
+[package]
+name = "agent_hub"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/agent_hub.rs"
+doctest = false
+
+[dependencies]
+agent_files.workspace = true
+agent_hub_client.workspace = true
+agent_launch.workspace = true
+agent_worktrees.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+hc_client.workspace = true
+log.workspace = true
+notify = "9.0.0-rc.4"
+serde.workspace = true
+serde_json.workspace = true
+smol.workspace = true
+sqlez.workspace = true
+util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

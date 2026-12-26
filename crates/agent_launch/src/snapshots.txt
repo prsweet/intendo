@@ -1,0 +1,333 @@
+=== claude as no role
+claude --model small --effort low --mcp-config /tmp/session/tools.json --settings /tmp/session/settings.json --allowedTools mcp__intendo__list_agents,mcp__intendo__ask_agent,mcp__intendo__check_request,mcp__intendo__reply,mcp__intendo__start_agent,mcp__intendo__stop_agent,mcp__intendo__propose_plan,mcp__intendo__change_plan,mcp__intendo__check_plan -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/settings.json
+{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook claude","timeout":600}]}],"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]}]}}
+=== claude as project-manager
+claude --model small --effort low --permission-mode dontAsk --tools Read,Grep,Glob --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__list_agents,mcp__intendo__propose_plan,mcp__intendo__change_plan,mcp__intendo__check_plan,mcp__intendo__tell,mcp__intendo__send_back,mcp__intendo__remember --strict-mcp-config --no-chrome --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"project-manager","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+
+The folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.
+
+--- /tmp/session/instructions.md
+Follow the rules.
+
+The folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.
+
+--- /tmp/session/settings.json
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//trees/**)","Read(//tmp/session/instructions.md)"]}}
+=== claude as branch-manager
+claude --model small --effort low --permission-mode dontAsk --tools Read,Grep,Glob --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__list_agents,mcp__intendo__plan_branch,mcp__intendo__check_branch,mcp__intendo__tell,mcp__intendo__send_back,mcp__intendo__ask_manager,mcp__intendo__finish,mcp__intendo__remember --strict-mcp-config --no-chrome --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"branch-manager","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+
+The folders of your branch and its steps are in `/trees/shop`. You may read the files there, and never change them.
+
+--- /tmp/session/instructions.md
+Follow the rules.
+
+The folders of your branch and its steps are in `/trees/shop`. You may read the files there, and never change them.
+
+--- /tmp/session/settings.json
+{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//trees/shop/**)","Read(//tmp/session/instructions.md)"]}}
+=== claude as writer
+claude --model small --effort low --permission-mode auto --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__finish,mcp__intendo__ask_manager,mcp__intendo__remember --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"writer","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/settings.json
+{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=writer INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook claude","timeout":600}]}],"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//tmp/session/instructions.md)"]}}
+=== claude as reviewer
+claude --model small --effort low --permission-mode dontAsk --tools Read,Grep,Glob,Bash --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__finish,mcp__intendo__ask_manager,mcp__intendo__remember --strict-mcp-config --no-chrome --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"reviewer","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/settings.json
+{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":["/trees/shop/writer","/code/shop","/tmp/session"]}},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//tmp/session/instructions.md)"]}}
+=== claude as reader
+claude --model small --effort low --permission-mode dontAsk --tools Read,Grep,Glob,Bash --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__finish,mcp__intendo__ask_manager,mcp__intendo__remember --strict-mcp-config --no-chrome --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"reader","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/settings.json
+{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"filesystem":{"denyWrite":["/trees/shop/writer","/code/shop","/tmp/session"]}},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//tmp/session/instructions.md)"]}}
+=== claude as solo
+claude --model small --effort low --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__list_agents,mcp__intendo__ask_agent,mcp__intendo__check_request,mcp__intendo__reply,mcp__intendo__start_agent,mcp__intendo__stop_agent,mcp__intendo__propose_plan,mcp__intendo__change_plan,mcp__intendo__check_plan,mcp__intendo__remember -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/tools.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"solo","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+--- /tmp/session/instructions.md
+Follow the rules.
+--- /tmp/session/settings.json
+{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=solo INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook claude","timeout":600}]}],"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]},{"matcher":"resume|fork","hooks":[{"type":"command","command":"cat /tmp/session/instructions-again.md"}]}]},"permissions":{"allow":["Read(//tmp/session/instructions.md)"]}}
+=== codex as no role
+codex --model small --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config 'mcp_servers={"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["list_agents","ask_agent","check_request","reply","start_agent","stop_agent","propose_plan","change_plan","check_plan"],omit_tools_from=["code_mode"]}}' -- 'Fix it'
+says what it begins with: true
+=== codex as project-manager
+codex --model small --sandbox read-only --ask-for-approval never --disable apps --disable plugins --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config agents.enabled=false --config 'developer_instructions="Follow the rules.'\\'n'\\'nThe folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.'\\'n"' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="project-manager","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["list_agents","propose_plan","change_plan","check_plan","tell","send_back","remember"],omit_tools_from=["code_mode"]},"node_repl"={enabled=false}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+
+The folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.
+
+=== codex as branch-manager
+codex --model small --sandbox read-only --ask-for-approval never --disable apps --disable plugins --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config agents.enabled=false --config 'developer_instructions="Follow the rules.'\\'n'\\'nThe folders of your branch and its steps are in `/trees/shop`. You may read the files there, and never change them.'\\'n"' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="branch-manager","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["list_agents","plan_branch","check_branch","tell","send_back","ask_manager","finish","remember"],omit_tools_from=["code_mode"]},"node_repl"={enabled=false}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+
+The folders of your branch and its steps are in `/trees/shop`. You may read the files there, and never change them.
+
+=== codex as writer
+codex --model small --sandbox workspace-write --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config 'developer_instructions="Follow the rules."' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="writer","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["finish","ask_manager","remember"],omit_tools_from=["code_mode"]}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+=== codex as reviewer
+codex --model small --sandbox read-only --ask-for-approval never --disable apps --disable plugins --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config agents.enabled=false --config 'developer_instructions="Follow the rules."' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="reviewer","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["finish","ask_manager","remember"],omit_tools_from=["code_mode"]},"node_repl"={enabled=false}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+=== codex as reader
+codex --model small --sandbox read-only --ask-for-approval never --disable apps --disable plugins --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config agents.enabled=false --config 'developer_instructions="Follow the rules."' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="reader","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["finish","ask_manager","remember"],omit_tools_from=["code_mode"]},"node_repl"={enabled=false}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+=== codex as solo
+codex --model small --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config 'developer_instructions="Follow the rules."' --config 'mcp_servers={"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="solo","INTENDO_AGENTS_RULES"="/tmp/session/instructions-again.md","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["list_agents","ask_agent","check_request","reply","start_agent","stop_agent","propose_plan","change_plan","check_plan","remember"],omit_tools_from=["code_mode"]}}' -- 'Fix it'
+says what it begins with: true
+--- /tmp/session/instructions-again.md
+This conversation was opened again in Intendo. The rules below hold from now on, also where you worked differently in it before. Tools that you used before may be missing. That is on purpose, so don't look for a way around it.
+
+Follow the rules.
+=== gemini as no role
+gemini
+says what it begins with: false
+=== gemini as project-manager
+not offered
+=== gemini as branch-manager
+not offered
+=== gemini as writer
+not offered
+=== gemini as reviewer
+not offered
+=== gemini as reader
+not offered
+=== gemini as solo
+not offered
+=== agy as no role
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/ask_agent)","mcp(intendo_intendo/check_request)","mcp(intendo_intendo/reply)","mcp(intendo_intendo/start_agent)","mcp(intendo_intendo/stop_agent)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)"],"deny":[]}}
+=== agy as project-manager
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --sandbox --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"project-manager","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=project-manager INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+
+The folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.
+
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)","mcp(intendo_intendo/tell)","mcp(intendo_intendo/send_back)","mcp(intendo_intendo/remember)","read_file(/trees)"],"deny":["write_file(/trees/shop/writer)","command(*)"]},"agentMode":"","toolPermission":"proceed-in-sandbox"}
+=== agy as branch-manager
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --sandbox --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"branch-manager","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=branch-manager INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+
+The folders of your branch and its steps are in `/trees/shop`. You may read the files there, and never change them.
+
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/plan_branch)","mcp(intendo_intendo/check_branch)","mcp(intendo_intendo/tell)","mcp(intendo_intendo/send_back)","mcp(intendo_intendo/ask_manager)","mcp(intendo_intendo/finish)","mcp(intendo_intendo/remember)","read_file(/trees/shop)"],"deny":["write_file(/trees/shop/writer)","command(*)"]},"agentMode":"","toolPermission":"proceed-in-sandbox"}
+=== agy as writer
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --sandbox --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"writer","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=writer INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/finish)","mcp(intendo_intendo/ask_manager)","mcp(intendo_intendo/remember)"],"deny":[]}}
+=== agy as reviewer
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --sandbox --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"reviewer","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=reviewer INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/finish)","mcp(intendo_intendo/ask_manager)","mcp(intendo_intendo/remember)"],"deny":["write_file(/trees/shop/writer)"]},"agentMode":"","toolPermission":"proceed-in-sandbox"}
+=== agy as reader
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --sandbox --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"reader","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=reader INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/finish)","mcp(intendo_intendo/ask_manager)","mcp(intendo_intendo/remember)"],"deny":["write_file(/trees/shop/writer)"]},"agentMode":"","toolPermission":"proceed-in-sandbox"}
+=== agy as solo
+agy --model small-low --effort low --add-dir /tmp/session/kit --settings /tmp/session/antigravity.json --prompt-interactive 'Say ready, then wait for your task.'
+says what it begins with: false
+--- /tmp/session/kit/.agents/plugins/intendo/plugin.json
+{"name":"intendo"}
+--- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_ROLE":"solo","INTENDO_HOME":"/home/me/.intendo"}}}}
+--- /tmp/session/kit/.agents/plugins/intendo/hooks.json
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_ROLE=solo INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+--- /tmp/session/kit/.agents/plugins/intendo/rules/AGENTS.md
+Follow the rules.
+--- /tmp/session/antigravity.json
+{"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/ask_agent)","mcp(intendo_intendo/check_request)","mcp(intendo_intendo/reply)","mcp(intendo_intendo/start_agent)","mcp(intendo_intendo/stop_agent)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)","mcp(intendo_intendo/remember)"],"deny":[]}}
+=== opencode as no role
+opencode --prompt 'Fix it'
+says what it begins with: true
+=== opencode as project-manager
+not offered
+=== opencode as branch-manager
+not offered
+=== opencode as writer
+not offered
+=== opencode as reviewer
+not offered
+=== opencode as reader
+not offered
+=== opencode as solo
+not offered
+=== grok as no role
+grok --model small --reasoning-effort low -- 'Fix it'
+says what it begins with: true
+=== grok as project-manager
+not offered
+=== grok as branch-manager
+not offered
+=== grok as writer
+not offered
+=== grok as reviewer
+not offered
+=== grok as reader
+not offered
+=== grok as solo
+not offered
+=== cursor-agent as no role
+cursor-agent
+says what it begins with: false
+=== cursor-agent as project-manager
+not offered
+=== cursor-agent as branch-manager
+not offered
+=== cursor-agent as writer
+not offered
+=== cursor-agent as reviewer
+not offered
+=== cursor-agent as reader
+not offered
+=== cursor-agent as solo
+not offered
+=== amp as no role
+amp
+says what it begins with: false
+=== amp as project-manager
+not offered
+=== amp as branch-manager
+not offered
+=== amp as writer
+not offered
+=== amp as reviewer
+not offered
+=== amp as reader
+not offered
+=== amp as solo
+not offered
+=== pi as no role
+pi --model small --thinking low 'Fix it'
+says what it begins with: true
+=== pi as project-manager
+not offered
+=== pi as branch-manager
+not offered
+=== pi as writer
+not offered
+=== pi as reviewer
+not offered
+=== pi as reader
+not offered
+=== pi as solo
+not offered

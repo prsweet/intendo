@@ -1,0 +1,251 @@
+//! What clients ask for.
+
+use agent_hub_client::{ChooseAgent, HearUser, SaveRunCommand, StepDraft, StepKind};
+
+use super::*;
+use crate::checks;
+
+impl Hub {
+    pub(super) fn call(&mut self, id: ClientId, message: Message, now_ms: u64) -> Result<Answer> {
+        let Message {
+            id: call,
+            method,
+            params,
+        } = message;
+        if method == Hello::METHOD {
+            return self.hello(id, read::<Hello>(params)?, now_ms);
+        }
+        let caller = self
+            .clients
+            .get(&id)
+            .and_then(|client| client.caller.clone())
+            .context("the first message has to say who is calling")?;
+        if let Ok((_, project)) = self.core.place_of(&caller, None) {
+            self.follow_files(project.root());
+        }
+        match method.as_str() {
+            ListAgents::METHOD => {
+                self.ask_clis(now_ms);
+                let (directory, _) = self.core.place_of(&caller, None)?;
+                now::<ListAgents>(self.core.project_state(&directory))
+            }
+            WatchProject::METHOD => {
+                let watch = read::<WatchProject>(params)?;
+                self.ask_clis(now_ms);
+                let (directory, _) = self.core.place_of(&caller, watch.directory.as_deref())?;
+                self.follow_files(&directory);
+                let state = self.core.project_state(&directory);
+                if let Some(client) = self.clients.get_mut(&id) {
+                    client
+                        .watched
+                        .retain(|(_, watched)| watched.project != state.project);
+                    client.watched.push((directory, state.clone()));
+                }
+                now::<WatchProject>(state)
+            }
+            StartAgent::METHOD => {
+                let start = read::<StartAgent>(params)?;
+                if let Some(directory) = &start.directory {
+                    self.follow_files(directory);
+                }
+                if let AgentProgram::Agent(choice) = &start.program
+                    && start.machine.is_none()
+                {
+                    let (directory, _) = self.core.place_of(&caller, start.directory.as_deref())?;
+                    self.save_new(&directory, choice)?;
+                }
+                let ticket = self.core.start(&caller, start, now_ms)?;
+                self.later(ticket, id, call)
+            }
+            StartManager::METHOD => {
+                let start = read::<StartManager>(params)?;
+                self.follow_files(&start.directory);
+                if caller == Caller::Editor {
+                    self.save_new(&start.directory, &start.who)?;
+                }
+                let ticket = self.core.start_manager(&caller, start, now_ms)?;
+                self.later(ticket, id, call)
+            }
+            StopAgent::METHOD => {
+                let stop = read::<StopAgent>(params)?;
+                now::<StopAgent>(self.core.stop(&caller, &stop.agent)?)
+            }
+            HearUser::METHOD => {
+                read::<HearUser>(params)?;
+                now::<HearUser>(self.core.hear_user(&caller)?)
+            }
+            Ask::METHOD => now::<Ask>(self.core.ask(&caller, read(params)?, now_ms)?),
+            Reply::METHOD => {
+                let Reply { id, text } = read(params)?;
+                now::<Reply>(self.core.reply(&caller, id, &text, now_ms)?)
+            }
+            ProposePlan::METHOD => {
+                let proposal = read::<ProposePlan>(params)?;
+                let steps = proposal.branches.iter().flat_map(|branch| &branch.steps);
+                self.check_commands(&caller, steps)?;
+                now::<ProposePlan>(self.core.propose(&caller, proposal, now_ms)?)
+            }
+            DecidePlan::METHOD => {
+                let decide = read::<DecidePlan>(params)?;
+                if caller == Caller::Editor {
+                    let agents = self.core.agents_to_save(&decide)?;
+                    if !agents.is_empty() {
+                        let root = self.core.root_of(decide.id)?;
+                        self.save_agents(&root, agents)?;
+                    }
+                }
+                now::<DecidePlan>(self.core.decide_plan(&caller, decide, now_ms)?)
+            }
+            ChooseAgent::METHOD => {
+                let choose = read::<ChooseAgent>(params)?;
+                let agents = self.core.agent_of_choice(&caller, &choose)?;
+                let root = self.core.root_of(choose.plan)?;
+                self.save_agents(&root, agents)?;
+                now::<ChooseAgent>(self.core.choose_agent(&caller, choose, now_ms)?)
+            }
+            SaveRunCommand::METHOD => {
+                let SaveRunCommand { directory, command } = read(params)?;
+                if caller != Caller::Editor {
+                    bail!("only the user says how the project is started");
+                }
+                files::project(&directory)?.save_run(&command)?;
+                self.read_files(&directory);
+                now::<SaveRunCommand>(())
+            }
+            DecideBranch::METHOD => {
+                let ticket = self.core.decide_branch(&caller, read(params)?, now_ms)?;
+                self.later(ticket, id, call)
+            }
+            ChangeBranch::METHOD => {
+                let change = read::<ChangeBranch>(params)?;
+                self.check_commands(&caller, change.steps.iter())?;
+                let (root, agents) = self.core.agents_of_change(&caller, &change)?;
+                self.save_agents(&root, agents)?;
+                now::<ChangeBranch>(self.core.change_branch(&caller, change, now_ms)?)
+            }
+            ChangePlan::METHOD => {
+                let change = read::<ChangePlan>(params)?;
+                let steps = change.branches.iter().flat_map(|branch| &branch.steps);
+                self.check_commands(&caller, steps)?;
+                now::<ChangePlan>(self.core.change_plan(&caller, change, now_ms)?)
+            }
+            DecideStep::METHOD => {
+                now::<DecideStep>(self.core.decide_step(&caller, read(params)?, now_ms)?)
+            }
+            Finish::METHOD => now::<Finish>(self.core.finish(&caller, read(params)?, now_ms)?),
+            AskManager::METHOD => {
+                now::<AskManager>(self.core.ask_manager(&caller, read(params)?, now_ms)?)
+            }
+            Tell::METHOD => now::<Tell>(self.core.tell(&caller, read(params)?, now_ms)?),
+            Remember::METHOD => {
+                let remember = read::<Remember>(params)?;
+                let (root, name) = self.core.memory_of(&caller, &remember)?;
+                files::project(&root)?.remember(&name, &remember.fact)?;
+                now::<Remember>(())
+            }
+            AskPermission::METHOD => {
+                let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;
+                self.later(ticket, id, call)
+            }
+            AnswerPermission::METHOD => now::<AnswerPermission>(self.core.answer_permission(
+                &caller,
+                read(params)?,
+                now_ms,
+            )?),
+            WaitForRequest::METHOD => {
+                let wait = read::<WaitForRequest>(params)?;
+                self.core.request_of(&caller, wait.id)?;
+                self.waits.push(Wait {
+                    client: id,
+                    call,
+                    request: wait.id,
+                    until_ms: now_ms.saturating_add(wait.seconds.saturating_mul(1_000)),
+                });
+                Ok(Answer::Later)
+            }
+            AnswerLater::METHOD => {
+                let AnswerLater { id } = read(params)?;
+                now::<AnswerLater>(self.core.answer_later(&caller, id)?)
+            }
+            ExitHub::METHOD => {
+                if !self.core.is_all_saved() {
+                    bail!("the hub is in the middle of something");
+                }
+                self.is_over = true;
+                now::<ExitHub>(())
+            }
+            _ => bail!("the hub does not know {method}"),
+        }
+    }
+
+    fn later(&mut self, ticket: Ticket, client: ClientId, call: u64) -> Result<Answer> {
+        self.awaited.insert(ticket, (client, call));
+        Ok(Answer::Later)
+    }
+
+    fn hello(&mut self, id: ClientId, hello: Hello, now_ms: u64) -> Result<Answer> {
+        let is_replaced = self.program.is_replaced() && self.core.is_all_saved();
+        let welcome = Welcome {
+            protocol: PROTOCOL,
+            restarting: is_replaced,
+        };
+        if is_replaced {
+            log::info!("making room for a newer hub");
+            self.is_over = true;
+            return now::<Hello>(welcome);
+        }
+        let caller = match hello.client {
+            ClientKind::AgentTools { terminal } => Caller::Agent(terminal),
+            ClientKind::Assistant { name, directory } => Caller::Assistant(name, directory),
+            ClientKind::Editor => Caller::Editor,
+        };
+        let client = self.clients.get_mut(&id).context("the client is gone")?;
+        if client.caller.is_some() {
+            bail!("the hub knows who is calling already");
+        }
+        client.caller = Some(caller.clone());
+        if let Caller::Agent(address) = &caller {
+            self.core.tools_connected(address, now_ms);
+        }
+        now::<Hello>(welcome)
+    }
+}
+
+impl Hub {
+    /// Refuses a check that could never run, such as a sentence about what to test.
+    fn check_commands<'a>(
+        &mut self,
+        caller: &Caller,
+        steps: impl Iterator<Item = &'a StepDraft>,
+    ) -> Result<()> {
+        // The editor proposes nothing, and has no folder of its own.
+        if *caller == Caller::Editor {
+            return Ok(());
+        }
+        let (_, project) = self.core.place_of(caller, None)?;
+        // Checks run with the environment of the hub.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for step in steps {
+            if let StepKind::Write {
+                check: Some(command),
+            } = &step.kind
+                && let Some(word) = checks::missing_program(project.root(), command, &path)
+            {
+                bail!(
+                    "the check of step `{}` starts with `{word}`, which is no program. A check \
+                     is a shell command, run as it is, such as `python3 -m unittest`",
+                    step.id
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read<C: serde::de::DeserializeOwned>(params: Value) -> Result<C> {
+    serde_json::from_value(params).context("the message is not what the hub expects")
+}
+
+fn now<C: Call>(reply: C::Reply) -> Result<Answer> {
+    Ok(Answer::Now(serde_json::to_value(reply)?))
+}

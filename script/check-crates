@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Checks only some crates: format, clippy with warnings as errors, and tests. Prints
+# what needs attention and nothing else. `./script/clippy` checks everything.
+#
+#   ./script/check-crates agent_hub agent_tools
+#   ./script/check-crates -t a_step_waits agent_hub    only tests with this in their name
+
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+filter=""
+if [[ ${1:-} == "-t" ]]; then
+    filter=${2:-}
+    shift 2
+fi
+if [[ $# -eq 0 ]]; then
+    sed -n '2,6s/^# \{0,1\}//p' "$0"
+    exit 2
+fi
+
+packages=()
+for crate in "$@"; do
+    packages+=(-p "$crate")
+done
+shown=${LINES_SHOWN:-120}
+failed=()
+
+# macOS allows fewer open files than the tests of a large crate need.
+ulimit -n 10240
+
+# Without cargo's progress, and without what it says about the workspace as a whole.
+# Progress becomes an empty line, as those are what separates one finding from the next.
+findings() {
+    sed -E 's/^ *(Compiling|Checking|Fresh|Dirty|Downloaded|Blocking|Locking|Adding|Updating|Finished|Running|Doc-tests) .*//' |
+        awk -v RS= -v ORS='\n\n' '!/--> Cargo\.toml/ && !/^running 0/ && !/^warning: .* generated [0-9]+ warning/' |
+        head -n "$shown"
+}
+
+if [[ -n $filter ]]; then
+    cargo test "${packages[@]}" -- "$filter" 2>&1 | grep -v '^test result: ok. 0 passed' | findings
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(tests)
+else
+    echo "== format"
+    cargo fmt "${packages[@]}" -- --check 2>&1 | grep -E '^Diff|^error' | sort -u
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(format)
+    echo "== clippy"
+    cargo clippy "${packages[@]}" --all-targets -- --deny warnings 2>&1 | findings
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(clippy)
+    echo "== tests"
+    cargo test --no-fail-fast "${packages[@]}" 2>&1 |
+        grep -E '^error|panicked|FAILED|failed|^test result|^ *(left|right):|-->' |
+        grep -vE 'Cargo\.toml|^test result: ok. 0 passed; 0 failed' |
+        head -n "$shown"
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(tests)
+fi
+
+if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "== failed: ${failed[*]}"
+    exit 1
+fi
+echo "== all good"

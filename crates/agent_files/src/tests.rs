@@ -1,0 +1,738 @@
+use std::fs;
+
+use agent_hub_client::{NewAgent, StepDraft, StepId, StepKind};
+use smol::block_on;
+use tempfile::TempDir;
+use util::command::new_command;
+
+use super::*;
+
+struct Place {
+    folder: TempDir,
+    home: Home,
+}
+
+impl Place {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::at(folder.path().join("home of \"me\""));
+        Self { folder, home }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().canonicalize().unwrap().join(name)
+    }
+
+    fn plain_project(&self, name: &str) -> PathBuf {
+        let root = self.path(name);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn git_project(&self, name: &str) -> PathBuf {
+        let root = self.plain_project(name);
+        git(&root, &["init", "--quiet"]);
+        root
+    }
+
+    fn files(&self, root: &Path) -> ProjectFiles {
+        self.home.project(root).unwrap()
+    }
+
+    /// The name of the project's folder, once something is kept in it.
+    fn kept_as(&self, root: &Path) -> String {
+        let files = self.files(root);
+        files.remember("reviewer", "Tests are slow").unwrap();
+        name_of(files.folder())
+    }
+
+    fn write(&self, path: &str, contents: &str) -> PathBuf {
+        let path = self.home.folder().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn problem(&self, contents: &str) -> String {
+        self.write("agents/reviewer/agent.md", contents);
+        let found = self.files(&self.plain_project("any")).agents().unwrap();
+        assert_eq!(found.items, []);
+        found.problems[0].problem.clone()
+    }
+}
+
+fn git(folder: &Path, arguments: &[&str]) -> String {
+    let output = block_on(
+        new_command("git")
+            .current_dir(folder)
+            .args(["-c", "user.name=Me", "-c", "user.email=me@example.com"])
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output(),
+    )
+    .unwrap();
+    assert!(output.status.success(), "git {arguments:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+fn reviewer() -> AgentFile {
+    AgentFile {
+        name: "reviewer".into(),
+        description: "Reviews: \"a change\" #1".into(),
+        program: Program::Cli {
+            id: "claude".into(),
+            model: Some("opus".into()),
+            effort: None,
+        },
+        instructions: "You look for what breaks.\n\n---\n\nBe kind.".into(),
+        for_all_projects: true,
+    }
+}
+
+fn team() -> SavedTeam {
+    let saved = |name: &str, model: Option<&str>| AgentChoice::Saved {
+        name: name.into(),
+        model: model.map(str::to_owned),
+        effort: None,
+    };
+    let step = |id: &str, kind, after: &[&str]| StepDraft {
+        id: StepId(id.into()),
+        title: format!("The {id}"),
+        task: "Do it.\nAll of it: \"now\"".into(),
+        who: saved("writer", Some("opus")),
+        kind,
+        after: after.iter().map(|id| StepId((*id).into())).collect(),
+    };
+    SavedTeam {
+        name: "pull-request".into(),
+        purpose: "For a pull request".into(),
+        manager: Some(saved("lead", None)),
+        steps: vec![
+            step(
+                "api",
+                StepKind::Write {
+                    check: Some("cargo test".into()),
+                },
+                &[],
+            ),
+            step(
+                "look",
+                StepKind::Review {
+                    reviews: StepId("api".into()),
+                },
+                &["api"],
+            ),
+            step("docs", StepKind::Read, &[]),
+        ],
+        limit: 2,
+        for_all_projects: false,
+    }
+}
+
+#[test]
+fn the_home_folder_can_be_moved() {
+    let user = Some(PathBuf::from("/users/me"));
+    let home = |chosen: Option<&str>| {
+        let home = Home::from(chosen.map(OsString::from), user.clone()).unwrap();
+        home.folder().to_path_buf()
+    };
+    assert_eq!(home(None), Path::new("/users/me/.intendo"));
+    assert_eq!(home(Some("")), Path::new("/users/me/.intendo"));
+    assert_eq!(home(Some("/other")), Path::new("/other"));
+    assert!(Home::from(None, None).is_err());
+}
+
+#[test]
+fn looking_writes_nothing() {
+    let place = Place::new();
+    let root = place.git_project("shop");
+    let files = place.files(&root);
+    assert_eq!(files.agents().unwrap().items, []);
+    assert_eq!(files.teams().unwrap().items, []);
+    assert_eq!(files.agent("reviewer").unwrap(), None);
+    assert_eq!(files.memory("reviewer").unwrap(), "");
+    assert_eq!(files.manager_notes().unwrap(), "");
+    assert_eq!(files.setup().unwrap(), None);
+    assert!(!place.home.folder().exists());
+    assert!(!git(&root, &["config", "--local", "--list"]).contains("intendo"));
+}
+
+#[test]
+fn an_agent_comes_back_as_it_was_saved() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let own = AgentFile {
+        name: "builder".into(),
+        program: Program::Command("aider --yes \"now\"".into()),
+        instructions: String::new(),
+        for_all_projects: false,
+        ..reviewer()
+    };
+    for agent in [&own, &reviewer()] {
+        let path = files.save_agent(agent, false).unwrap();
+        assert_eq!(files.agent_path(&agent.name).unwrap(), Some(path));
+        assert_eq!(files.agent(&agent.name).unwrap().as_ref(), Some(agent));
+    }
+    let found = files.agents().unwrap();
+    assert_eq!(found.items, [own, reviewer()]);
+    assert_eq!(found.problems, []);
+}
+
+#[test]
+fn a_projects_own_agent_comes_before_the_one_for_all() {
+    let place = Place::new();
+    let shop = place.files(&place.plain_project("shop"));
+    let own = AgentFile {
+        description: "Only here".into(),
+        for_all_projects: false,
+        ..reviewer()
+    };
+    let for_all = shop.save_agent(&reviewer(), false).unwrap();
+    let here = shop.save_agent(&own, false).unwrap();
+    let other = place.files(&place.plain_project("other"));
+    assert_eq!(shop.agents().unwrap().items, [own]);
+    assert_eq!(shop.agent_path("reviewer").unwrap(), Some(here.clone()));
+    assert_eq!(other.agents().unwrap().items, [reviewer()]);
+    assert_eq!(other.agent_path("reviewer").unwrap(), Some(for_all));
+
+    // Another agent must not take its place only because it can't be read.
+    fs::write(&here, "nothing").unwrap();
+    let found = shop.agents().unwrap();
+    assert_eq!((found.items.len(), found.problems.len()), (0, 1));
+    assert_eq!(found.problems[0].path, here);
+    assert!(shop.agent("reviewer").is_err());
+
+    shop.remove_agent("reviewer").unwrap();
+    assert_eq!(shop.agents().unwrap().items, [reviewer()]);
+}
+
+#[test]
+fn a_file_is_only_written_over_if_asked_to() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    files.save_agent(&reviewer(), false).unwrap();
+    let other = AgentFile {
+        description: "Another".into(),
+        ..reviewer()
+    };
+    let refusal = files.save_agent(&other, false).unwrap_err().to_string();
+    assert_eq!(refusal, "there is one called `reviewer` already");
+    assert_eq!(files.agent("reviewer").unwrap(), Some(reviewer()));
+    files.save_agent(&other, true).unwrap();
+    assert_eq!(files.agent("reviewer").unwrap(), Some(other));
+
+    // One that can't be read may hold anything.
+    let broken = place.write("agents/reviewer/agent.md", "my own words");
+    assert!(files.save_agent(&reviewer(), true).is_err());
+    assert_eq!(fs::read_to_string(broken).unwrap(), "my own words");
+}
+
+#[test]
+fn an_agent_that_is_now_for_all_projects_is_moved() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let own = AgentFile {
+        for_all_projects: false,
+        ..reviewer()
+    };
+    let before = files.save_agent(&own, false).unwrap();
+    assert!(files.save_agent(&reviewer(), false).is_err());
+    let after = files.save_agent(&reviewer(), true).unwrap();
+    assert!(!before.exists());
+    assert_eq!(files.agent_path("reviewer").unwrap(), Some(after));
+    assert_eq!(files.agent("reviewer").unwrap(), Some(reviewer()));
+}
+
+#[test]
+fn a_change_keeps_what_the_user_wrote() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let written = "---\n# mine\ndescription: 'Reviews'   # short\ncli: claude\n\
+                   # the good one\nmodel: opus\n---\n\n  Look closely.  \n\n";
+    let path = place.write("agents/reviewer/agent.md", written);
+    let mut agent = files.agent("reviewer").unwrap().unwrap();
+    let modified = || fs::metadata(&path).unwrap().modified().unwrap();
+    let before = modified();
+    files.save_agent(&agent, true).unwrap();
+    assert_eq!(modified(), before);
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+
+    agent.program = Program::Cli {
+        id: "claude".into(),
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+    };
+    files.save_agent(&agent, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "---\n# mine\ndescription: 'Reviews'   # short\ncli: claude\n\
+         # the good one\nmodel: sonnet\neffort: high\n---\n\n  Look closely.  \n\n"
+    );
+
+    agent.instructions = "Look again.".into();
+    agent.program = Program::Command("mine --fast".into());
+    files.save_agent(&agent, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "---\n# mine\ndescription: 'Reviews'   # short\n# the good one\ncommand: mine --fast\n\
+         ---\nLook again.\n"
+    );
+}
+
+#[test]
+fn a_change_is_right_however_the_fields_are_written() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    for written in [
+        "---\n{description: Reviews, cli: claude, model: opus}\n---\nLook\n",
+        "---\r\n\"description\": |\r\n  One\r\n\r\n  two\r\ncli: claude\r\n---\r\nLook\r\n",
+        "\u{feff}---\ncli:\n  claude\nmodel:\neffort: high\n---\nLook",
+    ] {
+        place.write("agents/reviewer/agent.md", written);
+        let mut agent = files.agent("reviewer").unwrap().unwrap();
+        agent.program = Program::Cli {
+            id: "codex".into(),
+            model: Some("5.5".into()),
+            effort: None,
+        };
+        files.save_agent(&agent, true).unwrap();
+        assert_eq!(files.agent("reviewer").unwrap(), Some(agent), "{written:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_a_link_stays_one() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let path = files.save_agent(&reviewer(), false).unwrap();
+    let elsewhere = place.path("dotfiles.md");
+    fs::rename(&path, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    let changed = AgentFile {
+        instructions: "Other".into(),
+        ..reviewer()
+    };
+    files.save_agent(&changed, true).unwrap();
+    assert!(path.is_symlink());
+    assert!(fs::read_to_string(elsewhere).unwrap().ends_with("Other\n"));
+}
+
+#[test]
+fn a_problem_says_what_is_wrong_and_what_is_allowed() {
+    let place = Place::new();
+    for (contents, parts) in [
+        ("You review", &["start with a line `---`"][..]),
+        ("---\ncli: claude\n", &["never end"]),
+        (
+            "---\ncli: claude\nmodle: opus\n---\n",
+            &["`modle`", "`model`", "line 3"],
+        ),
+        (
+            "---\ncli: claude\nmodel: [opus]\n---\n",
+            &["string", "line 3"],
+        ),
+        ("---\n---\n", &["`cli: claude`", "`command`"]),
+        ("---\ncli: ''\n---\n", &["empty"]),
+        ("---\ncli: claude\ncommand: x\n---\n", &["only one"]),
+        (
+            "---\ncommand: x\nmodel: opus\n---\n",
+            &["only go with `cli`"],
+        ),
+        (
+            "---\nname: other\ncli: claude\n---\n",
+            &["`other`", "`reviewer`"],
+        ),
+    ] {
+        let problem = place.problem(contents);
+        for part in parts {
+            assert!(problem.contains(part), "{part} is not in: {problem}");
+        }
+    }
+}
+
+#[test]
+fn a_name_can_not_leave_its_folder_or_differ_only_in_capitals() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let named = |name: &str| AgentFile {
+        name: name.into(),
+        ..reviewer()
+    };
+    let path = files
+        .save_agent(&named("../../PR Reviewer"), false)
+        .unwrap();
+    let agents = place.home.folder().join("agents");
+    assert_eq!(path, agents.join("pr-reviewer").join("agent.md"));
+    assert!(files.save_agent(&named("pr_reviewer"), false).is_err());
+    assert!(files.agent("PR reviewer").unwrap().is_some());
+    for name in ["", "..", "/", "प्रूफ"] {
+        assert!(files.save_agent(&named(name), false).is_err());
+        assert_eq!(files.agent(name).unwrap(), None);
+        assert_eq!(files.agent_path(name).unwrap(), None);
+        assert!(files.remember(name, "x").is_err());
+    }
+
+    place.write("agents/My Agent/agent.md", "---\ncli: claude\n---\n");
+    let problems = files.agents().unwrap().problems;
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].problem.contains("call it `my-agent`"));
+}
+
+#[test]
+fn an_agent_remembers_each_fact_once_and_only_in_its_project() {
+    let place = Place::new();
+    let shop = place.files(&place.git_project("shop"));
+    shop.save_agent(&reviewer(), false).unwrap();
+    let path = shop.memory_path("reviewer").unwrap();
+    for fact in [
+        "Tests are\nslow",
+        "- Tests are slow",
+        "-5 is allowed",
+        "-5 is allowed",
+    ] {
+        shop.remember("reviewer", fact).unwrap();
+    }
+    assert_eq!(
+        shop.memory("reviewer").unwrap(),
+        "- Tests are slow\n- -5 is allowed"
+    );
+    assert!(shop.remember("reviewer", " \n").is_err());
+
+    fs::write(&path, "# My notes\n\nUse `just`").unwrap();
+    shop.remember("reviewer", "Use `just`").unwrap();
+    shop.remember("reviewer", "Ask first").unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# My notes\n\nUse `just`\n- Ask first\n"
+    );
+    let other = place.files(&place.git_project("other"));
+    assert_eq!(other.memory("reviewer").unwrap(), "");
+
+    shop.remove_agent("reviewer").unwrap();
+    assert!(!path.parent().unwrap().exists());
+    assert!(!place.home.folder().join("agents/reviewer").exists());
+    let refusal = shop.remove_agent("reviewer").unwrap_err().to_string();
+    assert_eq!(refusal, "there is no agent called `reviewer`");
+}
+
+#[test]
+fn removing_an_agent_leaves_the_users_other_files() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    files.save_agent(&reviewer(), false).unwrap();
+    let mine = place.write("agents/reviewer/.examples", "mine");
+    files.remove_agent("reviewer").unwrap();
+    assert!(mine.exists());
+    assert_eq!(files.agents().unwrap().items, []);
+}
+
+#[test]
+fn only_the_end_of_a_long_memory_is_read() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    for number in 0..MEMORY_LINES + 5 {
+        files
+            .remember("reviewer", &format!("fact {number}"))
+            .unwrap();
+    }
+    let memory = files.memory("reviewer").unwrap();
+    assert_eq!(memory.lines().count(), MEMORY_LINES);
+    assert!(memory.starts_with("- fact 5\n"));
+}
+
+#[test]
+fn a_team_comes_back_as_it_was_saved() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let path = files.save_team(&team(), false).unwrap();
+    assert_eq!(files.team_path("pull-request").unwrap(), Some(path.clone()));
+    assert_eq!(files.teams().unwrap().items, [team()]);
+    assert!(files.save_team(&team(), false).is_err());
+
+    let notes = fs::read_to_string(&path).unwrap() + "\nWhy it is like this.\n";
+    fs::write(&path, &notes).unwrap();
+    let smaller = SavedTeam { limit: 1, ..team() };
+    files.save_team(&smaller, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        notes.replace("limit: 2", "limit: 1")
+    );
+    files.remove_team("pull-request").unwrap();
+    assert_eq!(files.team_path("pull-request").unwrap(), None);
+    assert!(files.remove_team("pull-request").is_err());
+}
+
+#[test]
+fn a_team_can_be_written_by_hand() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let step = "---\nsteps:\n- id: look\n  title: Look\n  task: Look\n  who: {name: writer}\n";
+    place.write("teams/small.md", &format!("{step}  does: read\n---\n"));
+    let small = files.teams().unwrap().items.remove(0);
+    assert_eq!((small.limit, small.manager), (3, None));
+    assert_eq!(small.steps[0].kind, StepKind::Read);
+
+    for (rest, part) in [
+        ("  does: review\n", "name the step that it `reviews`"),
+        ("  does: read\n  check: x\n", "only goes with `does: write`"),
+        (
+            "  does: write\n  reviews: x\n",
+            "only goes with `does: review`",
+        ),
+        ("  does: dance\n", "`write`"),
+        ("  does: read\nlimit: 0\n", "1 at least"),
+    ] {
+        place.write("teams/small.md", &format!("{step}{rest}---\n"));
+        let problem = files.teams().unwrap().problems[0].problem.clone();
+        assert!(problem.contains(part), "{part} is not in: {problem}");
+    }
+}
+
+#[test]
+fn a_team_names_its_new_agents_once_they_are_saved() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let with_new = SavedTeam {
+        manager: Some(AgentChoice::New(NewAgent {
+            name: "reviewer".into(),
+            cli: "claude".into(),
+            model: Some("opus".into()),
+            effort: None,
+            instructions: "Look".into(),
+            why: "Nobody else".into(),
+        })),
+        ..team()
+    };
+    assert!(files.save_team(&with_new, false).is_err());
+    files.save_agent(&reviewer(), false).unwrap();
+    files.save_team(&with_new, false).unwrap();
+    assert_eq!(
+        files.teams().unwrap().items[0].manager,
+        Some(AgentChoice::Saved {
+            name: "reviewer".into(),
+            model: None,
+            effort: None,
+        })
+    );
+}
+
+#[test]
+fn a_git_project_keeps_its_files_when_it_is_moved() {
+    let place = Place::new();
+    let before = place.git_project("shop");
+    assert_eq!(place.kept_as(&before), "shop");
+    let settings = place.files(&before).folder().join("project.toml");
+    let written = fs::read_to_string(&settings).unwrap() + "setup = \"npm ci\" # slow\n";
+    fs::write(&settings, &written).unwrap();
+
+    let after = place.path("it's a \"store\"");
+    fs::rename(&before, &after).unwrap();
+    let files = place.files(&after);
+    assert_eq!(name_of(files.folder()), "shop");
+    assert_eq!(files.memory("reviewer").unwrap(), "- Tests are slow");
+    assert_eq!(files.setup().unwrap().as_deref(), Some("npm ci"));
+    files.save_run(" npm start ").unwrap();
+    let run = files.run().unwrap();
+    assert_eq!(run.saved.as_deref(), Some("npm start"));
+    let changed = fs::read_to_string(&settings).unwrap();
+    assert!(changed.contains("setup = \"npm ci\" # slow\n"));
+    assert!(!changed.contains(before.to_str().unwrap()));
+
+    // The place is free for another project now.
+    assert_eq!(place.kept_as(&place.git_project("shop")), "shop-2");
+    assert_eq!(place.kept_as(&after), "shop");
+}
+
+#[test]
+fn a_copy_of_a_project_gets_files_of_its_own() {
+    let place = Place::new();
+    let shop = place.git_project("shop");
+    assert_eq!(place.kept_as(&shop), "shop");
+    let copy = place.path("copy/shop");
+    fs::create_dir_all(copy.join(".git")).unwrap();
+    git(&copy, &["init", "--quiet"]);
+    fs::copy(shop.join(".git/config"), copy.join(".git/config")).unwrap();
+
+    assert_eq!(place.files(&copy).memory("reviewer").unwrap(), "");
+    assert_eq!(place.kept_as(&copy), "shop-2");
+    assert_eq!(place.kept_as(&shop), "shop");
+    assert_eq!(place.kept_as(&copy), "shop-2");
+}
+
+#[test]
+fn worktrees_of_a_repository_share_its_files() {
+    let place = Place::new();
+    let shop = place.git_project("shop");
+    git(
+        &shop,
+        &["commit", "--quiet", "--allow-empty", "-m", "First"],
+    );
+    let linked = place.path("linked");
+    git(
+        &shop,
+        &["worktree", "add", "--quiet", linked.to_str().unwrap()],
+    );
+    assert_eq!(place.kept_as(&linked), "shop");
+    assert_eq!(place.files(&shop), place.files(&linked));
+}
+
+#[test]
+fn projects_without_git_are_known_by_their_path() {
+    let place = Place::new();
+    let one = place.plain_project("one/notes");
+    let two = place.plain_project("two/Notes");
+    assert_eq!(place.kept_as(&one), "notes");
+    assert_eq!(place.kept_as(&two), "notes-2");
+    assert_eq!(place.kept_as(&one), "notes");
+
+    // It stays the same project when it becomes a repository.
+    git(&two, &["init", "--quiet"]);
+    assert_eq!(place.kept_as(&two), "notes-2");
+    assert_eq!(git(&two, &["config", "intendo.project"]), "notes-2");
+}
+
+#[test]
+fn a_project_can_not_name_a_folder_outside() {
+    let place = Place::new();
+    let root = place.git_project("shop");
+    git(&root, &["config", "intendo.project", "../../elsewhere"]);
+    assert_eq!(place.kept_as(&root), "shop");
+}
+
+#[test]
+fn two_projects_of_one_name_have_their_own_notes() {
+    let place = Place::new();
+    let roots = ["one/shop", "two/shop"].map(|name| place.plain_project(name));
+    for root in &roots {
+        let path = place.files(root).manager_notes_path().unwrap();
+        fs::write(path, root.to_str().unwrap()).unwrap();
+    }
+    for root in &roots {
+        let notes = place.files(root).manager_notes().unwrap();
+        assert_eq!(notes, root.to_str().unwrap());
+    }
+}
+
+#[test]
+fn a_folder_that_another_project_got_meanwhile_is_left_alone() {
+    let place = Place::new();
+    let late = place.files(&place.plain_project("one/shop"));
+    let first = place.plain_project("two/shop");
+    assert_eq!(place.kept_as(&first), "shop");
+    assert!(late.remember("reviewer", "Mine").is_err());
+    assert_eq!(
+        place.files(&first).memory("reviewer").unwrap(),
+        "- Tests are slow"
+    );
+}
+
+#[test]
+fn worktrees_go_where_the_user_wants_them() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    assert_eq!(files.worktrees().unwrap(), files.folder().join("worktrees"));
+    let config = |line: &str| {
+        place.write("config.toml", line);
+        files.worktrees()
+    };
+    assert_eq!(
+        config("worktrees = \"/other place\"").unwrap(),
+        Path::new("/other place/shop")
+    );
+    assert_eq!(
+        config("worktrees = \"~/work\"").unwrap(),
+        std::env::home_dir().unwrap().join("work/shop")
+    );
+    assert_eq!(config("").unwrap(), files.folder().join("worktrees"));
+    assert!(config("worktrees = \"work\"").is_err());
+    assert!(config("worktree = \"/work\"").is_err());
+}
+
+#[test]
+fn herdrs_templates_are_brought_over_once() {
+    let place = Place::new();
+    let shop = place.git_project("shop");
+    let templates = place.path("templates");
+    fs::create_dir_all(&templates).unwrap();
+    let template = |name: &str, contents: &str| fs::write(templates.join(name), contents).unwrap();
+    template(
+        "orc.md",
+        "---\ndescription: Plans: all of it\ncommand: claude --model opus\n---\nYou plan.\n",
+    );
+    template(
+        "my_tool.md",
+        "---\ncommand: claude --model opus --verbose\n---\n",
+    );
+    template("My-Tool.md", "---\ncommand: codex\n---\n");
+    template(
+        "here.md",
+        &format!(
+            "---\ncommand: codex\nintendo-project: {}\n---\nOnly here\n",
+            shop.display()
+        ),
+    );
+    template("broken.md", "command: claude");
+    place.home.bring_over(&templates).unwrap();
+
+    let files = place.files(&shop);
+    let agent = |name: &str| files.agent(name).unwrap().unwrap();
+    let cli = |id: &str, model: Option<&str>| Program::Cli {
+        id: id.into(),
+        model: model.map(str::to_owned),
+        effort: None,
+    };
+    assert_eq!(
+        agent("orc"),
+        AgentFile {
+            name: "orc".into(),
+            description: "Plans: all of it".into(),
+            program: cli("claude", Some("opus")),
+            instructions: "You plan.".into(),
+            for_all_projects: true,
+        }
+    );
+    assert_eq!(agent("my-tool").program, cli("codex", None));
+    assert_eq!(
+        agent("my-tool-2").program,
+        Program::Command("claude --model opus --verbose".into())
+    );
+    assert!(!agent("here").for_all_projects);
+    assert_eq!(files.agents().unwrap().items.len(), 4);
+    let other = place.files(&place.plain_project("other"));
+    assert_eq!(other.agent("here").unwrap(), None);
+    assert!(templates.join("orc.md").exists());
+
+    files.remove_agent("orc").unwrap();
+    place.home.bring_over(&templates).unwrap();
+    assert_eq!(files.agent("orc").unwrap(), None);
+}
+
+#[test]
+fn nothing_to_bring_over_is_done_too() {
+    let place = Place::new();
+    let templates = place.path("none");
+    place.home.bring_over(&templates).unwrap();
+    place.home.bring_over(&templates).unwrap();
+    assert_eq!(fs::read_dir(place.home.folder()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_project_is_claimed_by_many_at_once() {
+    let place = Place::new();
+    let root = place.git_project("shop");
+    let files = place.files(&root);
+    std::thread::scope(|scope| {
+        let claims = (0..12)
+            .map(|_| scope.spawn(|| files.worktrees()))
+            .collect::<Vec<_>>();
+        for claim in claims {
+            claim.join().unwrap().unwrap();
+        }
+    });
+}

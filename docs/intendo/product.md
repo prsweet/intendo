@@ -1,0 +1,112 @@
+# Product
+
+**Direct the agents. Own the code.**
+
+Intendo is for people who let agents write code and still read, change and debug it
+themselves. They bring one thing: the command line agent that they already pay for
+(Claude Code, Codex, Antigravity, Grok, OpenCode or pi). Everything else is inside.
+
+## Nothing to set up
+
+Intendo finds the command line agents that are installed and gives each one its tools, role,
+instructions, folder and permissions when it starts it. The user never edits a settings file,
+connects a tool server, copies a command or prepares a folder, and nothing is left in their
+own settings. The one thing that stays theirs is signing in to their agent and answering its
+question whether to trust a project: the app says so when that is what an agent waits for.
+
+## Two modes
+
+- **AI** — you steer.
+- **Editor** — you code. Nothing of the agents is in the way.
+
+## The tree
+
+```
+Project manager            one per project, plans everything
+├── Branch manager         one per branch or pull request, plans that branch
+│   ├── employee           does one step
+│   └── employee
+├── Branch manager
+│   └── employee
+└── employee               a small job needs no branch manager
+```
+
+- **Managers plan, they never write code.** That is not a request to them: they can't.
+- **Nothing starts before the user approved the plan**, which is shown as a chart. In it the
+  user can give any place to another agent, on another model or effort, and also later as long as
+  that one has not started.
+- **A small job is one employee and a check.** A branch manager and a review have to be worth what
+  they use: everybody more reads the project once more.
+- A branch manager may change its own branch without asking, with as many employees at once as
+  the user approved. A change to the plan itself is approved again.
+- Employees can't start agents. Three levels and no more.
+- Every one of them is the real command line agent in a terminal that the user can look at and
+  type into.
+- **Only the user merges.**
+
+## What happens
+
+1. The user tells the project manager what they want.
+2. A question gets an answer. Everything else gets a **plan**, however small it is: a chart of
+   branches, who leads them, their steps, and what has to come first.
+   The manager picks the team by the job, by the models that the installed CLIs really have,
+   and by what is left of the user's limits, and says why. The plan says how many tokens it will
+   use, with and without branch managers.
+3. The user changes who does what right in the chart, and approves or cancels. "Ask for changes"
+   is for a plan that should be another one.
+4. Branches that don't depend on each other run at the same time. Everybody who changes files
+   does it in a folder of their own, so nobody is in anybody's way, and the user's project
+   stays as it is.
+5. Work has to pass its check, such as `cargo test`, and its review. If it does not, it goes
+   back to whoever did it, three times at most. After that a manager or the user decides.
+6. Whatever passed goes into the branch, one commit for each step.
+7. A branch that is done is **ready**: the user reads the changes, runs it, merges, pushes or
+   sends it back with a note.
+
+While it goes on, the chart says in a sentence what happens now and whether the user has to do
+something, and shows what each agent has used.
+
+**Trying a branch.** **Run** starts the project in the folder of the branch, and **Open terminal**
+opens an empty terminal there, both on the page of the branch. What starts the project is asked once,
+with a guess from the project's files. A new folder comes with a copy of what the project has built, so
+that nothing is built from the beginning.
+
+**Reading what changed.** All of a branch, also after it is merged, or only what one step changed.
+
+## Where to look
+
+- **Manager.** The project manager's terminal, and the chart beside it.
+- **Swarm.** One page for each branch: its employees side by side, and on the right a small panel
+  with the branch manager to talk to, and what to do with the branch. A last page has the
+  user's own agents, which are in no plan.
+- **Sidebar.** The project manager, the branches and the user's own agents, each with how it
+  stands. A branch shows whatever is most urgent in it.
+
+Whatever needs the user comes to them, wherever they are in AI mode: which agent, what it
+wants, and a way to answer. A command that an agent wants to run is allowed or denied right
+there.
+
+## Saved agents
+
+A saved agent has a name, a purpose, a command line agent, a model, an effort and its
+instructions, and it remembers things about a project. The project manager uses the saved ones
+first and proposes a new one only if none fits. Once approved, that one is saved too. A branch
+that went well can be saved as a **team**: its manager and steps, to be used again.
+
+All of this is plain text that the user can read and edit, in `~/.intendo`, and not in the project.
+
+## Rules
+
+- **Nobody installs Herdr**, Node or anything else for this. If it is needed, it ships
+  inside.
+- None of the user's settings of any command line agent are changed. What an agent needs is
+  given to it for that one session.
+- Agents outlive the window. Closing the app never stops work; stopping an agent is always
+  a choice of its own.
+- Work that is not saved is never deleted.
+- What an agent says is information. Only the user gives permission.
+
+## Not now
+
+Phone app, cloud machines, accounts, plans across projects, agents on a schedule, a chat box of
+our own for the managers, copying agents and teams into the project to share them.

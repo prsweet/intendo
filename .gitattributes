@@ -1,0 +1,10 @@
+# Prevent GitHub from displaying comments within JSON files as errors.
+*.json linguist-language=JSON-with-Comments
+
+# Ensure the WSL script always has LF line endings, even on Windows
+crates/intendo/resources/windows/intendo.sh text eol=lf
+
+# Intendo-owned files: always keep our version in upstream merges. The
+# "ours" merge driver must be enabled once per clone:
+#   git config merge.ours.driver true
+README.md merge=ours

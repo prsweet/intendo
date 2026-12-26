@@ -1,0 +1,264 @@
+//! What the agents of a plan hand in, ask and tell.
+
+use agent_hub_client::{
+    AskManager, Asked, BranchState, Finish, Party, Remember, Seat, StepKind, StepState, Tell, Tool,
+    Verdict,
+};
+use anyhow::{Context as _, Result, bail};
+use std::path::PathBuf;
+
+use super::records::{Handover, Needs, Question, SavedPlan, Stage, is_done, reviewed_by};
+use super::terminals::Activity;
+use super::{Caller, Core};
+
+impl Core {
+    /// The seat of an agent that is part of a plan, and may use this.
+    fn seat_for(&self, caller: &Caller, tool: Tool) -> Result<(agent_hub_client::PlanId, Seat)> {
+        self.allow(caller, tool)?;
+        let Caller::Agent(address) = caller else {
+            bail!("`{}` is for the agents of a plan", tool.name());
+        };
+        self.plan_of_seat(address)
+            .with_context(|| format!("`{}` is for the agents of a plan", tool.name()))
+    }
+
+    /// A question ends when its asker goes on without being told anything: the user
+    /// answered it in the terminal.
+    pub(super) fn notice_answer(&mut self, address: &str) {
+        let Some((plan, seat)) = self.plan_of_seat(address) else {
+            return;
+        };
+        let Some(terminal) = self.terminals.get(address) else {
+            return;
+        };
+        let turn = terminal.turn();
+        let went_on_alone = terminal.activity() == Activity::Working
+            && terminal
+                .delivered
+                .is_none_or(|delivered| delivered.turn < turn);
+        if !went_on_alone {
+            return;
+        }
+        self.change_plan_of(plan, |_, saved| {
+            if let Some(talk) = saved.talk_mut(&seat)
+                && talk.question.as_ref().is_some_and(|it| it.turn < turn)
+            {
+                talk.question = None;
+            }
+        });
+    }
+
+    pub fn finish(&mut self, caller: &Caller, finish: Finish, now_ms: u64) -> Result<()> {
+        let (plan, seat) = self.seat_for(caller, Tool::Finish)?;
+        let answer = finish.answer.trim().to_owned();
+        if answer.is_empty() {
+            bail!("the answer is empty: say what you did or found");
+        }
+        self.change_plan_of(plan, |_, saved| match &seat {
+            Seat::Employee { branch, step, .. } => {
+                finish_step(saved, branch, step, answer, finish.verdict)
+            }
+            Seat::BranchManager { branch, .. } => finish_branch(saved, branch, answer),
+            Seat::ProjectManager => bail!("a project manager never finishes"),
+        })
+        .context("that plan is gone")??;
+        self.advance(now_ms);
+        Ok(())
+    }
+
+    pub fn ask_manager(&mut self, caller: &Caller, ask: AskManager, now_ms: u64) -> Result<Asked> {
+        let (plan, seat) = self.seat_for(caller, Tool::AskManager)?;
+        let question = ask.question.trim().to_owned();
+        if question.is_empty() {
+            bail!("the question is empty");
+        }
+        let Caller::Agent(address) = caller else {
+            bail!("only an agent asks its manager");
+        };
+        let turn = self.terminals.get(address).map_or(0, |it| it.turn());
+        let manager = self.change_plan_of(plan, |core, saved| {
+            if let Some(talk) = saved.talk_mut(&seat) {
+                talk.question = Some(Question {
+                    text: question,
+                    turn,
+                    is_told: false,
+                });
+            }
+            core.manager_of(saved, &seat)
+        });
+        self.advance(now_ms);
+        Ok(Asked {
+            manager: manager.context("that plan is gone")?,
+        })
+    }
+
+    /// From a manager to one that works for it.
+    pub fn tell(&mut self, caller: &Caller, tell: Tell, now_ms: u64) -> Result<Party> {
+        self.allow(caller, Tool::Tell)?;
+        let Caller::Agent(address) = caller else {
+            bail!("`tell` is for managers");
+        };
+        let message = tell.message.trim();
+        if message.is_empty() {
+            bail!("the message is empty");
+        }
+        let from = self.party_of(caller)?.name;
+        let targets = self.those_below(address);
+        let Some((plan, seat, party)) = targets
+            .iter()
+            .find(|(_, seat, _)| name_of(seat) == Some(tell.to.as_str()))
+            .cloned()
+        else {
+            let names = targets.iter().filter_map(|(_, seat, _)| name_of(seat));
+            bail!(
+                "nobody called {} works for you. You can tell: {}",
+                tell.to,
+                names.collect::<Vec<_>>().join(", ")
+            );
+        };
+        let letter = format!("From {from}:\n{message}");
+        self.change_plan_of(plan, |_, saved| {
+            if let Seat::Employee { branch, step, .. } = &seat
+                && let Some((_, record)) = saved.step_mut(branch, step)
+            {
+                record.heard.push(message.to_owned());
+            }
+            if let Some(talk) = saved.talk_mut(&seat) {
+                talk.question = None;
+                talk.letters.push(letter);
+            }
+        });
+        self.advance(now_ms);
+        Ok(party)
+    }
+
+    /// Who the agent at `address` leads, as they can be told something.
+    fn those_below(&self, address: &str) -> Vec<(agent_hub_client::PlanId, Seat, Party)> {
+        let above = self.seat_of(address);
+        let mut below = Vec::new();
+        for (id, saved) in &self.plans {
+            for branch in &saved.plan.branches {
+                let seats = match &above {
+                    Some(Seat::ProjectManager)
+                        if saved.plan.by.address.as_deref() == Some(address) =>
+                    {
+                        vec![saved.manager_seat(&branch.id)]
+                    }
+                    Some(Seat::BranchManager { plan, branch: mine })
+                        if plan == id && *mine == branch.id =>
+                    {
+                        saved.taken_seats(&branch.id)
+                    }
+                    _ => continue,
+                };
+                for seat in seats {
+                    let Some(other) = saved.address_in(&seat) else {
+                        continue;
+                    };
+                    if other != address
+                        && let Some(terminal) = self.terminals.get(other)
+                    {
+                        below.push((*id, seat, terminal.party()));
+                    }
+                }
+            }
+        }
+        below
+    }
+
+    /// Whose memory a fact goes into, and in which project.
+    pub fn memory_of(&mut self, caller: &Caller, remember: &Remember) -> Result<(PathBuf, String)> {
+        self.allow(caller, Tool::Remember)?;
+        if remember.fact.trim().is_empty() {
+            bail!("there is nothing to remember");
+        }
+        let (directory, project) = self.place_of(caller, None)?;
+        let Caller::Agent(address) = caller else {
+            bail!("only a saved agent remembers");
+        };
+        let labels = self.terminals.get(address).map(|it| &it.record.labels);
+        let name = labels
+            .and_then(|labels| labels.get(super::directory::SAVED_AS_LABEL))
+            .context("only a saved agent remembers")?
+            .clone();
+        let root = match self.plan_of_seat(address) {
+            Some((plan, _)) => self.plans.get(&plan).map(|saved| saved.root.clone()),
+            None => Some(project.root().to_owned()),
+        };
+        Ok((root.unwrap_or(directory), name))
+    }
+}
+
+/// What a manager calls one that works for it: the branch, or the step.
+fn name_of(seat: &Seat) -> Option<&str> {
+    match seat {
+        Seat::ProjectManager => None,
+        Seat::BranchManager { branch, .. } => Some(&branch.0),
+        Seat::Employee { step, .. } => Some(&step.0),
+    }
+}
+
+fn finish_step(
+    saved: &mut SavedPlan,
+    branch: &agent_hub_client::BranchId,
+    id: &agent_hub_client::StepId,
+    answer: String,
+    verdict: Option<Verdict>,
+) -> Result<()> {
+    let (step, record) = saved.step_mut(branch, id).context("your step is gone")?;
+    let is_review = reviewed_by(step).is_some();
+    match (is_review, verdict) {
+        (true, None) => bail!("a review needs a verdict: `good` or `needs_changes`"),
+        (false, Some(_)) => bail!("only a review has a verdict. Call `finish` without one"),
+        _ => {}
+    }
+    match &step.state {
+        StepState::Working => {}
+        StepState::Checking | StepState::InReview { .. } => {
+            bail!(
+                "your work is being checked already, so it can't be handed in again. You are \
+                 told if it comes back"
+            )
+        }
+        StepState::Failed { reason } => bail!("your step has failed: {reason}"),
+        StepState::Waiting | StepState::Done { .. } => bail!("your step is not yours to do now"),
+    }
+    record.talk.question = None;
+    record.talk.is_reminded = false;
+    if matches!(step.draft.kind, StepKind::Write { .. }) {
+        step.state = StepState::Checking;
+        record.handover = Some(Handover {
+            answer,
+            stage: Stage::Commit,
+            needs: Needs::CheckAndReviews,
+        });
+    } else {
+        record.verdict = verdict;
+        step.state = StepState::Done { answer };
+    }
+    Ok(())
+}
+
+fn finish_branch(
+    saved: &mut SavedPlan,
+    id: &agent_hub_client::BranchId,
+    summary: String,
+) -> Result<()> {
+    let (branch, record) = saved.branch_mut(id).context("your branch is gone")?;
+    let open = branch.steps.iter().filter(|step| !is_done(step));
+    let open = open
+        .map(|step| step.draft.id.0.as_str())
+        .collect::<Vec<_>>();
+    if !open.is_empty() {
+        bail!("not all steps are done yet: {}", open.join(", "));
+    }
+    match branch.state {
+        BranchState::Working | BranchState::Ready { .. } | BranchState::Failed { .. } => {}
+        _ => bail!("your branch is closed"),
+    }
+    branch.state = BranchState::Ready { summary };
+    record.talk.question = None;
+    record.talk.is_reminded = false;
+    record.is_told = false;
+    Ok(())
+}

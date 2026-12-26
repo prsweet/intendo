@@ -1,0 +1,254 @@
+//! What an agent is started for, which tools it gets for that, and what it is
+//! told about them.
+//!
+//! This is the one place that says so. The hub checks every call against it, the
+//! tool server offers what is listed here, and each command line agent is started
+//! with permission for exactly these tools.
+
+use serde::{Deserialize, Serialize};
+
+/// What our tools are called in every CLI, whether Intendo passes them for one
+/// session or the user has connected the CLI for good. With one name there is
+/// never a second copy of them.
+pub const TOOL_SERVER: &str = "intendo";
+
+/// Tells the tools of an agent what it was started for, as [`Role::id`]. An agent
+/// without it is the user's own and not a saved one.
+pub const ROLE_VARIABLE: &str = "INTENDO_AGENTS_ROLE";
+/// The file with the standing instructions of the agent. Only set for a CLI that
+/// forgets them when the user opens an old conversation, so that our tools say so.
+pub const RULES_VARIABLE: &str = "INTENDO_AGENTS_RULES";
+
+/// Tells our tools the folder of the agent's start, where they note which
+/// conversation calls them. Only for a CLI that tells them, and nobody else.
+pub const SESSION_VARIABLE: &str = "INTENDO_AGENTS_SESSION";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    /// Plans everything in a project.
+    ProjectManager,
+    /// Plans one branch.
+    BranchManager,
+    /// Changes files, in a folder of its own.
+    Writer,
+    /// Reads the work of a writer and gives a verdict.
+    Reviewer,
+    /// Reads a branch and answers.
+    Reader,
+    /// A saved agent that the user works with directly, outside of any plan.
+    Solo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    ListAgents,
+    ProposePlan,
+    ChangePlan,
+    CheckPlan,
+    PlanBranch,
+    CheckBranch,
+    SendBack,
+    Tell,
+    AskManager,
+    Finish,
+    Remember,
+    AskAgent,
+    CheckRequest,
+    Reply,
+    StartAgent,
+    StopAgent,
+}
+
+/// For an agent of the user's own that is not a saved one.
+pub const OWN_TOOLS: &[Tool] = &[
+    Tool::ListAgents,
+    Tool::AskAgent,
+    Tool::CheckRequest,
+    Tool::Reply,
+    Tool::StartAgent,
+    Tool::StopAgent,
+    Tool::ProposePlan,
+    Tool::ChangePlan,
+    Tool::CheckPlan,
+];
+
+impl Role {
+    pub const ALL: [Self; 6] = [
+        Self::ProjectManager,
+        Self::BranchManager,
+        Self::Writer,
+        Self::Reviewer,
+        Self::Reader,
+        Self::Solo,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ProjectManager => "project-manager",
+            Self::BranchManager => "branch-manager",
+            Self::Writer => "writer",
+            Self::Reviewer => "reviewer",
+            Self::Reader => "reader",
+            Self::Solo => "solo",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.id() == id)
+    }
+
+    pub fn may_change_files(self) -> bool {
+        matches!(self, Self::Writer | Self::Solo)
+    }
+
+    /// Whether it plans the work of others and does none itself.
+    pub fn is_manager(self) -> bool {
+        matches!(self, Self::ProjectManager | Self::BranchManager)
+    }
+
+    pub fn tools(self) -> &'static [Tool] {
+        const EMPLOYEE: &[Tool] = &[Tool::Finish, Tool::AskManager, Tool::Remember];
+        match self {
+            Self::ProjectManager => &[
+                Tool::ListAgents,
+                Tool::ProposePlan,
+                Tool::ChangePlan,
+                Tool::CheckPlan,
+                Tool::Tell,
+                Tool::SendBack,
+                Tool::Remember,
+            ],
+            Self::BranchManager => &[
+                Tool::ListAgents,
+                Tool::PlanBranch,
+                Tool::CheckBranch,
+                Tool::Tell,
+                Tool::SendBack,
+                Tool::AskManager,
+                Tool::Finish,
+                Tool::Remember,
+            ],
+            Self::Writer | Self::Reviewer | Self::Reader => EMPLOYEE,
+            Self::Solo => &[
+                Tool::ListAgents,
+                Tool::AskAgent,
+                Tool::CheckRequest,
+                Tool::Reply,
+                Tool::StartAgent,
+                Tool::StopAgent,
+                Tool::ProposePlan,
+                Tool::ChangePlan,
+                Tool::CheckPlan,
+                Tool::Remember,
+            ],
+        }
+    }
+
+    /// The rules of the role, for its standing instructions.
+    pub fn instructions(self) -> &'static str {
+        match self {
+            Self::ProjectManager => include_str!("roles/project-manager.md"),
+            Self::BranchManager => include_str!("roles/branch-manager.md"),
+            Self::Writer => include_str!("roles/writer.md"),
+            Self::Reviewer => include_str!("roles/reviewer.md"),
+            Self::Reader => include_str!("roles/reader.md"),
+            Self::Solo => include_str!("roles/solo.md"),
+        }
+    }
+}
+
+impl Tool {
+    pub const ALL: [Self; 16] = [
+        Self::ListAgents,
+        Self::ProposePlan,
+        Self::ChangePlan,
+        Self::CheckPlan,
+        Self::PlanBranch,
+        Self::CheckBranch,
+        Self::SendBack,
+        Self::Tell,
+        Self::AskManager,
+        Self::Finish,
+        Self::Remember,
+        Self::AskAgent,
+        Self::CheckRequest,
+        Self::Reply,
+        Self::StartAgent,
+        Self::StopAgent,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ListAgents => "list_agents",
+            Self::ProposePlan => "propose_plan",
+            Self::ChangePlan => "change_plan",
+            Self::CheckPlan => "check_plan",
+            Self::PlanBranch => "plan_branch",
+            Self::CheckBranch => "check_branch",
+            Self::SendBack => "send_back",
+            Self::Tell => "tell",
+            Self::AskManager => "ask_manager",
+            Self::Finish => "finish",
+            Self::Remember => "remember",
+            Self::AskAgent => "ask_agent",
+            Self::CheckRequest => "check_request",
+            Self::Reply => "reply",
+            Self::StartAgent => "start_agent",
+            Self::StopAgent => "stop_agent",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_and_tools_are_known_by_their_names() {
+        for role in Role::ALL {
+            assert_eq!(Role::from_id(role.id()), Some(role));
+            assert_eq!(serde_json::to_value(role).unwrap(), role.id());
+        }
+        for tool in Tool::ALL {
+            assert_eq!(Tool::from_name(tool.name()), Some(tool));
+        }
+        assert_eq!(Role::from_id("boss"), None);
+        assert_eq!(Tool::from_name("delete_everything"), None);
+    }
+
+    #[test]
+    fn a_role_is_told_about_exactly_the_tools_it_has() {
+        for role in Role::ALL {
+            let told = role.instructions();
+            for tool in Tool::ALL {
+                assert_eq!(
+                    told.contains(&format!("`{}`", tool.name())),
+                    role.tools().contains(&tool),
+                    "{} and {}",
+                    role.id(),
+                    tool.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_can_plan_can_not_change_files() {
+        for role in Role::ALL {
+            assert!(
+                !(role.is_manager() && role.may_change_files()),
+                "{}",
+                role.id()
+            );
+            assert_eq!(
+                role.tools().contains(&Tool::Finish),
+                !matches!(role, Role::ProjectManager | Role::Solo)
+            );
+        }
+    }
+}

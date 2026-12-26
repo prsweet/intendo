@@ -1,0 +1,176 @@
+//! The command line agents that Intendo knows. What is special about one of
+//! them is in its own file, and nowhere else.
+
+mod amp;
+pub(crate) mod antigravity;
+mod claude;
+pub(crate) mod codex;
+mod cursor;
+mod gemini;
+pub(crate) mod grok;
+mod opencode;
+pub(crate) mod pi;
+
+use std::ffi::OsStr;
+use std::fmt::Debug;
+use std::path::{Path, PathBuf};
+
+use agent_hub_client::{Role, Spent};
+use anyhow::{Result, bail};
+
+use crate::models::Question;
+use crate::spent::Conversation;
+use crate::{Assignment, Hook, Start};
+
+#[derive(Clone, Copy, Debug)]
+pub struct AgentCli {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub program: &'static str,
+    /// Whether it says what it is doing through OSC 7501, so it is known when it
+    /// is ready for a message and when it is done.
+    pub reports_status: bool,
+    /// What the editor chats with it through, by its name in the public list of
+    /// agents.
+    pub chat_id: &'static str,
+    pub(crate) recipe: &'static dyn Recipe,
+}
+
+impl AgentCli {
+    /// Whether the end of the screen is a question of the CLI, which whatever is
+    /// typed next would answer.
+    pub fn shows_question(&self, screen: &str) -> bool {
+        self.recipe.shows_question(screen)
+    }
+}
+
+/// Whether one of `hints` stands in the last lines of the screen, where a CLI
+/// says which keys answer its question. The same words further up are only words.
+pub(crate) fn ends_with_hint(screen: &str, hints: &[&str]) -> bool {
+    screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(HINT_LINES)
+        .any(|line| {
+            let line = line.to_ascii_lowercase();
+            hints.iter().any(|hint| line.contains(hint))
+        })
+}
+
+/// A composer's footer or a status line may stand below the hint.
+const HINT_LINES: usize = 4;
+
+impl PartialEq for AgentCli {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for AgentCli {}
+
+/// How one CLI is started and spoken with. What it does not say, it can't do.
+pub(crate) trait Recipe: Debug + Sync {
+    /// Whether it can be kept from doing more than `role` allows.
+    fn is_suited(&self, _role: Role) -> bool {
+        false
+    }
+
+    fn start(&self, assignment: &Assignment) -> Result<Start>;
+
+    fn shows_question(&self, _screen: &str) -> bool {
+        false
+    }
+
+    /// How to find out what it offers.
+    fn questions(&self) -> &'static [Question] {
+        &[]
+    }
+
+    /// What was used in these conversations since then. `None` if it keeps no record
+    /// that can be read.
+    fn spent(&self, _conversations: &[Conversation], _since_ms: u64) -> Result<Option<Spent>> {
+        Ok(None)
+    }
+
+    fn read_hook(&self, _role: Option<Role>, _question: &str) -> Result<Hook> {
+        bail!("it asks nothing this way")
+    }
+
+    fn answer_hook(&self, _allowed: Option<bool>) -> Result<String> {
+        bail!("it asks nothing this way")
+    }
+}
+
+const KNOWN_AGENTS: &[AgentCli] = &[
+    claude::CLI,
+    codex::CLI,
+    gemini::CLI,
+    antigravity::CLI,
+    opencode::CLI,
+    grok::CLI,
+    cursor::CLI,
+    amp::CLI,
+    pi::CLI,
+];
+
+pub fn known_agents() -> &'static [AgentCli] {
+    KNOWN_AGENTS
+}
+
+pub fn installed(search_path: &OsStr) -> Vec<AgentCli> {
+    let dirs: Vec<PathBuf> = std::env::split_paths(search_path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .collect();
+
+    // One program can be installed under two names: Grok also links itself as
+    // `cursor-agent`, which would then be offered as Cursor.
+    let mut seen = Vec::new();
+    KNOWN_AGENTS
+        .iter()
+        .copied()
+        .filter(|agent| {
+            let Some(dir) = dirs
+                .iter()
+                .find(|dir| is_program_in_dir(dir, agent.program))
+            else {
+                return false;
+            };
+            let program = dir.join(agent.program);
+            let program = program.canonicalize().unwrap_or(program);
+            let is_new = !seen.contains(&program);
+            seen.push(program);
+            is_new
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn is_program_in_dir(dir: &Path, program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let candidate = dir.join(program);
+    std::fs::metadata(candidate)
+        .is_ok_and(|metadata| metadata.is_file() && (metadata.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(windows)]
+fn is_program_in_dir(dir: &Path, program: &str) -> bool {
+    let candidate = dir.join(program);
+    if candidate.is_file() {
+        return true;
+    }
+    if candidate.extension().is_none() {
+        for ext in [".exe", ".cmd", ".bat", ".com"] {
+            if dir.join(format!("{program}{ext}")).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_program_in_dir(dir: &Path, program: &str) -> bool {
+    dir.join(program).is_file()
+}

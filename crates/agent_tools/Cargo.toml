@@ -1,0 +1,34 @@
+[package]
+name = "agent_tools"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "intendo-agents"
+path = "src/main.rs"
+
+[dependencies]
+agent_hub_client.workspace = true
+agent_launch.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+hc_client.workspace = true
+log.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_json_lenient.workspace = true
+settings_json = { workspace = true, features = ["editing"] }
+smol.workspace = true
+tempfile.workspace = true
+toml_edit = { workspace = true, features = ["display"] }
+util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+agent_hub.workspace = true
+rustix = { workspace = true, features = ["event"] }

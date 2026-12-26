@@ -1,0 +1,152 @@
+//! The same way with real git and real folders. Only the agents are made up.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use agent_files::Home;
+
+use super::*;
+
+#[expect(clippy::disallowed_methods, reason = "a test has no executor to block")]
+fn git(folder: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(folder)
+        .args(arguments)
+        .output()
+        .expect("git");
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    said.trim().to_owned()
+}
+
+impl World {
+    /// Writes in the folder that this agent was started in.
+    fn writes_file(&self, name: &str, file: &str, content: &str) {
+        let launches = self.launches.iter().rev();
+        let mut launches = launches.filter(|(_, it)| it.name.as_deref() == Some(name));
+        let folder = launches.next().and_then(|(_, it)| it.directory.clone());
+        std::fs::write(folder.expect("a folder").join(file), content).expect("write");
+    }
+}
+
+/// A project with one commit, in `folder`.
+fn real_world(folder: &Path) -> (World, PathBuf) {
+    let project = folder.join("app");
+    std::fs::create_dir(&project).expect("project");
+    git(&project, &["init", "--initial-branch=main"]);
+    git(&project, &["config", "user.name", "Somebody"]);
+    git(&project, &["config", "user.email", "somebody@example.com"]);
+    std::fs::write(project.join("cart"), "empty\n").expect("write");
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-m", "Start"]);
+    let root = project.canonicalize().expect("root");
+    let repositories = Repositories::new(Home::at(folder.join("home")));
+    let world = World::at(root.to_str().expect("path"), Some(repositories));
+    (world, project)
+}
+
+#[test]
+fn two_branches_with_a_failing_check_and_a_conflict_end_up_in_a_clean_project() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+
+    let steps = vec![
+        writes("api", Some("test -f tested")),
+        writes("totals", None),
+    ];
+    let plan = world
+        .propose(vec![
+            branch("pr-1", true, steps),
+            branch("pr-2", false, vec![writes("docs", None)]),
+        ])
+        .expect("propose");
+    world.approve(plan);
+
+    world.writes_file("pr-1-api", "cart", "items\n");
+    world
+        .finish("pr-1-api", "Added items", None)
+        .expect("finish");
+    assert_eq!(world.step_state(plan, "pr-1", "api"), StepState::Working);
+    world.writes_file("pr-1-api", "tested", "yes\n");
+    world
+        .finish("pr-1-api", "Added a test", None)
+        .expect("finish");
+    assert!(matches!(
+        world.step_state(plan, "pr-1", "api"),
+        StepState::Done { .. }
+    ));
+
+    world.writes_file("pr-1-totals", "cart", "totals\n");
+    world
+        .finish("pr-1-totals", "Added totals", None)
+        .expect("finish");
+    assert_eq!(world.step_state(plan, "pr-1", "totals"), StepState::Working);
+    let told = world.typed.iter().any(|(_, text)| text.contains("cart"));
+    assert!(told, "{:?}", world.typed);
+    world.writes_file("pr-1-totals", "cart", "items\ntotals\n");
+    world
+        .finish("pr-1-totals", "Kept both", None)
+        .expect("finish");
+    world
+        .finish("pr-1", "The cart works", None)
+        .expect("finish");
+
+    world.writes_file("pr-2-docs", "notes", "How to use it\n");
+    world
+        .finish("pr-2-docs", "Wrote them", None)
+        .expect("finish");
+
+    world.merge(plan, "pr-1").expect("merge pr-1");
+    world.merge(plan, "pr-2").expect("merge pr-2");
+
+    assert_eq!(world.core.plan(plan).expect("plan").state, PlanState::Done);
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).expect("read");
+    assert_eq!(read("cart"), "items\ntotals\n");
+    assert_eq!(read("notes"), "How to use it\n");
+    assert_eq!(git(&project, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&project, &["branch", "--format=%(refname:short)"]),
+        "main"
+    );
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+    let log = git(&project, &["log", "--format=%s"]);
+    for title in ["Do api", "Do totals", "Do docs"] {
+        assert_eq!(
+            log.lines().filter(|line| *line == title).count(),
+            1,
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_a_replaced_hub_never_heard_of_goes_when_the_next_one_starts() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    world.holds = |job| matches!(job, Job::StartStep { .. });
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![writes("api", None)])])
+        .expect("propose");
+    world.approve(plan);
+    let held = world.jobs.last().cloned().expect("a job");
+    // Git makes the folder, and nobody hears of it.
+    world.do_job(&held).expect("a folder");
+    let decide = DecidePlan {
+        id: plan,
+        decision: Decision::Cancel,
+    };
+    world
+        .core
+        .decide_plan(&Caller::Editor, decide, world.now_ms)
+        .expect("cancel");
+    world.settle();
+    // The project, the branch and the step: nothing goes while git may be at work.
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 3);
+
+    world.replace_hub();
+    assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+}

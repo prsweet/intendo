@@ -1,0 +1,221 @@
+//! Merging a branch where it came from, by the user's own rules: their hooks run
+//! and their signature is on it.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use agent_hub_client::BranchPlace;
+use anyhow::{Context as _, Result, bail};
+use util::ResultExt as _;
+
+use crate::Merged;
+use crate::git::{Git, Joined, complaint, listed, reference};
+use crate::remove::remove_folder;
+use crate::start::names_like;
+
+/// How long a merge of the same branch that is under way may still take.
+const UNFINISHED_LIMIT: Duration = Duration::from_secs(60);
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+pub async fn merge(root: &Path, branch: &BranchPlace, message: &str) -> Result<Merged> {
+    let git = Git::with_our_rules(root);
+    let Some(work) = git.find_tip(&branch.git_branch).await? else {
+        // Both only go once the branch is merged, so this is a second time.
+        if !branch.folder.exists() {
+            return Ok(Merged::Done(None));
+        }
+        bail!("there is no git branch `{}` any more", branch.git_branch);
+    };
+    let unfinished_in = wait_for_the_same_merge(&git, branch, &work).await?;
+    let into = git.tip(&branch.into).await?;
+    if git.is_in(&work, &into).await? {
+        return Ok(Merged::Done(None));
+    }
+    if let Some(folder) = unfinished_in {
+        bail!(
+            "the merge of `{}` is still not finished in {}: finish or abort it first",
+            branch.git_branch,
+            folder.display()
+        );
+    }
+    let tree = match git.join(&into, &work).await? {
+        Joined::Tree(tree) => tree,
+        Joined::Conflict(files) => return Ok(Merged::Conflict(files)),
+    };
+    let checked_out = git
+        .worktrees()
+        .await?
+        .into_iter()
+        .find(|worktree| worktree.git_branch.as_ref() == Some(&branch.into));
+    match checked_out {
+        Some(worktree) => {
+            let folder = &worktree.folder;
+            ensure_not_in_the_way(folder, &into, &tree).await?;
+            merge_in(folder, branch, message).await?;
+        }
+        None => merge_aside(&git, branch, &into, message).await?,
+    }
+    Ok(Merged::Done(Some(git.tip(&branch.into).await?)))
+}
+
+/// Waits while this very merge is under way: the git of a program that has died
+/// goes on, for as long as the user's hooks take. Says where if it is not over.
+async fn wait_for_the_same_merge(
+    git: &Git<'_>,
+    branch: &BranchPlace,
+    work: &str,
+) -> Result<Option<PathBuf>> {
+    let worktrees = git.worktrees().await?;
+    let Some(worktree) = worktrees
+        .into_iter()
+        .find(|worktree| worktree.git_branch.as_ref() == Some(&branch.into))
+    else {
+        return Ok(None);
+    };
+    let there = Git::with_users_rules(&worktree.folder);
+    let deadline = Instant::now() + UNFINISHED_LIMIT;
+    while is_under_way(&there, branch, work).await? {
+        if Instant::now() >= deadline {
+            return Ok(Some(worktree.folder));
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the standalone hub has no GPUI executor"
+        )]
+        smol::Timer::after(LOOK_AGAIN).await;
+    }
+    Ok(None)
+}
+
+/// Git writes `MERGE_HEAD` only after the first of its hooks. Until then, all that
+/// shows is that exactly what this merge results in is staged.
+async fn is_under_way(there: &Git<'_>, branch: &BranchPlace, work: &str) -> Result<bool> {
+    if there.commit_of("MERGE_HEAD").await?.as_deref() == Some(work) {
+        return Ok(true);
+    }
+    let into = there.tip(&branch.into).await?;
+    if there.is_in(work, &into).await? {
+        return Ok(false);
+    }
+    let Joined::Tree(tree) = there.join(&into, work).await? else {
+        return Ok(false);
+    };
+    let is_staged = async |tree: &str| {
+        let same = ["diff-index", "--cached", "--quiet", tree];
+        there.is_so(same).await
+    };
+    Ok(!is_staged(&into).await? && is_staged(&tree).await?)
+}
+
+async fn merge_in(folder: &Path, branch: &BranchPlace, message: &str) -> Result<()> {
+    let git = Git::with_users_rules(folder);
+    let output = git
+        .output([
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "--no-edit",
+            "--no-autostash",
+            "-m",
+            message,
+            &reference(&branch.git_branch),
+        ])
+        .await?;
+    if !output.status.success() {
+        // A hook or the signature said no after everything was joined.
+        if git.is_merging().await? {
+            git.run(["merge", "--abort"]).await?;
+        }
+        bail!("git did not merge it: {}", complaint(&output));
+    }
+    Ok(())
+}
+
+/// Merges in a folder that is only there for this, as hooks need one. It is not on
+/// the git branch, so the user can check that out whatever happens here.
+async fn merge_aside(git: &Git<'_>, branch: &BranchPlace, into: &str, message: &str) -> Result<()> {
+    let beside = branch
+        .folder
+        .parent()
+        .context("the folder of the branch has nothing around it")?;
+    let folder = names_like("merge")
+        .map(|name| beside.join(format!(".{name}")))
+        .find(|folder| !folder.exists())
+        .context("there is no free name for a folder to merge in")?;
+    let arguments = ["worktree", "add", "--quiet", "--detach"].map(AsRef::as_ref);
+    git.run(
+        arguments
+            .into_iter()
+            .chain([folder.as_os_str(), into.as_ref()]),
+    )
+    .await?;
+    let merged = async {
+        merge_in(&folder, branch, message).await?;
+        let commit = Git::with_our_rules(&folder).head().await?;
+        // Git refuses this if the user has begun to work on it meanwhile.
+        git.run(["branch", "--quiet", "--force", &branch.into, &commit])
+            .await?;
+        anyhow::Ok(())
+    }
+    .await;
+    // Hooks may leave files there. That is no reason to call it not merged.
+    remove_folder(git, &folder).await.log_err();
+    merged
+}
+
+async fn ensure_not_in_the_way(folder: &Path, into: &str, tree: &str) -> Result<()> {
+    let git = Git::with_users_rules(folder);
+    if git.is_merging().await? {
+        bail!(
+            "another merge is not finished in {}: finish or abort it first",
+            folder.display()
+        );
+    }
+    let between = |filter: &str| {
+        let diff = ["diff", "--name-only", "--no-renames", "-z"].map(str::to_owned);
+        diff.into_iter().chain([
+            format!("--diff-filter={filter}"),
+            into.to_owned(),
+            tree.to_owned(),
+        ])
+    };
+    let changed = git.files(between("ad")).await?;
+    let added = git.files(between("A")).await?;
+    let removed = git.files(between("D")).await?;
+    let is_only_renamed = |file: &Path| {
+        let name = file.to_string_lossy().to_lowercase();
+        removed
+            .iter()
+            .any(|removed| removed.to_string_lossy().to_lowercase() == name)
+    };
+    // Git merges nothing while something is staged. A new file would also replace
+    // one that git ignores, without a word.
+    let mut in_the_way = git
+        .files(["diff", "--cached", "--name-only", "--no-renames", "-z"])
+        .await?;
+    let edited = git.files(["diff", "--name-only", "-z"]).await?;
+    in_the_way.extend(
+        edited
+            .into_iter()
+            .filter(|file| changed.contains(file) || removed.contains(file)),
+    );
+    in_the_way.extend(added.into_iter().filter(|file| {
+        let is_there = folder.join(file).symlink_metadata().is_ok();
+        is_there && !is_only_renamed(file)
+    }));
+    in_the_way.sort();
+    in_the_way.dedup();
+    if !in_the_way.is_empty() {
+        bail!(refusal(folder, &in_the_way));
+    }
+    Ok(())
+}
+
+fn refusal(folder: &Path, files: &[PathBuf]) -> String {
+    format!(
+        "nothing was merged, as these files in {} are not committed: {}. Commit them or put them \
+         away first",
+        folder.display(),
+        listed(files)
+    )
+}

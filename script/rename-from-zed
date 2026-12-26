@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Gives Zed's tree our names: in the text, and in the names of files and folders.
+
+    script/rename-from-zed [folder]
+
+Intendo is built on Zed and goes on merging from it. If its names were changed by hand,
+every merge would be thousands of conflicts. So this script changes them, always in the
+same way: for a merge it runs on Zed's tree first, and what is merged then has our names.
+
+It works on the files that git knows and on new ones that are not ignored. Running it again
+changes nothing. At the end it prints which old names are left, and formats the code.
+"""
+
+import collections
+import os
+import re
+import subprocess
+import sys
+
+# What becomes what. The first rule that fits wins. A name counts as a whole word or as a
+# part of an identifier: `ZedAgent`, `is_zed_link` and `AiZed`, but not `Serialized`.
+RENAMES = [
+    (r"\bdev\.zed\.(?=[A-Z])", "app.intendo."),  # ids of the app: ours is app.intendo.Intendo
+    (r"ZedIndustries\.Zed(?![a-z])", "Intendo"),  # the same on Windows
+    (r"(?<![A-Z])ZED(?![A-Z])", "INTENDO"),
+    (r"Zed(?![a-z])", "Intendo"),
+    (r"(?:(?<![A-Za-z])|(?<=\\[nrt]))zed(?![a-z])", "intendo"),
+]
+# "a Zed window" is "an Intendo window", also if the line ends between the two.
+ARTICLE_GAP = r"\s+(?:(?://[/!]?|#|\*)\s+)?[`\"'*_\[(.]*"
+ARTICLE = rf"\b[Aa](?={ARTICLE_GAP}(?:Zed|zed|ZED)(?![a-z]))"
+
+# What keeps its name, because it is somebody else's or because somebody else reads it.
+KEEP = [
+    # Zed's company, its people, its addresses, and what is published there.
+    r"(?:https?|ssh)://[^\s\"'`<>(){}\[\]$\\|,]*",
+    r"[Zz]ed[ _-][Ii]ndustries(?:/[\w.-]+)*",
+    r"zed-(?:extensions|zippy|community-bot)(?:/[\w.-]+)?|Zed (?:Zippy|team)\b",
+    r"[\w.+-]+@zed\.dev|(?:[\w-]+\.)*zed\.dev\b|zed\.cachix\.org",
+    r"(?:octocat|user\.tngl\.sh)/zed(?:\.git)?\b",
+    r"\bzed-deploy\b",  # the branch of its cargo-bundle that script/bundle-mac installs
+    # Its paid service, also under the name that this has in settings.
+    r"Zed(?:'s)?(?=[ -](?:AI|Pro|Business|VIP|Student|Free|[Cc]loud|LLM|account|billing|staff|hosted"
+    r"|Edit Predictions?|Predict\w*|CLA)\b)",
+    r"(?:zed_|Zed)(?:[Ff]ree|[Pp]ro|[Pp]ro_?[Tt]rial|[Tt]rial|[Bb]usiness|[Ss]tudent|[Vv]ip"
+    r"|[Pp]ay_?[Aa]s_?[Yy]ou_?[Gg]o)(?![A-Za-z])",
+    r"zed_dot_dev|ZedDotDev",
+    r"EditPredictionProvider::Zed\b|edit_predictions\.zed\b|(?<=\"provider\": )\"zed\"",
+    r"LanguageModelProviderName::new\(\"Zed\"\)",
+    # Its telemetry. We send none, and what is sent does not help Intendo.
+    r"(?<=Help improve )Zed|(?<=Help fix )Zed",
+    # What its servers read, and others that ask for the name of the program.
+    r"[Xx]-[Zz]ed-[\w-]+",
+    r"\"Zed(?:-Server)?/(?=\{)",
+    # What extensions are built against.
+    r"zed_(?:extension_api|glsl|html|proto|test_extension)\b",
+    r"(?<![\w:/])zed:(?=[a-z])",
+    r"\bzed::(?=extension\b)",
+    # Variables in the tasks of a project, which colleagues may open in Zed.
+    r"ZED_(?:FILE|FILENAME|RELATIVE_FILE|RELATIVE_DIR|DIRNAME|STEM|WORKTREE_ROOT|MAIN_GIT_WORKTREE"
+    r"|SYMBOL|RUNNABLE_SYMBOL|SELECTED_TEXT|LANGUAGE|ROW|COLUMN|PICK_PID|GIT_SHA|GIT_SHA_SHORT"
+    r"|GIT_REPOSITORY_NAME|GIT_REPOSITORY_PATH|GIT_REF|CUSTOM_(?!VARIABLE_NAME_PREFIX)\w*|UNKNOWN"
+    r"|VARIABLE|FOO|MISSING_\w+)(?!\w)",
+    r"(?<=[\"$])ZED_(?=\")|PYTHON_ACTIVE_ZED_TOOLCHAIN",
+    # Two actions that GPUI defines.
+    r"zed::(?=(?:NoAction|Unbind)\b)",
+    # What programs in a terminal look for.
+    r"ZED_TERM\b",
+    # Links from the web. Ours are `intendo://`.
+    r"zed://|x-scheme-handler/zed\b|(?<=osx_url_schemes = \[)\"zed\"|(?<=SCHEME: &str = )\"zed\"",
+    # The import from Zed.
+    r"ImportZedSettings|import_zed_\w+|ZedSettingsImported|zed_settings_imported|before-zed-import",
+    # Fonts of Zed that a user may have.
+    r"Zed (?:Plex )?(?:Mono|Sans)\b",
+    # Under these the app has stored something, and would not find it again.
+    r"(?<=AgentId::new\()\"Zed Agent\"|zed_git_banner_dismissed_at|zed_predict_data_collection_choice",
+    # What the remote server that we download says and hears (see intendo_update).
+    r"zed(?=InitialServerCapabilities|TextDocumentRegistrations)|(?<=\\0)zed(?=-dap-proxy-startup)",
+]
+
+# The same, but only in files whose path begins like this.
+KEEP_IN = {
+    # The server that runs on the other machine is still that of an earlier release (see
+    # REMOTE_SERVER_RELEASE), and reads this variable under this name.
+    r"crates/remote/src/transport/(?:ssh|docker|wsl)\.rs": r"ZED_GENERATE_MINIDUMPS",
+    # The release that the remote server comes from, and Zed's own releases beside ours.
+    r"crates/intendo_update/": r"zed-remote-server[\w.-]*|ZED_RELEASE_JSON|Zed\.dmg",
+    r"crates/intendo_migration/": r"\bZED\b",
+    # The setting `edit_predictions`, see "paid service" above.
+    r"crates/settings_content/src/language\.rs": r"^ +Zed,$|\bpub zed:",
+    r"crates/edit_prediction_ui/src/edit_prediction_button\.rs": r"\"zed\"",
+    r"crates/migrator/": r"\"zed\"",
+    r"assets/settings/default\.json": r"^    \"zed\": \{",
+    r"crates/settings_ui/src/pages/edit_prediction_provider_setup\.rs": r"^ +\.zed$",
+    # Links from the web.
+    r"crates/acp_thread/src/mention\.rs": r"\"zed\"(?= =>)",
+    r"crates/\w+/resources/windows/\w+\.iss": r"(?<=UrlScheme )\"zed\"",
+    # A container that a project describes, also for colleagues who use Zed.
+    r"crates/dev_container/": r"\"zed\"",
+    # GitHub, OpenAI, OpenRouter and Zed's telemetry know the program under this name.
+    r"crates/copilot/src/copilot\.rs": r"(?<=name: )\"zed(?:-copilot)?\"",
+    r"crates/openai_subscribed/": r"\"zed\"",
+    r"crates/open_router/": r"\"Zed\"",
+    r"crates/client/src/telemetry\.rs": r"\"zed\"",
+}
+
+# Our own files. Where they say "Zed" in a sentence they mean Zed, and so do our comments
+# in Zed's files, which say `INTENDO:`.
+OURS = (
+    r"\.github/|docs/intendo/|crates/(?:intendo_\w+|citations|markdown_live_preview|pdf_viewer)/"
+    r"|crates/agent_ui/src/(?:intendo_|agent_panel/herdr)"
+)
+ZED_IN_A_SENTENCE = re.compile(r"\bZed\b(?![-.][\w$])")
+
+# Files that stay as they are.
+KEEP_FILES = [
+    r"legal/|script/terms/|assets/licenses|(?:.*/)?LICENSE",  # the law asks for these
+    r"docs/|crates/docs_preprocessor/",  # Zed's manual, and our pages about being built on Zed
+    r"CLAUDE\.md|README\.md|\.claude/skills/sync-upstream/",  # the same
+    r"crates/extension_api/|extensions/",  # what Zed publishes for extensions
+    r"crates/git_hosting_providers/",  # its tests read the addresses of Zed's repository
+    r"script/install\.sh|script/rename-from-zed",  # one installs Zed, the other is this one
+    # What runs only in Zed's organisation on GitHub, with its machines and accounts.
+    r"\.github/(?!ISSUE_TEMPLATE/|workflows/intendo-)",
+    r"tooling/(?:compliance|crates_io_client)/|tooling/xtask/src/tasks/(?:workflow|gpui|compliance)",
+    r"script/(?:github-|update_top_ranking_issues/|danger/)",
+]
+
+
+def git(folder, *arguments):
+    return subprocess.check_output(["git", *arguments], cwd=folder).decode()
+
+
+def files_in(folder):
+    names = set(git(folder, "ls-files", "-coz", "--exclude-standard").split("\0"))
+    return sorted(name for name in names if name and is_file(os.path.join(folder, name)))
+
+
+def is_file(path):
+    return os.path.islink(path) or os.path.isfile(path)
+
+
+STAYS = re.compile("|".join(KEEP_FILES))
+# Not a word of a licence changes, but it belongs beside the code it is for.
+MOVES_WITH_ITS_CRATE = re.compile(r"crates/[^/]+/LICENSE")
+
+
+def read_all(folder, names):
+    """The texts of the files that may change. Links and what is not text are left out."""
+    texts = {}
+    for name in names:
+        path = os.path.join(folder, name)
+        if STAYS.match(name) or os.path.islink(path):
+            continue
+        with open(path, "rb") as file:
+            content = file.read()
+        try:
+            if b"\0" not in content:
+                texts[name] = content.decode()
+        except UnicodeDecodeError:
+            pass
+    return texts
+
+
+COMMENT = re.compile(r"[ \t]*(?://|#|;|--)")
+
+
+def our_comments(text):
+    """Where our comments in Zed's files are, and the lines that end with one of them.
+
+    A comment is all the lines of it. A line of code whose own comment says `INTENDO:`
+    stays as it is written.
+    """
+    comments, lines = [], []
+    if "INTENDO:" not in text:
+        return comments, lines
+    start, end, is_ours = 0, 0, False
+    for line in text.splitlines(keepends=True):
+        if not COMMENT.match(line):
+            if is_ours:
+                comments.append((start, end))
+            if "INTENDO:" in line:
+                lines.append((end, end + len(line)))
+            start, is_ours = end + len(line), False
+        elif "INTENDO:" in line:
+            is_ours = True
+        end += len(line)
+    if is_ours:
+        comments.append((start, end))
+    return comments, lines
+
+
+class Rules:
+    def __init__(self, dependencies):
+        self.keep = KEEP + [re.escape(name) + r"\b" for name in dependencies]
+        self.keep.append(r"(?<=\d-)zed\b")  # versions of these dependencies, such as 0.12.15-zed
+        self.patterns = {}
+
+    def pattern(self, name):
+        special = tuple(rule for start, rule in KEEP_IN.items() if re.match(start, name))
+        if special not in self.patterns:
+            keep = "|".join([*special, *self.keep])
+            renames = "|".join(f"(?P<r{i}>{old})" for i, (old, _) in enumerate(RENAMES))
+            self.patterns[special] = re.compile(
+                f"(?P<keep>{keep})|(?P<article>{ARTICLE})|{renames}", re.MULTILINE
+            )
+        return self.patterns[special]
+
+    def apply(self, text, name):
+        pattern = self.pattern(name)
+        comments, lines = our_comments(text)
+        if re.match(OURS, name):
+            comments = [(0, len(text))]
+
+        def stays(match):
+            inside = lambda spans: any(start <= match.start() < end for start, end in spans)
+            return (
+                match.lastgroup == "keep"
+                or inside(lines)
+                or (ZED_IN_A_SENTENCE.match(text, match.start()) and inside(comments))
+            )
+
+        def replacement(match):
+            if stays(match):
+                return match[0]
+            if match.lastgroup == "article":
+                gap = re.compile(ARTICLE_GAP).match(text, match.end())
+                following = pattern.match(text, gap.end())
+                return match[0] + ("n" if following and not stays(following) else "")
+            return RENAMES[int(match.lastgroup[1:])][1]
+
+        return pattern.sub(replacement, text)
+
+
+def sort_lock_file(text):
+    """Cargo sorts the packages by name, and also what each of them needs."""
+    head, *packages = re.split(r"(?m)^(?=\[\[package\]\]$)", text)
+
+    def key(package):
+        field = lambda name: (re.search(rf'(?m)^{name} = "(.*)"$', package) or ["", ""])[1]
+        version = re.match(r"(\d+)\.(\d+)\.(\d+)", field("version"))
+        return field("name"), tuple(map(int, version.groups())), field("source")
+
+    sort_needs = lambda match: "\n".join(sorted(match[0].split("\n")))
+    packages = [
+        re.sub(r"(?s)(?<=dependencies = \[\n).*?(?=\n\])", sort_needs, package.rstrip("\n"))
+        for package in packages
+    ]
+    return head + "\n\n".join(sorted(packages, key=key)) + "\n"
+
+
+def refuse_taken_names(texts, new_texts, moves, names):
+    """Two things must not get the same name."""
+    taken = [new for new in moves.values() if new in names]
+    # Later runs find the new names everywhere, so only the first one can tell.
+    if "crates/zed/Cargo.toml" in names:
+        count = lambda text: collections.Counter(re.findall(r"(?:\\[nrt])?(\w+)", text))
+        before, added = collections.Counter(), collections.Counter()
+        for name, text in texts.items():
+            before.update(count(text))
+            if name in new_texts:
+                added.update(count(new_texts[name]) - count(text))
+        taken += [
+            word for word in added
+            if word in before and "intendo" in word.lower() and word.lower() != "intendo"
+        ]
+    if taken:
+        sys.exit("These names exist already. Rename ours first:\n  " + "\n  ".join(sorted(taken)))
+
+
+def move(folder, moves):
+    for old, new in moves.items():
+        os.makedirs(os.path.dirname(os.path.join(folder, new)), exist_ok=True)
+        os.rename(os.path.join(folder, old), os.path.join(folder, new))
+        emptied = os.path.dirname(os.path.join(folder, old))
+        while not os.listdir(emptied):
+            os.rmdir(emptied)
+            emptied = os.path.dirname(emptied)
+
+
+def print_what_is_left(texts):
+    old_name = re.compile(
+        r"https?://[\w.-]+(?:/[\w.-]+)?|[\w.@/-]*(?:(?<![A-Za-z])zed|Zed|(?<![A-Z])ZED|[Ss]uzuri|SUZURI)[\w@-]*"
+    )
+    left = collections.Counter()
+    for text in texts.values():
+        for word in old_name.findall(text):
+            if re.search(r"(?<![a-z])zed|Zed|ZED|suzuri", word, re.IGNORECASE if "uzuri" in word else 0):
+                left[word] += 1
+    for word, count in sorted(left.items(), key=lambda item: (-item[1], item[0])):
+        print(f"{count:6} {word}")
+
+
+def main():
+    folder = git(sys.argv[1] if len(sys.argv) > 1 else ".", "rev-parse", "--show-toplevel").strip()
+    names = files_in(folder)
+    texts = read_all(folder, names)
+    packages = re.findall(r'(?m)^name = "(.*)"\nversion = .*\nsource = ', texts.get("Cargo.lock", ""))
+    rules = Rules(sorted({name for name in packages if re.search(r"(?<![a-z])zed(?![a-z])", name)}))
+
+    new_texts = {}
+    for name, text in texts.items():
+        new_text = rules.apply(text, name) if re.search("zed", text, re.IGNORECASE) else text
+        if new_text != text:
+            new_texts[name] = sort_lock_file(new_text) if name == "Cargo.lock" else new_text
+    # A path is not a sentence, so what stays in our sentences does not stay in it.
+    may_move = lambda name: not STAYS.match(name) or MOVES_WITH_ITS_CRATE.match(name)
+    moves = {name: rules.apply(name, "") for name in names if may_move(name)}
+    moves = {old: new for old, new in moves.items() if old != new}
+    refuse_taken_names(texts, new_texts, moves, set(names))
+
+    for name, text in new_texts.items():
+        with open(os.path.join(folder, name), "w", newline="") as file:
+            file.write(text)
+    move(folder, moves)
+    print(f"{len(new_texts)} files changed, {len(moves)} moved. These old names are left:")
+    print_what_is_left({**texts, **new_texts})
+    sys.stdout.flush()
+    sys.exit(subprocess.call(["cargo", "fmt", "--all"], cwd=folder))
+
+
+if __name__ == "__main__":
+    main()

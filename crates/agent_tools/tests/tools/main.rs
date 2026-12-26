@@ -1,0 +1,331 @@
+//! The program as a CLI runs it, with a hub that only does what the test says.
+#![cfg(unix)]
+
+mod fake_hub;
+mod mcp_client;
+mod trials;
+
+use std::io::Write as _;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime};
+
+use agent_hub_client::{
+    AskPermission, BranchId, Change, Finish, InstalledCli, OWN_TOOLS, PlanId, ProjectChange,
+    ProjectState, ProposePlan, ROLE_VARIABLE, RULES_VARIABLE, Role, SavedAgent, Seat, StepId, Tool,
+    Verdict,
+};
+use fake_hub::FakeHub;
+use mcp_client::{McpClient, PROGRAM, program, program_at};
+use serde_json::{Value, json};
+
+fn saved(name: &str) -> SavedAgent {
+    SavedAgent {
+        name: name.into(),
+        cli: Some("claude".into()),
+        ..SavedAgent::default()
+    }
+}
+
+fn project() -> ProjectState {
+    ProjectState {
+        project: "shop".into(),
+        clis: vec![InstalledCli {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            roles: vec![
+                Role::BranchManager,
+                Role::Writer,
+                Role::Reviewer,
+                Role::Reader,
+            ],
+            ..InstalledCli::default()
+        }],
+        saved: vec![saved("maker")],
+        ..ProjectState::default()
+    }
+}
+
+fn seat_of_an_employee() -> Seat {
+    Seat::Employee {
+        plan: PlanId(1),
+        branch: BranchId("typo".into()),
+        step: StepId("review".into()),
+    }
+}
+
+fn tools(hub: &FakeHub, role: Option<Role>) -> McpClient {
+    McpClient::start(hub.set_up(program(), role))
+}
+
+fn plan_with(agent: &str) -> Value {
+    json!({
+        "title": "Fix the typo",
+        "why_this_team": "A typo needs one agent",
+        "branches": [{
+            "id": "typo", "title": "Typo", "goal": "README is right",
+            "steps": [{
+                "id": "fix", "title": "Fix it", "task": "Fix the typo in README",
+                "agent": { "name": agent }, "does": "write",
+            }],
+        }],
+    })
+}
+
+#[test]
+fn everybody_gets_the_tools_of_their_role_and_no_others() {
+    let hub = FakeHub::start(project(), None);
+    let roles = [
+        None,
+        Some(Role::ProjectManager),
+        Some(Role::BranchManager),
+        Some(Role::Writer),
+        Some(Role::Reviewer),
+        Some(Role::Reader),
+    ];
+    for role in roles {
+        let expected = role.map_or(OWN_TOOLS, Role::tools);
+        let expected: Vec<_> = expected.iter().map(|tool| tool.name()).collect();
+        let listed = tools(&hub, role).call("tools/list", json!({}));
+        let listed = listed["result"]["tools"].as_array().expect("the tools");
+        let listed: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
+        assert_eq!(listed, expected, "{role:?}");
+    }
+}
+
+#[test]
+fn a_plan_with_a_mistake_never_reaches_the_hub_and_the_right_one_does() {
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    let mut manager = tools(&hub, Some(Role::ProjectManager));
+
+    let (refusal, is_error) = manager.call_tool(Tool::ProposePlan.name(), plan_with("nobody"));
+    assert!(is_error);
+    assert!(
+        refusal.contains("branches[0].steps[0].agent") && refusal.contains("maker"),
+        "{refusal}"
+    );
+    assert!(hub.calls::<ProposePlan>().is_empty());
+
+    let (answer, is_error) = manager.call_tool(Tool::ProposePlan.name(), plan_with("maker"));
+    assert!(!is_error, "{answer}");
+    assert!(answer.contains("plan 1"), "{answer}");
+    assert!(answer.contains("End your turn"), "{answer}");
+    let proposed = hub.calls::<ProposePlan>();
+    assert_eq!(proposed.len(), 1);
+    assert_eq!(proposed[0].title, "Fix the typo");
+}
+
+#[test]
+fn what_the_hub_refuses_is_told_as_it_is() {
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    hub.refuse_next_plan("the branches wait for each other");
+    let mut manager = tools(&hub, Some(Role::ProjectManager));
+    let refused = manager.call_tool(Tool::ProposePlan.name(), plan_with("maker"));
+    assert_eq!(
+        refused,
+        ("the branches wait for each other".to_owned(), true)
+    );
+}
+
+#[test]
+fn what_the_user_did_is_told_once_in_front_of_the_next_answer_about_a_plan() {
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    let mut manager = tools(&hub, Some(Role::ProjectManager));
+    hub.user_did("The user merged `typo`.");
+    hub.refuse_next_plan("the branches wait for each other");
+    let (refusal, _) = manager.call_tool(Tool::ProposePlan.name(), plan_with("maker"));
+    assert!(!refusal.contains("merged"), "{refusal}");
+
+    let (answer, _) = manager.call_tool(Tool::ProposePlan.name(), plan_with("maker"));
+    assert!(
+        answer.starts_with("The user merged `typo`.\n\nThis is plan 1."),
+        "{answer}"
+    );
+
+    hub.user_did("The user discarded `typo`.");
+    let (report, _) = manager.call_tool(Tool::CheckPlan.name(), json!({}));
+    assert!(report.starts_with("The user discarded `typo`."), "{report}");
+    let (report, _) = manager.call_tool(Tool::CheckPlan.name(), json!({}));
+    assert!(!report.contains("discarded"), "{report}");
+}
+
+#[test]
+fn a_reviewer_hands_in_a_verdict() {
+    let hub = FakeHub::start(project(), Some(seat_of_an_employee()));
+    let mut reviewer = tools(&hub, Some(Role::Reviewer));
+
+    let (refusal, is_error) = reviewer.call_tool(Tool::Finish.name(), json!({ "answer": "Bad" }));
+    assert!(is_error);
+    assert!(refusal.contains("verdict"), "{refusal}");
+    reviewer.call_tool(
+        Tool::Finish.name(),
+        json!({ "answer": "README:3 is still wrong", "verdict": "needs_changes" }),
+    );
+    assert_eq!(
+        hub.calls::<Finish>(),
+        [Finish {
+            answer: "README:3 is still wrong".into(),
+            verdict: Some(Verdict::NeedsChanges),
+        }]
+    );
+}
+
+#[test]
+fn the_tools_only_change_when_what_can_be_chosen_did() {
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    let mut manager = tools(&hub, Some(Role::ProjectManager));
+    let before = manager.call("tools/list", json!({}));
+
+    let change = |change| ProjectChange {
+        project: "shop".into(),
+        change,
+    };
+    hub.change(change(Change::Agents { agents: Vec::new() }));
+    hub.change(change(Change::Saved {
+        saved: vec![saved("maker"), saved("checker")],
+        teams: Vec::new(),
+        problems: Vec::new(),
+    }));
+    manager.wait_notification("notifications/tools/list_changed");
+    let after = manager.call("tools/list", json!({}));
+    assert!(!before.to_string().contains("checker"));
+    assert!(after.to_string().contains("checker"));
+    // Who runs is nothing that can be chosen.
+    assert_eq!(manager.notifications, [Value::Null; 0]);
+}
+
+#[test]
+fn an_update_goes_on_with_the_cli_that_started_the_former_version() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("intendo-agents");
+    let install = |days: u64| {
+        let new = folder.path().join("new");
+        std::fs::copy(PROGRAM, &new).expect("copy the program");
+        let built = SystemTime::UNIX_EPOCH + Duration::from_secs(days * 24 * 60 * 60);
+        let opened = std::fs::File::options().append(true).open(&new);
+        opened.expect("open").set_modified(built).expect("date it");
+        std::fs::rename(&new, &file).expect("replace the program");
+    };
+    install(20_000);
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    let command = hub.set_up(program_at(&file), Some(Role::ProjectManager));
+    let mut manager = McpClient::start(command);
+    let before = manager.call("tools/list", json!({}));
+
+    install(20_001);
+    let after = manager.call("tools/list", json!({}));
+    assert_eq!(before["result"], after["result"]);
+    manager.wait_notification("notifications/tools/list_changed");
+    assert_eq!(manager.notifications, [Value::Null; 0]);
+    let (answer, is_error) = manager.call_tool(Tool::ProposePlan.name(), plan_with("maker"));
+    assert!(!is_error, "{answer}");
+}
+
+#[test]
+fn a_role_that_does_not_exist_gets_no_tools() {
+    let hub = FakeHub::start(project(), None);
+    let mut command = hub.set_up(program(), None);
+    command.env(ROLE_VARIABLE, "king");
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let answer = answer_to(command, &format!("{hello}\n"));
+    let answer: Value = serde_json::from_slice(&answer.stdout).expect("one answer");
+    let error = answer["error"]["message"].as_str().expect("an error");
+    assert!(error.contains("king"), "{error}");
+}
+
+#[test]
+fn an_agent_whose_cli_forgets_its_rules_is_told_where_they_are() {
+    let hub = FakeHub::start(project(), None);
+    let rules = "/home/me/.local/share/intendo-agents/hub-0597e3d3b041713d/sessions/1798226002071/\
+                 instructions-again.md";
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+    let told = |rules: Option<&str>| {
+        let mut command = hub.set_up(program(), Some(Role::ProjectManager));
+        command.env_remove(RULES_VARIABLE);
+        command.envs(rules.map(|rules| (RULES_VARIABLE, rules)));
+        let answer = answer_to(command, &format!("{hello}\n"));
+        let answer: Value = serde_json::from_slice(&answer.stdout).expect("one answer");
+        answer["result"]["instructions"].as_str().map(str::to_owned)
+    };
+    assert_eq!(told(None), None);
+    let told = told(Some(rules)).expect("where its rules are");
+    assert!(
+        told.contains("project manager") && told.contains(rules),
+        "{told}"
+    );
+    // All that Codex shows of it.
+    assert!(told.len() <= 250, "{} characters", told.len());
+}
+
+fn ask_hook(hub: &FakeHub, role: Role, cli: &str, question: &str) -> Output {
+    let mut command = hub.set_up(program(), Some(role));
+    command.args(["hook", cli]);
+    answer_to(command, question)
+}
+
+// The test waits for a program that ends by itself.
+#[allow(clippy::disallowed_methods)]
+fn answer_to(mut command: Command, question: &str) -> Output {
+    let mut hook = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the hook");
+    let mut input = hook.stdin.take().expect("its input");
+    // It may have refused before it read anything.
+    if let Err(error) = input.write_all(question.as_bytes()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    drop(input);
+    hook.wait_with_output().expect("wait for the hook")
+}
+
+#[test]
+fn a_question_that_nobody_understands_is_never_allowed() {
+    let hub = FakeHub::start(project(), Some(seat_of_an_employee()));
+    hub.answer_permissions(Some(true));
+    for (cli, question) in [
+        ("claude", ""),
+        ("claude", "not json"),
+        ("claude", "{}"),
+        ("agy", "[]"),
+        ("nothing-like-it", "{}"),
+    ] {
+        let answer = ask_hook(&hub, Role::Writer, cli, question);
+        let said = String::from_utf8_lossy(&answer.stdout).to_lowercase();
+        assert!(!said.contains("allow"), "{cli} {question:?}: {said}");
+    }
+    assert!(hub.calls::<AskPermission>().is_empty());
+}
+
+#[test]
+fn a_command_is_the_users_to_decide() {
+    let question = json!({
+        "session_id": "s",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash",
+        "tool_input": { "command": "cargo publish" },
+    });
+    for (decision, expected) in [
+        (Some(true), Some("allow")),
+        (Some(false), Some("deny")),
+        // Claude then asks in its terminal.
+        (None, None),
+    ] {
+        let hub = FakeHub::start(project(), Some(seat_of_an_employee()));
+        hub.answer_permissions(decision);
+        let answer = ask_hook(&hub, Role::Writer, "claude", &question.to_string());
+        assert!(answer.status.success());
+        let asked = hub.calls::<AskPermission>();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].tool, "Bash");
+        assert!(asked[0].detail.contains("cargo publish"));
+        let said = String::from_utf8_lossy(&answer.stdout);
+        let said = serde_json::from_str::<Value>(&said).ok();
+        let said = said.and_then(|said| {
+            let decision = &said["hookSpecificOutput"]["decision"]["behavior"];
+            decision.as_str().map(str::to_owned)
+        });
+        assert_eq!(said.as_deref(), expected, "{decision:?}");
+    }
+}

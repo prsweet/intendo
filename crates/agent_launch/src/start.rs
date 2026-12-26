@@ -1,0 +1,231 @@
+//! How a command line agent is started in Intendo: with our tools, its standing
+//! instructions, and only what its role may do. One recipe for each CLI.
+//! Everything is for this one session, so none of the user's settings change.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use agent_hub_client::{OWN_TOOLS, ROLE_VARIABLE, Role};
+use anyhow::{Context as _, Result, bail};
+
+use crate::AgentCli;
+use crate::shell::command_line;
+
+#[derive(Clone, Debug)]
+pub struct Assignment<'a> {
+    pub cli: &'static AgentCli,
+    /// The CLI's own choice if unset.
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// `None` for an agent of the user's own that is not a saved one. It gets
+    /// our tools and is otherwise as the user has set it up.
+    pub role: Option<Role>,
+    /// Its standing instructions: the rules of its role, who it is and what it
+    /// remembers. Empty without a role.
+    pub instructions: &'a str,
+    /// What it begins with.
+    pub message: Option<&'a str>,
+    /// Where it works.
+    pub folder: &'a Path,
+    /// The project that `folder` belongs to, as the user opened it.
+    pub project: &'a Path,
+    /// Where the folders of the project's branches are.
+    pub worktrees: Option<&'a Path>,
+    /// A folder of its own for the files that the CLI is pointed to. It exists
+    /// for as long as the agent runs.
+    pub session: &'a Path,
+    pub tools: &'a ToolServer,
+}
+
+/// How our tools are started. The same program answers the CLI's hooks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolServer {
+    pub program: PathBuf,
+    pub environment: BTreeMap<String, String>,
+}
+
+/// A command line, and the files it needs before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// For the user's shell.
+    pub line: String,
+    pub files: Vec<(PathBuf, String)>,
+    /// Whether the line already says what it begins with. If not, it has to be
+    /// typed once the agent is ready.
+    pub has_message: bool,
+}
+
+/// Whether this CLI can be kept from doing more than `role` allows. One that can't
+/// is not offered for it.
+pub fn is_suited(cli: &AgentCli, role: Role) -> bool {
+    cli.recipe.is_suited(role)
+}
+
+pub fn start(assignment: &Assignment) -> Result<Start> {
+    let cli = assignment.cli;
+    if let Some(role) = assignment.role
+        && !is_suited(cli, role)
+    {
+        bail!(
+            "{} can't be held to what a {} may do",
+            cli.name,
+            role.id().replace('-', " ")
+        );
+    }
+    cli.recipe
+        .start(assignment)
+        .with_context(|| format!("setting up {}", cli.name))
+}
+
+/// The folders outside its own that a manager reads and never changes: a
+/// project manager those of all branches, a branch manager that of its branch
+/// and the branch's steps.
+pub(crate) fn branch_folders(assignment: &Assignment) -> Option<PathBuf> {
+    let folders = match assignment.role? {
+        Role::ProjectManager => assignment.worktrees?,
+        // Its own folder is the branch's, and those of the steps are beside it.
+        Role::BranchManager => assignment.folder.parent()?,
+        _ => return None,
+    };
+    // The CLIs compare real paths. Before the first branch there is no folder.
+    let real = folders.ancestors().find_map(|ancestor| {
+        let rest = folders.strip_prefix(ancestor).ok()?;
+        Some(ancestor.canonicalize().ok()?.join(rest))
+    });
+    Some(real.unwrap_or_else(|| folders.to_owned()))
+}
+
+/// The instructions of the role, and where the folders are that it may read.
+pub(crate) fn instructions(assignment: &Assignment) -> String {
+    let mut instructions = assignment.instructions.to_owned();
+    if let Some(folders) = branch_folders(assignment) {
+        let whose = if assignment.role == Some(Role::ProjectManager) {
+            "The folders of the branches and their steps"
+        } else {
+            "The folders of your branch and its steps"
+        };
+        instructions.push_str(&format!(
+            "\n\n{whose} are in `{}`. You may read the files there, and never change them.\n",
+            folders.display()
+        ));
+    }
+    instructions
+}
+
+/// The instructions once more, for an old conversation that the user opens in this
+/// agent. The CLIs keep the instructions that it began with and drop ours.
+pub(crate) fn instructions_again(instructions: &str) -> String {
+    format!(
+        "This conversation was opened again in Intendo. The rules below hold from now on, also \
+         where you worked differently in it before. Tools that you used before may be missing. \
+         That is on purpose, so don't look for a way around it.\n\n{instructions}"
+    )
+}
+
+/// What our tools and the hook are started with.
+pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
+    let mut environment = assignment.tools.environment.clone();
+    if let Some(role) = assignment.role {
+        environment.insert(ROLE_VARIABLE.to_owned(), role.id().to_owned());
+    }
+    environment
+}
+
+pub(crate) fn tool_names(role: Option<Role>) -> impl Iterator<Item = &'static str> {
+    role.map_or(OWN_TOOLS, Role::tools)
+        .iter()
+        .map(|tool| tool.name())
+}
+
+/// The line that runs our program as the hook of `cli`, in words for a shell.
+pub(crate) fn hook_command(assignment: &Assignment) -> Result<String> {
+    let program = path_text(&assignment.tools.program)?;
+    let mut words = vec!["env".to_owned()];
+    words.extend(
+        environment(assignment)
+            .iter()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    words.extend([program, "hook".to_owned(), assignment.cli.id.to_owned()]);
+    Ok(command_line(words.iter().map(String::as_str)))
+}
+
+pub(crate) fn path_text(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .with_context(|| format!("the path {} is not text", path.display()))
+}
+
+/// Where git keeps what belongs to `folder`: for a worktree its own directory
+/// and the one it shares with the project. Empty outside git.
+pub(crate) fn git_directories(folder: &Path) -> Vec<PathBuf> {
+    let Some(entry) = folder
+        .ancestors()
+        .map(|ancestor| ancestor.join(".git"))
+        .find(|entry| entry.exists())
+    else {
+        return Vec::new();
+    };
+    if entry.is_dir() {
+        return vec![entry];
+    }
+    let resolve = |base: &Path, file: &Path, prefix: &str| {
+        let text = std::fs::read_to_string(file).ok()?;
+        let path = base.join(text.trim().strip_prefix(prefix)?);
+        Some(path.canonicalize().unwrap_or(path))
+    };
+    let Some(own) = entry
+        .parent()
+        .and_then(|parent| resolve(parent, &entry, "gitdir: "))
+    else {
+        return vec![entry];
+    };
+    let shared = resolve(&own, &own.join("commondir"), "");
+    std::iter::once(own).chain(shared).collect()
+}
+
+/// For a CLI that can only be told a model and what it begins with.
+pub(crate) fn plain_start(
+    assignment: &Assignment,
+    model_flag: Option<&str>,
+    effort_flag: Option<&str>,
+    message: PlainMessage,
+) -> Start {
+    let mut words = vec![assignment.cli.program];
+    if let (Some(flag), Some(model)) = (model_flag, assignment.model) {
+        words.extend([flag, model]);
+    }
+    if let (Some(flag), Some(effort)) = (effort_flag, assignment.effort) {
+        words.extend([flag, effort]);
+    }
+    let has_message = match (message, assignment.message) {
+        (PlainMessage::Last, Some(text)) => {
+            words.extend(["--", text]);
+            true
+        }
+        // Without a way to end its flags, these would be read as something else.
+        (PlainMessage::Bare, Some(text)) if !text.starts_with(['-', '@']) => {
+            words.push(text);
+            true
+        }
+        (PlainMessage::After(flag), Some(text)) => {
+            words.extend([flag, text]);
+            true
+        }
+        _ => false,
+    };
+    Start {
+        line: command_line(words),
+        files: Vec::new(),
+        has_message,
+    }
+}
+
+/// Where a plain CLI takes its first message.
+pub(crate) enum PlainMessage {
+    Last,
+    /// Last, by a CLI that knows no `--`.
+    Bare,
+    After(&'static str),
+    Nowhere,
+}

@@ -1,0 +1,21 @@
+// Intendo keymap
+//
+// For information on binding keys, see the Intendo
+// documentation: https://zed.dev/docs/key-bindings
+//
+// To see the default key bindings run `intendo: open default keymap`
+// from the command palette.
+[
+  {
+    "context": "Workspace",
+    "bindings": {
+      // "shift shift": "file_finder::Toggle"
+    },
+  },
+  {
+    "context": "Editor && vim_mode == insert",
+    "bindings": {
+      // "j k": "vim::NormalBefore"
+    },
+  },
+]

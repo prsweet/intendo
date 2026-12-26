@@ -1,0 +1,30 @@
+[package]
+name = "agent_hub_store"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/agent_hub_store.rs"
+doctest = false
+
+[features]
+test-support = []
+
+[dependencies]
+agent_hub_client.workspace = true
+anyhow.workspace = true
+collections.workspace = true
+futures.workspace = true
+gpui.workspace = true
+hc_terminal.workspace = true
+log.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+hc_terminal = { workspace = true, features = ["test-support"] }

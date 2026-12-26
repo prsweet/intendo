@@ -1,0 +1,75 @@
+# Design
+
+The agents are the noisy part. The app around them is calm.
+
+## Layout
+
+- **One thing leads each view.** In Manager it is the project manager's terminal. The chart opens
+  beside it when there is a plan, and takes no room when there is none.
+- **Two views, one switch.** `Manager | Swarm` sits at the top left of the panel, always in the same
+  place. In Swarm the branches follow it as tabs, and "Your agents" is the last.
+- **A branch's page** has its employees side by side, filled in by itself as they start and end, and
+  its manager in a panel on the right, 360 px wide and resizable. Above that manager is how the
+  branch stands and what can be done with it.
+- **The user's own terminals of a branch** are tiles on its page, beside the employees. They stay when
+  everybody is done, and are closed only by the user, or after a question when the branch is merged.
+- **Never an empty terminal.** A page without an agent says why, and offers the one thing to do next.
+- **What needs the user** is a card at the bottom of the panel in every view: which agent, what it
+  wants, a way to answer. The oldest first, three at most and then "2 more".
+- **The sidebar says what is going on**: who, and under it in the agent's own words what it does.
+  Branches, not every single agent.
+- It works at 900 px wide: the chart goes over the terminal instead of beside it. Where there is room
+  for both, the user drags the edge between them, and a double click gives it back its usual place.
+
+## The chart
+
+- From left to right: the project manager, the branches, their steps. A line for every "comes first".
+- **One sentence above it says what goes on**, for somebody who does not know the chart: "reviewer is
+  reviewing writer's changes. Nothing for you to do yet." What needs the user comes first.
+- Cards are numbered as they are read, "Branch 1" and "2 Review", so that a sentence can name them.
+- A branch is a card with its title, who leads it and what it waits for. A branch whose manager has yet
+  to plan says so. What is not needed to follow the plan, such as how many work at once, is in the details.
+- A step shows its title, who does it on which model, and how it stands. The whole task and the answer
+  open on a click, and so does what only this step changed.
+- Whoever has not started can be changed right on the card, model and effort too.
+- At the top right of a card are its tokens: "~52k" is expected, "58k" was used.
+- A new agent is marked "New", with the reason. A step that the branch's manager added after the plan was
+  approved is marked "Added later", with the reason.
+- Two fingers zoom it, around what is between them.
+- A change to a running plan is shown on the same chart: what is added, what is different, what goes.
+- The same data can be read as a board: Waiting, Working, Needs you, Review, Done.
+
+## Colour
+
+Only theme colours. Most things are text and muted text. The states are those of
+`agent_hub_client::Standing`, and they look the same wherever they are shown.
+
+| Meaning | Use |
+| --- | --- |
+| Needs you | `Color::Warning`, the only thing that may be loud |
+| Failed | `Color::Error` |
+| Ready | `Color::Success` |
+| Working, checking, in review | `Color::Accent`, for the icon only |
+| Done | `Color::Success`, for the icon only |
+| Waiting, dropped | `Color::Muted` |
+| Selected | A neutral background (`element_selected`) with normal text. **Never accent text on an accent background**: themes make those the same colour |
+
+One filled primary button per view.
+
+## Words
+
+- Sentence case, no exclamation marks, no "please", no "successfully".
+- Buttons say what happens: "Approve plan", "Send back", "Merge into main".
+- An error says what happened and what to do next.
+- Say "project manager", "branch", "branch manager", "employee", "step", "plan", "agent", "team". Never
+  "thread", "session", "MCP", "hc", "hub" or "worktree" to the user. A worktree is "its own folder".
+- The states: Waiting, Working, Checking, In review, Needs you, Failed, Ready, Done, Closed.
+
+## Behaviour
+
+- Everything can be done with the keyboard, focus is always visible, and Escape goes back.
+- No motion except the spinner of something that works.
+- Nothing jumps: an update never moves what the user is about to click.
+- Whatever takes a moment says so where it was clicked, and what went wrong is said there too.
+- Use the components in `crates/ui`. Draw your own only when there is none.
+- Check it in a dark and a light theme, with long names, with nothing and with 20 of it.

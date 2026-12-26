@@ -1,0 +1,81 @@
+//! What an agent used, from the records that its CLI keeps of its conversations.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use agent_hub_client::Spent;
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::AgentCli;
+
+/// In the folder of a start: one entry whenever the CLI opens a conversation.
+const CONVERSATIONS_FILE: &str = "conversations.jsonl";
+
+/// A conversation that an agent had. The names are those of Claude Code, whose hook
+/// writes them as they are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conversation {
+    #[serde(rename = "session_id")]
+    pub id: String,
+    /// Where the CLI keeps it, if it said so.
+    #[serde(default, rename = "transcript_path")]
+    pub record: Option<PathBuf>,
+}
+
+pub(crate) fn conversations_path(session: &Path) -> PathBuf {
+    session.join(CONVERSATIONS_FILE)
+}
+
+/// For a CLI that tells our tools which conversation calls them.
+pub fn note_conversation(session: &Path, id: &str) -> Result<()> {
+    let path = conversations_path(session);
+    let conversation = Conversation {
+        id: id.to_owned(),
+        record: None,
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    writeln!(file, "{}", serde_json::to_string(&conversation)?)?;
+    Ok(())
+}
+
+/// The conversations of an agent so far, each once. `session` is the folder of its
+/// start.
+pub fn conversations(session: &Path) -> Vec<Conversation> {
+    // Until it opens one there is no file.
+    let text = std::fs::read_to_string(conversations_path(session)).unwrap_or_default();
+    let mut found: Vec<Conversation> = Vec::new();
+    // An entry that is being written ends this.
+    for conversation in serde_json::Deserializer::from_str(&text)
+        .into_iter::<Conversation>()
+        .map_while(Result::ok)
+    {
+        if !found.iter().any(|known| known.id == conversation.id) {
+            found.push(conversation);
+        }
+    }
+    found
+}
+
+/// What was used in these conversations since then. `None` if the CLI does not say.
+pub fn spent(
+    cli: &AgentCli,
+    conversations: &[Conversation],
+    since_ms: u64,
+) -> Result<Option<Spent>> {
+    if conversations.is_empty() {
+        return Ok(None);
+    }
+    cli.recipe
+        .spent(conversations, since_ms)
+        .with_context(|| format!("reading what {} used", cli.name))
+}
+
+pub(crate) fn time_ms(text: &str) -> Option<u64> {
+    let time = chrono::DateTime::parse_from_rfc3339(text).ok()?;
+    u64::try_from(time.timestamp_millis()).ok()
+}

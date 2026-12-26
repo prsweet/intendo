@@ -1,0 +1,315 @@
+use super::*;
+
+#[test]
+fn a_project_without_git_or_commits_is_refused_with_what_to_do() {
+    let around = tempfile::tempdir().unwrap();
+    let open = |folder: &Path| refusal(block_on(Repository::open(folder.to_path_buf())));
+    assert!(open(&around.path().join("none")).contains("there is no folder"));
+    assert!(open(around.path()).contains("run `git init` there and commit once"));
+    init(around.path());
+    assert!(open(around.path()).contains("commit once first"));
+    git(
+        around.path(),
+        &["commit", "--quiet", "--allow-empty", "-m", "First"],
+    );
+    block_on(Repository::open(around.path().to_path_buf())).unwrap();
+    git(around.path(), &["config", "--unset", "user.name"]);
+    git(around.path(), &["config", "--unset", "user.email"]);
+    git(around.path(), &["config", "user.useConfigOnly", "true"]);
+    assert!(open(around.path()).contains("tell me who you are"));
+}
+
+#[test]
+fn a_branch_starts_from_the_last_commit_and_leaves_the_project_alone() {
+    let project = Project::new();
+    write(project.root(), "shared.txt", "not committed");
+    write(project.root(), "new.txt", "not committed");
+    let branch = project.branch("pr-1");
+    assert_eq!(
+        branch,
+        BranchPlace {
+            folder: project.worktrees().join("pr-1/branch"),
+            git_branch: "intendo/pr-1".into(),
+            started_from: head(project.root()),
+            into: "main".into(),
+            pushed: None,
+        }
+    );
+    assert_eq!(read(&branch.folder, "shared.txt"), "one\ntwo\nthree\n");
+    assert!(!branch.folder.join("new.txt").exists());
+    assert_eq!(read(project.root(), "shared.txt"), "not committed");
+    assert_eq!(git(project.root(), &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn a_branch_starts_from_what_it_is_told_to() {
+    let project = Project::new();
+    let root = project.root();
+    let first = head(root);
+    git(root, &["tag", "v1"]);
+    git(root, &["checkout", "--quiet", "-b", "feature/x"]);
+    write(root, "x.txt", "x");
+    save(root, "X");
+    let feature = head(root);
+    git(root, &["checkout", "--quiet", "main"]);
+    write(root, "main.txt", "main");
+    save(root, "Second");
+
+    let start = |id: &str, name: &str| {
+        let place = project.try_branch(id, &Base::Commit(name.into()), &[]);
+        place.map(|place| (place.started_from, place.into))
+    };
+    assert_eq!(
+        start("a", "feature/x").unwrap(),
+        (feature.clone(), "feature/x".into())
+    );
+    assert_eq!(start("b", "v1").unwrap(), (first.clone(), "main".into()));
+    assert_eq!(start("c", &first).unwrap(), (first.clone(), "main".into()));
+    assert_eq!(start("d", "main~1").unwrap(), (first, "main".into()));
+    for wrong in ["none", "--help", ""] {
+        let refusal = refusal(start("e", wrong));
+        assert!(refusal.contains("no branch, tag or commit"), "{refusal}");
+    }
+    assert!(!project.worktrees().join("e").exists());
+
+    git(root, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(start("f", "feature/x").unwrap().0, feature);
+    let refusal = refusal(project.try_branch("g", &Base::Project, &[]));
+    assert!(refusal.contains("check out a git branch first"));
+}
+
+#[test]
+fn a_branch_starts_from_a_pull_request() {
+    let project = Project::new();
+    let origin = project.path("origin.git");
+    git(
+        project.root(),
+        &["clone", "--quiet", "--bare", ".", origin.to_str().unwrap()],
+    );
+    git(
+        project.root(),
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    let theirs = project.path("theirs");
+    git(
+        &origin,
+        &["clone", "--quiet", ".", theirs.to_str().unwrap()],
+    );
+    git(&theirs, &["config", "user.name", "They"]);
+    git(&theirs, &["config", "user.email", "they@example.com"]);
+    write(&theirs, "theirs.txt", "theirs");
+    save(&theirs, "Theirs");
+    git(
+        &theirs,
+        &["push", "--quiet", "origin", "HEAD:refs/pull/7/head"],
+    );
+
+    let branch = project
+        .try_branch("pr-7", &Base::PullRequest(7), &[])
+        .unwrap();
+    assert_eq!(branch.started_from, head(&theirs));
+    assert_eq!(branch.into, "main");
+    assert_eq!(read(&branch.folder, "theirs.txt"), "theirs");
+    let refusal = refusal(project.try_branch("pr-8", &Base::PullRequest(8), &[]));
+    assert!(refusal.contains("getting pull request 8"));
+}
+
+#[test]
+fn a_branch_that_has_its_folder_is_the_answer_again() {
+    let project = Project::new();
+    let branch = project.branch("pr-1");
+    git(project.root(), &["checkout", "--quiet", "-b", "other"]);
+    write(project.root(), "other.txt", "other");
+    save(project.root(), "Other");
+    assert_eq!(project.branch("pr-1"), branch);
+}
+
+#[test]
+fn a_name_that_is_taken_is_changed() {
+    let project = Project::new();
+    git(project.root(), &["branch", "intendo/PR-1"]);
+    let second = project.branch("pr-1");
+    assert_eq!(second.git_branch, "intendo/pr-1-2");
+    assert_eq!(second.folder, project.worktrees().join("pr-1-2/branch"));
+    assert_eq!(project.branch("pr-1"), second);
+
+    fs::create_dir_all(project.worktrees().join("mine")).unwrap();
+    assert_eq!(project.branch("mine").git_branch, "intendo/mine-2");
+    assert_eq!(
+        project.branch("../../Über \"all\"").git_branch,
+        "intendo/ber-all"
+    );
+    assert_eq!(project.branch("…").git_branch, "intendo/work");
+}
+
+#[test]
+fn a_branch_has_everything_that_it_builds_on() {
+    let project = Project::new();
+    let one = project.branch_with("one", "one.txt", "1");
+    let two = project.branch_with("two", "two.txt", "2");
+    let merged = project.branch_with("merged", "merged.txt", "3");
+    assert!(matches!(project.merge(&merged).unwrap(), Merged::Done(_)));
+
+    let three = project
+        .try_branch("three", &Base::Project, &[one.clone(), two])
+        .unwrap();
+    for file in ["one.txt", "two.txt", "merged.txt"] {
+        assert!(three.folder.join(file).exists(), "{file}");
+    }
+    assert_eq!(three.into, "main");
+    assert_eq!(head(&three.folder), three.started_from);
+
+    let other = project.branch_with("other", "one.txt", "different");
+    let refusal = refusal(project.try_branch("four", &Base::Project, &[one, other]));
+    assert!(refusal.contains("the same lines in one.txt"), "{refusal}");
+    assert!(!project.worktrees().join("four").exists());
+}
+
+#[test]
+fn a_step_starts_from_the_newest_state_of_its_branch() {
+    let project = Project::new();
+    let branch = project.branch_with("pr-1", "before.txt", "before");
+    let step = project.step(&branch, "tests");
+    assert_eq!(
+        step,
+        StepPlace {
+            folder: project.worktrees().join("pr-1/tests"),
+            git_branch: "intendo/pr-1-tests".into(),
+        }
+    );
+    assert_eq!(read(&step.folder, "before.txt"), "before");
+
+    write(&step.folder, "mine.txt", "mine");
+    assert_eq!(project.step(&branch, "tests"), step);
+    assert_eq!(read(&step.folder, "mine.txt"), "mine");
+}
+
+#[test]
+fn two_steps_never_share_a_folder() {
+    let project = Project::new();
+    let taken = project.branch("pr-1-tests");
+    let branch = project.branch("pr-1");
+    let tests = project.step(&branch, "tests");
+    assert_ne!(tests.git_branch, taken.git_branch);
+    let one = project.step(&branch, "a-b");
+    let other = project.step(&branch, "A_b");
+    assert_ne!(one, other);
+    assert_eq!(project.step(&branch, "A_b"), other);
+    let refusal = refusal(block_on(project.repository.start_step(&branch, "Branch")));
+    assert!(refusal.contains("can't be called `Branch`"));
+}
+
+#[test]
+fn a_new_folder_has_what_the_project_names() {
+    let project = Project::new();
+    let root = project.root();
+    write(root, ".worktreeinclude", ".env\n/ignored/kept\n*.txt\n");
+    save(root, "Include");
+    write(root, ".env", "secret");
+    write(root, "in side/.env", "secret 2");
+    write(root, "ignored/kept/a \"file\"\nwith lines", "kept");
+    write(root, "ignored/other", "other");
+    write(root, "draft.txt", "not ignored");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a", root.join("ignored/kept/link")).unwrap();
+
+    let branch = project.branch("pr-1");
+    for _again in 0..2 {
+        let step = project.step(&branch, "tests");
+        let folder = &step.folder;
+        assert_eq!(read(folder, ".env"), "secret");
+        assert_eq!(read(folder, "in side/.env"), "secret 2");
+        assert_eq!(read(folder, "ignored/kept/a \"file\"\nwith lines"), "kept");
+        assert!(!folder.join("ignored/other").exists());
+        assert!(!folder.join("draft.txt").exists());
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(folder.join("ignored/kept/link")).unwrap(),
+            Path::new("a")
+        );
+        assert!(!project.commit(folder, "Nothing"));
+        fs::write(folder.join(".env"), "half").unwrap();
+    }
+}
+
+#[test]
+fn a_secret_never_gets_into_the_work() {
+    let project = Project::new();
+    let root = project.root();
+    // An older branch that does not ignore it, and one that has its own.
+    git(root, &["checkout", "--quiet", "-b", "old"]);
+    write(root, ".gitignore", "");
+    save(root, "Old");
+    git(root, &["checkout", "--quiet", "-b", "own"]);
+    write(root, ".env", "example");
+    save(root, "Own");
+    git(root, &["checkout", "--quiet", "main"]);
+    write(root, ".worktreeinclude", ".env\n");
+    save(root, "Include");
+    write(root, ".env", "secret");
+
+    for (name, expected) in [("old", None), ("own", Some("example"))] {
+        let branch = project
+            .try_branch(name, &Base::Commit(name.into()), &[])
+            .unwrap();
+        let step = project.step(&branch, "tests");
+        let found = fs::read_to_string(step.folder.join(".env")).ok();
+        assert_eq!(found.as_deref(), expected);
+        assert!(!project.commit(&step.folder, "Nothing"));
+    }
+}
+
+#[test]
+fn what_is_asked_at_the_same_time_is_done_one_after_the_other() {
+    let project = Project::new();
+    let branch = project.branch("pr-1");
+    let start = |id| project.repository.start_step(&branch, id);
+    let (one, other) = block_on(smol::future::zip(start("one"), start("other")));
+    assert_ne!(one.unwrap(), other.unwrap());
+}
+
+/// Only on a disk that can copy without taking space, which every Mac has.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_folder_begins_with_what_the_project_has_built() {
+    let project = Project::new();
+    let root = project.root();
+    write(root, ".gitignore", "target/\nnode_modules/\nlogs/\n");
+    write(root, "web/index.js", "web");
+    save(root, "Builds are ignored");
+    for built in [
+        "target/debug/app",
+        "web/node_modules/lib/a.js",
+        "new/node_modules/lib/a.js",
+        "logs/today",
+    ] {
+        write(root, built, "built");
+    }
+    let branch = project.branch("pr-1");
+    let step = project.step(&branch, "api");
+    for folder in [&branch.folder, &step.folder] {
+        assert_eq!(read(folder, "target/debug/app"), "built");
+        assert_eq!(read(folder, "web/node_modules/lib/a.js"), "built");
+        assert!(
+            !folder.join("logs").exists(),
+            "that is nothing to build from"
+        );
+        assert!(
+            !folder.join("new").exists(),
+            "the branch has no such package"
+        );
+        assert_eq!(git(folder, &["status", "--porcelain"]), "");
+
+        let time = |path: &str| fs::metadata(folder.join(path)).unwrap().modified().unwrap();
+        assert!(time("target/debug/app") < time("web/index.js"));
+    }
+    write(&step.folder, "target/debug/app", "newer");
+    assert_eq!(read(root, "target/debug/app"), "built");
+    let aside = project.worktrees().join(".builds");
+    assert_eq!(fs::read_dir(aside).unwrap().count(), 0);
+
+    // An older commit that did not ignore them would have them committed.
+    let old = git(root, &["rev-parse", "HEAD~1"]);
+    let branch = project.try_branch("pr-2", &Base::Commit(old), &[]).unwrap();
+    assert!(!branch.folder.join("target").exists());
+}

@@ -1,0 +1,291 @@
+//! Who sits where in the tree, and what they may do because of it.
+
+use std::collections::BTreeMap;
+
+use agent_hub_client::{OWN_TOOLS, Party, PlanId, Role, Seat, Tool};
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use super::records::{SavedPlan, plan_of};
+use super::terminals::{End, Terminal};
+use super::{Caller, Core, Effect, Ticket, directory};
+
+/// The seat of an agent, as JSON.
+pub(super) const SEAT_LABEL: &str = "intendo.seat";
+/// Which hub gave it that seat. Another one can run on the same Herdr.
+pub(super) const HUB_LABEL: &str = "intendo.hub";
+/// Which folder holds the files that it was started with.
+pub(super) const SESSION_LABEL: &str = "intendo.session";
+
+/// What a hub remembers besides plans and requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedHub {
+    /// No other hub has the same one.
+    pub id: String,
+    /// The address of the project manager of each project.
+    pub managers: BTreeMap<String, String>,
+    /// What the user did in each project that its manager has not heard of.
+    #[serde(default)]
+    pub unheard: BTreeMap<String, Vec<String>>,
+}
+
+impl SavedHub {
+    pub fn new(id: String) -> Self {
+        Self {
+            id,
+            managers: BTreeMap::new(),
+            unheard: BTreeMap::new(),
+        }
+    }
+}
+
+impl Core {
+    pub(super) fn seat_labels(&self, seat: &Seat) -> BTreeMap<String, String> {
+        match serde_json::to_string(seat) {
+            Ok(seat) => BTreeMap::from([
+                (SEAT_LABEL.into(), seat),
+                (HUB_LABEL.into(), self.hub.id.clone()),
+            ]),
+            Err(error) => {
+                log::error!("writing down a seat: {error}");
+                BTreeMap::new()
+            }
+        }
+    }
+
+    /// Where an agent sits. What its labels say is not enough, as anybody can write
+    /// those: what is saved has to say so too.
+    pub(super) fn seat_of(&self, address: &str) -> Option<Seat> {
+        let seat = self.labelled_seat(self.terminals.get(address)?)?;
+        let sits_there = match plan_of(&seat) {
+            Some(plan) => self.plans.get(&plan)?.address_in(&seat) == Some(address),
+            None => self.hub.managers.values().any(|manager| manager == address),
+        };
+        sits_there.then_some(seat)
+    }
+
+    /// The seat that this hub started it for.
+    pub(super) fn labelled_seat(&self, terminal: &Terminal) -> Option<Seat> {
+        let labels = &terminal.record.labels;
+        if labels.get(HUB_LABEL) != Some(&self.hub.id) {
+            return None;
+        }
+        serde_json::from_str(labels.get(SEAT_LABEL)?).ok()
+    }
+
+    /// What it was started for. `None` for an agent of the user's own that is not a
+    /// saved one.
+    fn role_of(&self, address: &str) -> Option<Role> {
+        match self.seat_of(address) {
+            Some(seat) => match &seat {
+                Seat::ProjectManager => Some(Role::ProjectManager),
+                Seat::BranchManager { .. } => Some(Role::BranchManager),
+                Seat::Employee { plan, branch, step } => {
+                    let (step, _) = self.plans.get(plan)?.step(branch, step)?;
+                    Some(step.draft.kind.role())
+                }
+            },
+            None => {
+                let labels = &self.terminals.get(address)?.record.labels;
+                labels
+                    .contains_key(directory::SAVED_AS_LABEL)
+                    .then_some(Role::Solo)
+            }
+        }
+    }
+
+    /// The user may do everything that is not an agent's own.
+    pub(super) fn allow(&self, caller: &Caller, tool: Tool) -> Result<()> {
+        let role = match caller {
+            Caller::Editor => return Ok(()),
+            Caller::Agent(address) => self.role_of(address),
+            Caller::Assistant(..) => None,
+        };
+        let tools = role.map_or(OWN_TOOLS, Role::tools);
+        if tools.contains(&tool) {
+            return Ok(());
+        }
+        let who = match role {
+            Some(Role::ProjectManager) => "a project manager",
+            Some(Role::BranchManager) => "a branch manager",
+            Some(Role::Writer | Role::Reviewer | Role::Reader) => "an employee",
+            Some(Role::Solo) | None => "an agent outside of a plan",
+        };
+        let allowed = tools.iter().map(|tool| format!("`{}`", tool.name()));
+        bail!(
+            "`{}` is not for {who}, which is what you are. You can use {}",
+            tool.name(),
+            allowed.collect::<Vec<_>>().join(", ")
+        )
+    }
+
+    /// Whether somebody is on the way to this seat.
+    pub(super) fn is_starting(&self, seat: &Seat) -> bool {
+        self.starting
+            .values()
+            .any(|starting| starting.is_wanted && starting.seat.as_ref() == Some(seat))
+    }
+
+    /// Whoever is on the way to this seat is not wanted there any more.
+    pub(super) fn call_off(&mut self, seat: &Seat) {
+        for starting in self.starting.values_mut() {
+            if starting.seat.as_ref() == Some(seat) {
+                starting.is_wanted = false;
+            }
+        }
+    }
+
+    /// Puts an agent that has just been started where it belongs.
+    pub(super) fn take_seat(&mut self, project: &str, seat: Seat, party: Party) {
+        let Some(plan) = plan_of(&seat) else {
+            return self.become_project_manager(project, party);
+        };
+        self.change_plan_of(plan, |_, saved| saved.seat(&seat, Some(party)));
+    }
+
+    fn become_project_manager(&mut self, project: &str, party: Party) {
+        let Some(address) = party.address.clone() else {
+            return;
+        };
+        let former = self.hub.managers.insert(project.to_owned(), address);
+        self.effects.push(Effect::SaveHub(self.hub.clone()));
+        let plans = self
+            .plans
+            .iter()
+            .filter(|(_, saved)| {
+                saved.plan.project == project && former.is_some() && saved.plan.by.address == former
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for plan in plans {
+            self.change_plan_of(plan, |_, saved| {
+                saved.plan.by = party.clone();
+                saved.ask_again_above();
+            });
+        }
+    }
+
+    /// Whoever sat in the seats of this agent is gone.
+    pub(super) fn leave_seat(&mut self, address: &str, end: End) {
+        let seats = self
+            .plans
+            .iter()
+            .flat_map(|(id, saved)| {
+                let branches = saved.plan.branches.iter();
+                branches
+                    .flat_map(|branch| saved.taken_seats(&branch.id))
+                    .filter(|seat| saved.address_in(seat) == Some(address))
+                    .map(|seat| (*id, seat))
+            })
+            .collect::<Vec<_>>();
+        for (plan, seat) in seats {
+            self.change_plan_of(plan, |_, saved| saved.has_left(&seat, end));
+        }
+    }
+
+    /// Empties the seats of those who ended while this hub did not look. `ends`: how,
+    /// as far as Herdr remembers.
+    pub(super) fn empty_seats(&mut self, ends: &BTreeMap<&str, End>) {
+        let seated = self.plans.values().flat_map(|saved| {
+            let branches = saved.plan.branches.iter();
+            let seats = branches.flat_map(|branch| saved.taken_seats(&branch.id));
+            seats.filter_map(|seat| Some(saved.address_in(&seat)?.to_owned()))
+        });
+        let gone = seated
+            .filter(|address| self.seat_of(address).is_none())
+            .collect::<Vec<_>>();
+        for address in gone {
+            let end = ends.get(address.as_str()).copied();
+            self.leave_seat(&address, end.unwrap_or(End::Finished));
+        }
+        let managers = self.hub.managers.len();
+        let terminals = &self.terminals;
+        self.hub
+            .managers
+            .retain(|_, address| terminals.contains_key(address));
+        if self.hub.managers.len() != managers {
+            self.effects.push(Effect::SaveHub(self.hub.clone()));
+        }
+    }
+
+    /// Ends the agents of this hub that have lost their seats, however that came.
+    pub(super) fn end_the_unseated(&mut self) {
+        let unseated = self
+            .terminals
+            .iter()
+            .filter(|(address, terminal)| {
+                !terminal.is_ending
+                    && self.labelled_seat(terminal).is_some()
+                    && self.seat_of(address).is_none()
+                    && !self.is_on_its_way(terminal)
+            })
+            .map(|(address, _)| address.clone())
+            .collect::<Vec<_>>();
+        for address in unseated {
+            if let Some(terminal) = self.terminals.get_mut(&address) {
+                terminal.is_ending = true;
+                self.effects.push(Effect::End(address));
+            }
+        }
+    }
+
+    /// Whether Herdr shows it already, but has not said yet that it is started.
+    fn is_on_its_way(&self, terminal: &Terminal) -> bool {
+        session_of(terminal).is_some_and(|ticket| {
+            let starting = self.starting.get(&ticket);
+            starting.is_some_and(|starting| starting.is_wanted)
+        })
+    }
+
+    /// Whether somebody is still there who had a seat in this branch.
+    pub(super) fn is_somebody_leaving(
+        &self,
+        saved: &SavedPlan,
+        branch: &agent_hub_client::BranchId,
+    ) -> bool {
+        let plan = saved.plan.id;
+        let is_unwanted = self.starting.values().any(|starting| {
+            !starting.is_wanted
+                && starting
+                    .seat
+                    .as_ref()
+                    .is_some_and(|seat| seat.is_in(plan, branch))
+        });
+        is_unwanted
+            || self.terminals.iter().any(|(address, terminal)| {
+                self.labelled_seat(terminal).is_some_and(|seat| {
+                    seat.is_in(plan, branch) && saved.address_in(&seat) != Some(address)
+                })
+            })
+    }
+
+    /// Has the folders removed that no agent needs any more.
+    pub(super) fn clear_sessions(&mut self) {
+        let running = self.terminals.values().filter_map(session_of);
+        let in_use = running.chain(self.starting.keys().copied()).collect();
+        self.effects.push(Effect::ClearSessions { in_use });
+    }
+
+    /// Whether the one who has to answer this seat runs. If not, the user answers.
+    pub(super) fn manager_of(&self, saved: &SavedPlan, seat: &Seat) -> Option<Party> {
+        let address = match seat {
+            Seat::ProjectManager => return None,
+            Seat::BranchManager { .. } => saved.plan.by.address.as_deref()?,
+            Seat::Employee { branch, .. } => saved.address_in(&saved.manager_seat(branch))?,
+        };
+        let terminal = self.terminals.get(address)?;
+        terminal.is_agent().then(|| terminal.party())
+    }
+
+    pub(super) fn plan_of_seat(&self, address: &str) -> Option<(PlanId, Seat)> {
+        let seat = self.seat_of(address)?;
+        Some((plan_of(&seat)?, seat))
+    }
+}
+
+/// The folder with the files of its start. A label is no path: only a number can name
+/// one.
+pub(super) fn session_of(terminal: &Terminal) -> Option<Ticket> {
+    let label = terminal.record.labels.get(SESSION_LABEL)?;
+    label.parse().ok().map(Ticket)
+}

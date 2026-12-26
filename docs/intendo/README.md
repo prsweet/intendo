@@ -1,0 +1,15 @@
+# How Intendo is built
+
+Read these before changing the AI side of the app. They are short on purpose. If the
+code and a page disagree, one of them is a bug: fix it in the same change.
+
+| Page | What it settles |
+| --- | --- |
+| [product.md](./product.md) | What the app does and how it should feel |
+| [architecture.md](./architecture.md) | Which part owns what, and how a plan runs |
+| [design.md](./design.md) | How a screen is laid out, coloured and worded |
+| [code-style.md](./code-style.md) | How the code is written, tested and reviewed |
+
+What each agent is told about its role is in `crates/agent_hub_client/src/roles/`.
+
+`CLAUDE.md` at the top of the repository covers the editor that this is built into.

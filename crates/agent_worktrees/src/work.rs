@@ -1,0 +1,152 @@
+//! What happens to the work of a step until it is in its branch.
+
+use std::path::Path;
+
+use agent_hub_client::BranchPlace;
+use anyhow::{Result, bail};
+
+use crate::git::{Git, NEVER_SOURCE, complaint, reference};
+use crate::{BroughtIn, StepPlace};
+
+pub async fn commit(folder: &Path, message: &str) -> Result<bool> {
+    let git = Git::with_our_rules(folder);
+    git.stage_work().await?;
+    let is_same = git.is_so(["diff", "--cached", "--quiet"]).await?;
+    if is_same && !git.is_merging().await? {
+        return Ok(false);
+    }
+    git.run([
+        "commit",
+        "--quiet",
+        "--cleanup=verbatim",
+        "--message",
+        message,
+    ])
+    .await?;
+    Ok(true)
+}
+
+/// For a folder whose work is committed: what is there beyond that came later.
+/// What git ignores and what is never source stays, as the next check can use it.
+pub async fn discard_uncommitted(folder: &Path) -> Result<()> {
+    let git = Git::with_our_rules(folder);
+    // A merge that is being sorted out is the writer's work, committed or not.
+    if git.is_merging().await? {
+        return Ok(());
+    }
+    git.run(["reset", "--quiet", "--hard", "HEAD"]).await?;
+    let mut clean = vec!["clean", "--quiet", "--force", "-d"];
+    clean.extend(NEVER_SOURCE.iter().flat_map(|pattern| ["-e", pattern]));
+    git.run(clean).await?;
+    Ok(())
+}
+
+pub async fn bring_in(folder: &Path, git_branch: &str) -> Result<BroughtIn> {
+    let git = Git::with_our_rules(folder);
+    let conflict = ["diff", "--name-only", "--diff-filter=U", "-z"];
+    let left = git.files(conflict).await?;
+    if !left.is_empty() {
+        return Ok(BroughtIn::Conflict(left));
+    }
+    let new = git.tip(git_branch).await?;
+    if git.is_in(&new, "HEAD").await? {
+        return Ok(BroughtIn::NothingNew);
+    }
+    let output = git
+        .output([
+            "merge",
+            "--quiet",
+            "--ff",
+            "--no-edit",
+            &reference(git_branch),
+        ])
+        .await?;
+    if output.status.success() {
+        return Ok(BroughtIn::Joined);
+    }
+    let left = git.files(conflict).await?;
+    if left.is_empty() {
+        bail!("`{git_branch}` can't be brought in: {}", complaint(&output));
+    }
+    Ok(BroughtIn::Conflict(left))
+}
+
+pub async fn accept(
+    root: &Path,
+    branch: &BranchPlace,
+    step: &StepPlace,
+    message: &str,
+) -> Result<Option<String>> {
+    let git = Git::with_our_rules(root);
+    // Both only go once the work is in the branch, so this is a second time.
+    if !step.folder.exists() && git.find_tip(&step.git_branch).await?.is_none() {
+        return Ok(None);
+    }
+    let in_step = Git::with_our_rules(&step.folder);
+    // Only what is committed counts.
+    let work = in_step.head().await?;
+    let tip = git.tip(&branch.git_branch).await?;
+    let tree = git.tree(&work).await?;
+    // If the step sorted out a conflict with where the branch is merged into, git
+    // has to know, or the same conflict comes back when it is.
+    let brought_in = newly_joined(&git, branch, &work, &tip).await?;
+    let has_news = tree != git.tree(&tip).await? || brought_in.is_some();
+    let accepted = if !has_news {
+        tip
+    } else {
+        if !git.is_in(&tip, &work).await? {
+            bail!(
+                "`{}` does not have everything yet that is in `{}`",
+                step.git_branch,
+                branch.git_branch
+            );
+        }
+        let parents = [Some(tip.as_str()), brought_in.as_deref()];
+        let parents = parents.into_iter().flatten().collect::<Vec<_>>();
+        let accepted = git.commit_tree(&tree, &parents, message).await?;
+        Git::with_our_rules(&branch.folder)
+            .run(["merge", "--quiet", "--ff-only", &accepted])
+            .await?;
+        if git.tip(&branch.git_branch).await? != accepted {
+            bail!(
+                "{} is not on `{}` any more, so the work could not go there",
+                branch.folder.display(),
+                branch.git_branch
+            );
+        }
+        accepted
+    };
+    // The files are the same, so the folder of the step stays as it is. From here
+    // on git itself knows that nothing of the step is missing in the branch.
+    let of_step = reference(&step.git_branch);
+    if git.find_tip(&step.git_branch).await?.as_ref() == Some(&work) {
+        git.run(["update-ref", &of_step, &accepted, &work]).await?;
+        // Its removal has to know this: see `remove_step`.
+        let key = accepted_key(&step.git_branch);
+        git.run(["config", &key, "true"]).await?;
+    }
+    Ok(has_news.then_some(accepted))
+}
+
+/// Set on the git branch of a step whose work is in its branch. Git drops it
+/// together with the git branch.
+pub fn accepted_key(git_branch: &str) -> String {
+    format!("branch.{git_branch}.intendoAccepted")
+}
+
+/// What `work` has of the git branch that everything is merged into and that
+/// `tip` has not.
+async fn newly_joined(
+    git: &Git<'_>,
+    branch: &BranchPlace,
+    work: &str,
+    tip: &str,
+) -> Result<Option<String>> {
+    let Some(into) = git.find_tip(&branch.into).await? else {
+        return Ok(None);
+    };
+    let shared = git.output(["merge-base", &into, work]).await?;
+    let shared = String::from_utf8_lossy(&shared.stdout).trim().to_owned();
+    let is_new = !shared.is_empty() && !git.is_in(&shared, tip).await?;
+    Ok(is_new.then_some(shared))
+}

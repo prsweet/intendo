@@ -1,0 +1,45 @@
+[package]
+name = "livekit_client"
+version = "0.1.0"
+edition.workspace = true
+description = "Logic for using LiveKit with GPUI"
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[features]
+test-support = ["collections/test-support", "gpui/test-support", "livekit_api/test-support"]
+
+# INTENDO: no calls, so none of the crates with WebRTC.
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+audio.workspace = true
+collections.workspace = true
+cpal.workspace = true
+futures.workspace = true
+gpui = { workspace = true, features = ["x11", "wayland"] }
+livekit_api.workspace = true
+log.workspace = true
+nanoid.workspace = true
+parking_lot.workspace = true
+postage = { workspace = true, features = ["futures-traits", "logging", "blocking"] }
+rodio.workspace = true
+screen_capture.workspace = true
+serde.workspace = true
+util.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ui.workspace = true
+
+[dev-dependencies]
+collections = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+livekit_api = { workspace = true, features = ["test-support"] }
+

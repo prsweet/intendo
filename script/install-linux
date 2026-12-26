@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+
+set -euxo pipefail
+
+if [[ $# -gt 0 ]]; then
+  echo "
+  Usage: ${0##*/}
+  Builds and installs intendo onto your system into ~/.local, making it available as ~/.local/bin/intendo.
+
+  Before running this you should ensure you have all the build dependencies installed with `./script/linux`.
+  "
+  exit 1
+fi
+export INTENDO_CHANNEL=$(<crates/intendo/RELEASE_CHANNEL)
+export INTENDO_UPDATE_EXPLANATION="You need to fetch and rebuild intendo in $(pwd)"
+script/bundle-linux
+
+arch="$(uname -m)"
+commit=$(git rev-parse HEAD | cut -c 1-7)
+archive="intendo-linux-${arch}.tar.gz"
+export INTENDO_BUNDLE_PATH="${CARGO_TARGET_DIR:-target}/release/${archive}"
+script/install.sh
