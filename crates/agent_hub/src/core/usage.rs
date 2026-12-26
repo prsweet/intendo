@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use agent_files::Program;
 use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Spent, Typical, Used};
-use agent_launch::AgentCli;
+use agent_launch::{AgentCli, known_agents};
 
 use super::records::{SavedPlan, plan_of};
 use super::seats::session_of;
@@ -49,11 +49,15 @@ impl Core {
             return;
         };
         // One that is asked to go has lost its seat already, but it worked for it.
-        let (Some(seat), Some(start), Some(cli)) = (
-            self.labelled_seat(terminal),
-            session_of(terminal),
-            terminal.last_cli,
-        ) else {
+        let (Some(seat), Some(start)) = (self.labelled_seat(terminal), session_of(terminal)) else {
+            return;
+        };
+        // Whoever is done at once has not shown its program yet.
+        let planned = || {
+            let planned = self.planned(plan_of(&seat)?, &seat)?.cli?;
+            known_agents().iter().find(|cli| cli.id == planned)
+        };
+        let Some(cli) = terminal.last_cli.or_else(planned) else {
             return;
         };
         let plans = match plan_of(&seat) {
@@ -152,6 +156,13 @@ impl Core {
         };
         let terminal = self.terminals.get(address)?;
         (terminal.activity() == Activity::Working).then_some(terminal.record.status_ms?)
+    }
+
+    /// What the plan says about whoever has this seat.
+    pub(super) fn planned(&self, plan: PlanId, seat: &Seat) -> Option<RunsOn> {
+        let saved = self.plans.get(&plan)?;
+        let (_, choice) = who_sits(saved, seat)?;
+        Some(self.runs_on(&saved.plan.project, choice?))
     }
 
     pub(super) fn runs_on(&self, project: &str, choice: &AgentChoice) -> RunsOn {

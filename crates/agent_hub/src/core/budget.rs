@@ -7,7 +7,7 @@ use agent_hub_client::{
 use anyhow::{Result, bail};
 
 use super::records::SavedPlan;
-use super::usage::{RunsOn, who_sits};
+use super::usage::RunsOn;
 use super::{Caller, Core};
 
 /// A plan may use this many times of what is expected, because that is a guess.
@@ -124,11 +124,9 @@ impl Core {
     /// What the agent that runs there is, by its program. Whoever stops right after they
     /// began has not shown that yet, and then the plan says it.
     pub(super) fn runs_on_now(&self, address: &str) -> RunsOn {
-        let planned = self.plan_of_seat(address).and_then(|(plan, seat)| {
-            let saved = self.plans.get(&plan)?;
-            let (_, choice) = who_sits(saved, &seat)?;
-            Some(self.runs_on(&saved.plan.project, choice?))
-        });
+        let planned = self
+            .plan_of_seat(address)
+            .and_then(|(plan, seat)| self.planned(plan, &seat));
         let shown = self.terminals.get(address).and_then(|it| it.last_cli);
         let shown = shown.map(|cli| cli.id.to_owned());
         match planned {
