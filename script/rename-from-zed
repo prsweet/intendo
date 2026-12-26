@@ -7,6 +7,8 @@ Intendo is built on Zed and goes on merging from it. If its names were changed b
 every merge would be thousands of conflicts. So this script changes them, always in the
 same way: for a merge it runs on Zed's tree first, and what is merged then has our names.
 
+It also leaves out what is only for Zed as a company. See `DROPPED`.
+
 It works on the files that git knows and on new ones that are not ignored. Running it again
 changes nothing. At the end it prints which old names are left, and formats the code.
 """
@@ -114,17 +116,26 @@ ZED_IN_A_SENTENCE = re.compile(r"\bZed\b(?![-.][\w$])")
 
 # Files that stay as they are.
 KEEP_FILES = [
-    r"legal/|script/terms/|assets/licenses|(?:.*/)?LICENSE",  # the law asks for these
-    r"docs/|crates/docs_preprocessor/",  # Zed's manual, and our pages about being built on Zed
-    r"CLAUDE\.md|README\.md|\.claude/skills/sync-upstream/",  # the same
+    r"assets/licenses|(?:.*/)?LICENSE",  # the law asks for these
+    r"docs/|crates/docs_preprocessor/",  # our pages about being built on Zed, and what made its manual
+    r"(?:CLAUDE|README|CONTRIBUTING)\.md|\.claude/skills/sync-upstream/",  # the same
     r"crates/extension_api/|extensions/",  # what Zed publishes for extensions
     r"crates/git_hosting_providers/",  # its tests read the addresses of Zed's repository
     r"script/install\.sh|script/rename-from-zed",  # one installs Zed, the other is this one
     # What runs only in Zed's organisation on GitHub, with its machines and accounts.
-    r"\.github/(?!ISSUE_TEMPLATE/|workflows/intendo-)",
     r"tooling/(?:compliance|crates_io_client)/|tooling/xtask/src/tasks/(?:workflow|gpui|compliance)",
-    r"script/(?:github-|update_top_ranking_issues/|danger/)",
 ]
+
+# What is only for Zed as a company: its terms, its manual and website, and what runs in its
+# organisation on GitHub. We don't have these files, and a merge must not bring them back.
+DROPPED = re.compile("|".join([
+    r"CODE_OF_CONDUCT\.md|legal/|script/(?:terms/|generate-terms-rtf)",
+    r"docs/(?!intendo/)|script/(?:trigger-docs-build|check-links)|\.config/lychee\.toml",
+    r"\.github/(?:workflows|ISSUE_TEMPLATE)/(?!intendo[-_]|config\.yml)",
+    r"\.github/(?:CODEOWNERS|FUNDING\.yml|DISCUSSION_TEMPLATE/|actionlint\.yml|renovate\.json|zizmor\.yml)",
+    r"script/(?:github|community-pr-|update_top_ranking_issues/|danger/|snowflake_helpers)",
+    r"\.(?:cloudflare|factory|wezel)/|Procfile|Dockerfile-collab",
+]))
 
 
 def git(folder, *arguments):
@@ -268,14 +279,23 @@ def refuse_taken_names(texts, new_texts, moves, names):
         sys.exit("These names exist already. Rename ours first:\n  " + "\n  ".join(sorted(taken)))
 
 
+def drop(folder, names):
+    for name in names:
+        os.remove(os.path.join(folder, name))
+        remove_emptied(os.path.dirname(os.path.join(folder, name)))
+
+
 def move(folder, moves):
     for old, new in moves.items():
         os.makedirs(os.path.dirname(os.path.join(folder, new)), exist_ok=True)
         os.rename(os.path.join(folder, old), os.path.join(folder, new))
-        emptied = os.path.dirname(os.path.join(folder, old))
-        while not os.listdir(emptied):
-            os.rmdir(emptied)
-            emptied = os.path.dirname(emptied)
+        remove_emptied(os.path.dirname(os.path.join(folder, old)))
+
+
+def remove_emptied(folder):
+    while not os.listdir(folder):
+        os.rmdir(folder)
+        folder = os.path.dirname(folder)
 
 
 def print_what_is_left(texts):
@@ -294,6 +314,9 @@ def print_what_is_left(texts):
 def main():
     folder = git(sys.argv[1] if len(sys.argv) > 1 else ".", "rev-parse", "--show-toplevel").strip()
     names = files_in(folder)
+    dropped = [name for name in names if DROPPED.match(name)]
+    drop(folder, dropped)
+    names = [name for name in names if name not in dropped]
     texts = read_all(folder, names)
     packages = re.findall(r'(?m)^name = "(.*)"\nversion = .*\nsource = ', texts.get("Cargo.lock", ""))
     rules = Rules(sorted({name for name in packages if re.search(r"(?<![a-z])zed(?![a-z])", name)}))
@@ -313,7 +336,10 @@ def main():
         with open(os.path.join(folder, name), "w", newline="") as file:
             file.write(text)
     move(folder, moves)
-    print(f"{len(new_texts)} files changed, {len(moves)} moved. These old names are left:")
+    print(
+        f"{len(dropped)} files dropped, {len(new_texts)} changed, {len(moves)} moved. "
+        "These old names are left:"
+    )
     print_what_is_left({**texts, **new_texts})
     sys.stdout.flush()
     sys.exit(subprocess.call(["cargo", "fmt", "--all"], cwd=folder))

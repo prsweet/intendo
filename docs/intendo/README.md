@@ -9,6 +9,7 @@ code and a page disagree, one of them is a bug: fix it in the same change.
 | [architecture.md](./architecture.md) | Which part owns what, and how a plan runs |
 | [design.md](./design.md) | How a screen is laid out, coloured and worded |
 | [code-style.md](./code-style.md) | How the code is written, tested and reviewed |
+| [building.md](./building.md) | What a build needs, and what to do when it fails |
 
 What each agent is told about its role is in `crates/agent_hub_client/src/roles/`.
 

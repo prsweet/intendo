@@ -15,9 +15,9 @@ pnpm dlx "prettier@${PRETTIER_VERSION}" assets/settings/default.json --parser=js
     false
 }
 
-cd docs
+cd docs/intendo
 pnpm dlx "prettier@${PRETTIER_VERSION}" . $MODE || {
     echo "To fix, run from the root of the Intendo repo:"
-    echo "  cd docs && pnpm dlx prettier@${PRETTIER_VERSION} . --write && cd .."
+    echo "  cd docs/intendo && pnpm dlx prettier@${PRETTIER_VERSION} . --write && cd ../.."
     false
 }

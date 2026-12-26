@@ -1,6 +1,5 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-issue-config.json
-# INTENDO: Intendo's own issue chooser. Zed's templates and links point at
-# zed-industries/zed, so Zed's 10_/11_ templates are deleted; keep them deleted on merge.
+# INTENDO: Intendo's own issue chooser. Zed's own templates never come in with a merge.
 blank_issues_enabled: false
 contact_links:
   - name: A bug that also happens in Zed

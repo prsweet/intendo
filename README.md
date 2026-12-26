@@ -35,7 +35,7 @@ All you install besides Intendo is the CLI of an agent that you already use.
 ./script/bundle-mac -i   # builds Intendo.app and puts it in Applications
 ```
 
-See [building for macOS](./docs/src/development/macos.md) for what that needs.
+See [building Intendo on a Mac](./docs/intendo/building.md) for what that needs.
 [CLAUDE.md](./CLAUDE.md) and [docs/intendo](./docs/intendo/README.md) explain the code.
 
 ## Credits

@@ -29,7 +29,8 @@ should be treated as vendor code.
 app's crate is `crates/intendo`, actions are `intendo::…`. `script/rename-from-zed` makes Zed's
 names into ours; see "Upstream merges". "Zed" stays only where it means Zed or where somebody
 else reads the name, and the script lists each such place with its reason (`KEEP`, `KEEP_IN`,
-`KEEP_FILES`). Don't rename one of them by hand.
+`KEEP_FILES`). Don't rename one of them by hand. The same script leaves out what is only for Zed
+as a company, such as its workflows, manual and legal texts (`DROPPED`), so no merge brings it back.
 
 Two things outside this repository are not Intendo's yet, and have to be before it is given to
 others: the GitHub sign-in app of `intendo_sync` (`CLIENT_ID` in `github.rs`), and the release
@@ -69,7 +70,7 @@ The fork's own changes are small and additive:
 | Auto sync with a git remote, SoloMD-style: commit, pull (merge) and push a few seconds after changes, pull every 5 minutes; opted into per repository with `intendo.autosync` in its `.git/config` (Document → Sync). Turn On always targets the opened folder; a plain folder is connected through GitHub's device flow (an OAuth app that is not Intendo's yet, client id in `github.rs`, no secret), which creates the private repository. Timings are the `auto_sync` settings (`sync_delay_seconds`, `pull_interval_minutes`), shown on the settings window's Intendo page, which is where a fork setting that needs UI goes | `crates/intendo_sync/` (`intendo_sync.rs`, `connect.rs`, `github.rs`), `crates/intendo/src/main.rs` (`init`), `crates/intendo/src/intendo/app_menus/document_menu.rs`, `crates/settings_ui/src/intendo_page.rs`, `crates/settings_ui/src/settings_ui.rs` and `page_data.rs` (one tagged line each) |
 | Own config and data folders, separate from Zed's (`APP_NAME = "Intendo"`): Import from Zed, keychain credentials in shipped builds (see "Own folders") | `crates/intendo_migration/`, `crates/paths/src/paths.rs` (`APP_NAME`), `crates/intendo/src/main.rs` (assert removed, one call), `crates/onboarding/src/basics_page.rs` and `Cargo.toml` (Zed import button) |
 | Remote server provisioning on the dev channel (SSH/Docker/WSL remotes; see "Cutting a release") | `crates/auto_update/src/auto_update.rs` (`get_release_asset`), `crates/remote/src/transport/ssh.rs`, `docker.rs`, `wsl.rs` (`ensure_server_binary`) |
-| Issue chooser (Bug, Crash, Feature request; labels, since a user-owned repo has no issue types). Zed's `10_`/`11_` templates are deleted: a merge that brings them back as a modify/delete conflict resolves by keeping them deleted | `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/intendo_*.yml` |
+| Issue chooser (Bug, Crash, Feature request; labels, since a user-owned repo has no issue types). Zed's own are left out by `script/rename-from-zed` | `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/intendo_*.yml` |
 | Settings plumbing, including Zed's telemetry turned off by default (Intendo collects none of its own) | `crates/settings_content/`, `assets/settings/default.json` |
 | AI mode: agents in Herdr (`hc`) terminals that outlive the window, led by a project manager whose plan the user approves. What owns what is in [docs/intendo/architecture.md](./docs/intendo/architecture.md). The `persistent_agents` setting turns it off; the hub and its tools exist on Unix only, as does the Herdr client. The tests in `crates/hc_terminal/tests/` need `hc` and are ignored: run them with `--ignored` | Ours: `crates/agent_*` except Zed's `agent`, `agent_servers`, `agent_settings`, `agent_skills` and `agent_ui`; `crates/hc_client/`, `crates/hc_terminal/`, `crates/plan_view/`, `crates/intendo_modes/`, `crates/agent_ui/src/agent_panel/herdr.rs` and `herdr/`, `crates/sidebar/src/herdr_agents.rs` and `herdr_agents/`, `crates/terminal/src/external.rs`, `crates/intendo/src/agent_visual_tests.rs`, `script/lib/herdr-core.sh`. Hunks in Zed's: `crates/agent_ui/src/agent_panel.rs`, `crates/agent_ui/src/conversation_view.rs`, `crates/project/src/terminals.rs`, `crates/sidebar/src/sidebar.rs`, `crates/title_bar/src/title_bar.rs`, `crates/editor/src/git.rs` (review comments), `crates/intendo/src/main.rs` (`init`), `script/bundle-mac` and `bundle-linux` (`intendo-agents` and Herdr ship beside the editor) |
 | Scrolling left and right reaches programs that take mouse input, as buttons 66 and 67; Zed only reports up and down. `test_sideways_scrolling_is_reported` fails if a merge drops it | `crates/terminal/src/terminal.rs` (`scroll_sideways`), `crates/terminal/src/mappings/mouse.rs` (`sideways_scroll_report`) |
@@ -108,8 +109,8 @@ sets a 60s slow-timeout that terminates hung tests, serializes `db` tests, and g
 macOS with `Too many open files (os error 24)`.
 
 Other checks CI runs: `./script/prettier`, `./script/check-todos`, `./script/check-keymaps`.
-`docs/` is upstream Zed's mdBook (vendor; must pass Prettier at 80 cols:
-`cd docs && npx prettier --write src/`). Intendo has no user documentation of its own yet.
+Intendo has no user documentation of its own yet; Zed's manual, its workflows and its legal texts
+are not in this repository (`DROPPED` in `script/rename-from-zed`).
 Visual regression tests: `cargo run -p intendo --bin intendo-visual-test-runner --features visual-tests`
 (prefix with `UPDATE_BASELINE=1` to re-record).
 
@@ -275,7 +276,8 @@ and sent a later session looking in the wrong place.
 Conflicts recur in the same handful of registration points (`Cargo.toml` members and paths,
 `crates/intendo/src/main.rs` init calls, `crates/intendo/src/intendo.rs` toolbar block,
 `quick_action_bar/preview.rs`). `git rerere` is enabled, so a resolution once recorded
-replays itself. `README.md` carries `merge=ours` in `.gitattributes` and never conflicts.
+replays itself. `README.md` and `CONTRIBUTING.md` carry `merge=ours` in `.gitattributes` and
+never conflict.
 
 ### GPUI is a git dependency
 

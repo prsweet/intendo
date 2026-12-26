@@ -8,3 +8,4 @@ crates/intendo/resources/windows/intendo.sh text eol=lf
 # "ours" merge driver must be enabled once per clone:
 #   git config merge.ours.driver true
 README.md merge=ours
+CONTRIBUTING.md merge=ours
