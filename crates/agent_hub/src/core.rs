@@ -365,6 +365,7 @@ impl Core {
         AgentChoice::Saved {
             model: agent.model.filter(|model| own.0.as_ref() != Some(model)),
             effort: agent.effort.filter(|effort| own.1.as_ref() != Some(effort)),
+            why: None,
             name: agent.name,
         }
     }

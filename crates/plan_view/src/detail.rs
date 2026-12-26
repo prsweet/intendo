@@ -10,7 +10,7 @@ use crate::step_actions::StepActions;
 use crate::text::{TextLinks, rendered, set_text};
 use crate::tree::{Place, TreeBranch, TreeStep};
 use crate::words::{
-    agents, branch_name, how_often, starts_from, step_line, step_name, what_it_does,
+    NOT_ITS_OWN, agents, branch_name, how_often, starts_from, step_line, step_name, what_it_does,
 };
 use crate::{BranchActions, PlanView, PlanViewEvent, StandingIcon};
 
@@ -141,13 +141,12 @@ impl PlanView {
             Some(step) => Some(&step.step.draft.who),
             None => branch.branch.manager.as_ref().map(|it| &it.choice),
         };
-        let new_agent =
-            choice.and_then(
-                |proposed| match self.edits().agent(&detail.place, proposed) {
-                    AgentChoice::New(agent) => Some(agent.clone()),
-                    AgentChoice::Saved { .. } => None,
-                },
-            );
+        let choice = choice.map(|proposed| self.edits().agent(&detail.place, proposed).clone());
+        let (new_agent, changed_because) = match choice {
+            Some(AgentChoice::New(agent)) => (Some(agent), None),
+            Some(AgentChoice::Saved { why, .. }) => (None, why),
+            None => (None, None),
+        };
         let party = match step {
             Some(step) => step.step.agent.as_ref(),
             None => {
@@ -250,6 +249,9 @@ impl PlanView {
                                 window,
                                 cx,
                             ))
+                        })
+                        .when_some(changed_because, |this, why| {
+                            this.child(section(NOT_ITS_OWN)).children(paragraph(why))
                         })
                         .when_some(new_agent, |this, agent| {
                             this.child(section(format!("New agent: {}", agent.name)))

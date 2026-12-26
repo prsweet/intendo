@@ -156,12 +156,14 @@ pub enum Does {
 pub struct Agent {
     /// The name of a saved agent, or of a new one that you describe in `new`.
     pub name: String,
-    /// What it runs on for this. Leave it out only if the agent has a model of its own
-    /// that suits the work.
+    /// What it runs on. Leave it out for a saved agent that has a model of its own: the
+    /// user chose that one.
     pub model: Option<String>,
-    /// How hard it thinks. Leave it out only if the agent has an effort of its own that
-    /// suits the work.
+    /// How hard it thinks. Leave it out like `model`.
     pub effort: Option<String>,
+    /// Only if a saved agent has to run on another model or effort than its own, and then
+    /// always: what about this work needs that, or that the user wants it. The user reads it.
+    pub why_not_its_own: Option<String>,
     /// Only for an agent that is not saved yet, and only the first time you name it.
     pub new: Option<NewAgent>,
 }

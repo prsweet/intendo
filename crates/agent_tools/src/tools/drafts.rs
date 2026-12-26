@@ -485,10 +485,27 @@ impl<'a> Drafts<'a> {
             model.as_deref().or(saved.model.as_deref()),
             agent.effort,
         );
+        let model = model.filter(|model| saved.model.as_ref() != Some(model));
+        let effort = effort.filter(|effort| saved.effort.as_ref() != Some(effort));
+        let why = agent.why_not_its_own.filter(|why| !why.trim().is_empty());
+        let is_not_its_own = (model.is_some() && saved.model.is_some())
+            || (effort.is_some() && saved.effort.is_some());
+        if is_not_its_own && why.is_none() {
+            let own = [&saved.model, &saved.effort].into_iter().flatten();
+            let own = own.map(String::as_str).collect::<Vec<_>>();
+            let problem = format!(
+                "is missing. The user has {} on {}, so leave out `model` and `effort`, or say what \
+                 about this work needs another one",
+                saved.name,
+                own.join(", ")
+            );
+            self.problems.add(&format!("{at}.why_not_its_own"), problem);
+        }
         Some(AgentChoice::Saved {
             name: saved.name.clone(),
             model,
             effort,
+            why: why.filter(|_| is_not_its_own),
         })
     }
 

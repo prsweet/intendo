@@ -75,6 +75,7 @@ fn on_opus() -> AgentChoice {
         name: "worker".into(),
         model: Some("opus".into()),
         effort: None,
+        why: None,
     }
 }
 

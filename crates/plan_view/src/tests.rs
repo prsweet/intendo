@@ -236,11 +236,7 @@ fn approving_sends_what_the_user_changed(cx: &mut TestAppContext) {
             "choices": [{
                 "branch": "cart",
                 "step": "cart",
-                "who": serde_json::to_value(AgentChoice::Saved {
-                    name: "reviewer".into(),
-                    model: None,
-                    effort: None,
-                })
+                "who": serde_json::to_value(AgentChoice::saved("reviewer"))
                 .unwrap(),
             }],
             "limits": {"sessions": 5, "cart": 1},

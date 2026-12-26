@@ -256,6 +256,7 @@ mod tests {
             name: "writer".into(),
             model: model.map(str::to_owned),
             effort: None,
+            why: None,
         }
     }
 

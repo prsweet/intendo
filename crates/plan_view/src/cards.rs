@@ -10,7 +10,9 @@ use ui::{Tooltip, prelude::*};
 use crate::layout::Spot;
 use crate::tree::{Mark, Place, TreeBranch, TreeStep};
 use crate::usage::Tokens;
-use crate::words::{branch_line, branch_name, starts_from, step_line, step_name, waits_for};
+use crate::words::{
+    NOT_ITS_OWN, branch_line, branch_name, starts_from, step_line, step_name, waits_for,
+};
 use crate::{PlanView, PlanViewEvent, StandingIcon, standing_label_color};
 
 /// Of a title, which may take two lines.
@@ -356,9 +358,9 @@ impl PlanView {
     ) -> impl IntoElement + use<> {
         let can_choose = changing != Changing::Nothing;
         let chosen = self.edits().agent(place, proposed).clone();
-        let why = match &chosen {
-            AgentChoice::New(agent) => Some(agent.why.clone()),
-            AgentChoice::Saved { .. } => None,
+        let (new_because, changed_because) = match &chosen {
+            AgentChoice::New(agent) => (Some(agent.why.clone()), None),
+            AgentChoice::Saved { why, .. } => (None, why.clone()),
         };
         let is_selected = self.selected.as_ref() == Some(&Spot::At(place.clone()));
         let on_choose = {
@@ -388,7 +390,20 @@ impl PlanView {
                     })
                     .child(picker),
             )
-            .when_some(why, |this, why| {
+            .when_some(changed_because, |this, why| {
+                this.child(
+                    div()
+                        .id("changed-agent")
+                        .flex_shrink_0()
+                        .child(
+                            Icon::new(IconName::Info)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .tooltip(Tooltip::text(format!("{NOT_ITS_OWN}: {why}"))),
+                )
+            })
+            .when_some(new_because, |this, why| {
                 this.child(
                     div()
                         .id("new-agent")

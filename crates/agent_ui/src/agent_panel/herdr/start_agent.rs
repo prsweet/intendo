@@ -423,11 +423,7 @@ mod tests {
 
     #[test]
     fn a_saved_agent_keeps_its_name_and_a_command_stands_alone() {
-        let who = AgentChoice::Saved {
-            name: "reviewer".into(),
-            model: None,
-            effort: None,
-        };
+        let who = AgentChoice::saved("reviewer");
         let start = filled(Some(who.clone())).start().unwrap();
         assert_eq!(start.name.as_deref(), Some("reviewer"));
         assert_eq!(start.program, AgentProgram::Agent(who.clone()));

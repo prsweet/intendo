@@ -246,7 +246,10 @@ impl Core {
         let id = &old.id;
         self.replace_steps(saved, id, new.steps.clone());
         let leader = new.manager.as_ref().map(|it| &it.choice);
-        let is_led_anew = old.manager.as_ref().map(|it| &it.choice) != leader;
+        let is_led_anew = match (&old.manager, leader) {
+            (Some(old), Some(leader)) => !old.choice.runs_like(leader),
+            (old, leader) => old.is_some() != leader.is_some(),
+        };
         if is_led_anew {
             self.give_lead(saved, id, leader.cloned());
         }

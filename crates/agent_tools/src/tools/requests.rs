@@ -103,6 +103,7 @@ impl Tools {
                     name: agent,
                     model,
                     effort,
+                    why: None,
                 };
                 (AgentProgram::Agent(choice), None)
             }

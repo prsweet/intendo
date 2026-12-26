@@ -97,6 +97,7 @@ fn an_approval_names_the_new_agents_that_are_to_be_saved() {
         name: "cart-expert".into(),
         model: None,
         effort: Some("low".into()),
+        why: None,
     };
     assert_eq!(steps[1].draft.who, with_less_effort);
 }
@@ -729,6 +730,7 @@ fn the_project_manager_hears_what_the_user_approved_differently() {
                 name: "worker".into(),
                 model: Some("haiku".into()),
                 effort: Some("low".into()),
+                why: None,
             },
         }],
         limits: [(branch, 5)].into_iter().collect(),

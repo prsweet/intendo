@@ -87,11 +87,7 @@ fn project() -> ProjectState {
 }
 
 fn choice(name: &str) -> AgentChoice {
-    AgentChoice::Saved {
-        name: name.into(),
-        model: None,
-        effort: None,
-    }
+    AgentChoice::saved(name)
 }
 
 fn arguments(value: Value) -> Map<String, Value> {
@@ -155,7 +151,10 @@ fn a_plan_becomes_what_the_hub_takes() {
                 step(json!({ "check": "cargo test" })),
                 step(json!({
                     "id": "look", "does": "review", "reviews": "code",
-                    "agent": { "name": "checker", "model": "opus", "effort": "high" },
+                    "agent": {
+                        "name": "checker", "model": "opus", "effort": "high",
+                        "why_not_its_own": "It is about money",
+                    },
                 })),
             ],
             "starts_from": "#12",
@@ -191,8 +190,9 @@ fn a_plan_becomes_what_the_hub_takes() {
         id: StepId("look".into()),
         who: AgentChoice::Saved {
             name: "checker".into(),
-            model: Some("opus".into()),
+            model: None,
             effort: Some("high".into()),
+            why: Some("It is about money".into()),
         },
         kind: StepKind::Review {
             reviews: StepId("code".into()),
@@ -344,8 +344,15 @@ fn an_agent_has_to_be_able_to_do_its_step() {
             "agent.model: claude has no model \"gpt\". It has: opus, haiku",
         ),
         (
-            json!({ "agent": { "name": "checker", "model": "haiku", "effort": "high" } }),
+            json!({ "agent": {
+                "name": "checker", "model": "haiku", "effort": "high", "why_not_its_own": "It is easy",
+            } }),
             "agent.effort: haiku has no \"high\". It has: low",
+        ),
+        (
+            json!({ "agent": { "name": "checker", "model": "haiku" } }),
+            "agent.why_not_its_own: is missing. The user has checker on opus, low, so leave out \
+             `model` and `effort`, or say what about this work needs another one",
         ),
         (
             json!({ "does": "read", "agent": { "name": "checker" }, "check": "ls" }),
@@ -372,6 +379,16 @@ fn an_agent_has_to_be_able_to_do_its_step() {
     ] {
         assert_eq!(problem(changes), expected);
     }
+}
+
+#[test]
+fn a_saved_agent_that_is_given_its_own_model_is_just_that_agent() {
+    let agent = json!({
+        "name": "checker", "model": "Opus", "effort": "low", "why_not_its_own": "It fits",
+    });
+    let steps = json!([step(json!({ "agent": agent }))]);
+    let branches = propose(plan_of(json!([branch(json!({ "steps": steps }))]))).unwrap();
+    assert_eq!(branches[0].steps[0].who, choice("checker"));
 }
 
 #[test]

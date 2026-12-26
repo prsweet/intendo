@@ -142,11 +142,7 @@ impl NewAgentModal {
     fn start(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let start = StartAgent {
             directory: Some(self.agents.read(cx).directory().to_path_buf()),
-            program: AgentProgram::Agent(AgentChoice::Saved {
-                name: name.clone(),
-                model: None,
-                effort: None,
-            }),
+            program: AgentProgram::Agent(AgentChoice::saved(name.clone())),
             name: Some(name),
             ..StartAgent::default()
         };

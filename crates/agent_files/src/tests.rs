@@ -101,6 +101,7 @@ fn team() -> SavedTeam {
         name: name.into(),
         model: model.map(str::to_owned),
         effort: None,
+        why: None,
     };
     let step = |id: &str, kind, after: &[&str]| StepDraft {
         id: StepId(id.into()),
@@ -563,11 +564,7 @@ fn a_team_names_its_new_agents_once_they_are_saved() {
     files.save_team(&with_new, false).unwrap();
     assert_eq!(
         files.teams().unwrap().items[0].manager,
-        Some(AgentChoice::Saved {
-            name: "reviewer".into(),
-            model: None,
-            effort: None,
-        })
+        Some(AgentChoice::saved("reviewer"))
     );
 }
 

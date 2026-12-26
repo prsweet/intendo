@@ -335,11 +335,7 @@ impl Core {
         starting.saved_as = Some(agent.name.clone());
         starting.project = Some(self.projects.of(&directory).id().to_owned());
         starting.messages = messages;
-        let choice = AgentChoice::Saved {
-            name: agent.name.clone(),
-            model: None,
-            effort: None,
-        };
+        let choice = AgentChoice::saved(agent.name.clone());
         let program = own_program(agent, &choice, &mut starting.startup);
         let launch = Launch::of(program, Some(agent.name.clone()), Some(directory));
         self.launch(caller, launch, starting);

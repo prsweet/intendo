@@ -72,7 +72,8 @@ and debug the code yourself.
 
 ### Agents and teams that you keep
 
-- A saved agent has a name, a purpose, a model, an effort and instructions of its own.
+- A saved agent has a name, a purpose, a model, an effort and instructions of its own. A manager who wants it on
+  another model or effort for a step has to say why. Such a step has an **ⓘ** beside its agent.
 - What agents learn about your project is kept for all of them, in a text file that you can edit.
 - What you decide about a branch stays with that branch, and everybody who starts on it is told.
 - A long conversation that gets shortened loses none of that. Intendo keeps it, and the agent asks for it, in

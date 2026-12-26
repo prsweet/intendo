@@ -23,7 +23,8 @@ There is no download yet, so build it:
 
    > Solve issues 1 and 2 in ISSUES.md, each on a branch of its own.
 
-4. **Look at the chart.** Click the name in a box to change its agent, model or effort. If the plan
+4. **Look at the chart.** Click the name in a box to change its agent, model or effort. An **ⓘ** beside it means
+   that a saved agent runs on something else than you saved it with: point at it to read why. If the plan
    itself should be another one, press **Ask for changes**.
 5. **Press Approve plan.** The line on top of the chart always says what happens now, and whether you have to
    do something.

@@ -72,6 +72,7 @@ impl AgentOptions {
                 name,
                 model,
                 effort,
+                ..
             } => {
                 let saved = self.saved(name);
                 let own_model = saved.and_then(|agent| agent.model.as_deref());
@@ -175,8 +176,11 @@ impl AgentOptions {
             AgentChoice::Saved {
                 name,
                 model: changed,
+                why,
                 ..
             } => {
+                // The manager said it of another one.
+                *why = None;
                 let own = self.saved(name).and_then(|agent| agent.model.as_deref());
                 *changed = model.filter(|model| Some(*model) != own).map(str::to_owned);
             }
@@ -199,8 +203,10 @@ impl AgentOptions {
             AgentChoice::Saved {
                 name,
                 effort: changed,
+                why,
                 ..
             } => {
+                *why = None;
                 let own = self.saved(name).and_then(|agent| agent.effort.as_deref());
                 *changed = effort
                     .filter(|effort| Some(*effort) != own)
@@ -274,11 +280,7 @@ impl Question {
                     &self.chosen,
                     AgentChoice::Saved { name, .. } if *name == agent.name
                 );
-                let choice = AgentChoice::Saved {
-                    name: agent.name.clone(),
-                    model: None,
-                    effort: None,
-                };
+                let choice = AgentChoice::saved(agent.name.clone());
                 let purpose = agent.purpose.clone().map(SharedString::from);
                 Entry {
                     label: agent.name.clone().into(),

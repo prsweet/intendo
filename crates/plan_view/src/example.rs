@@ -205,7 +205,16 @@ fn shop() -> Vec<BranchDraft> {
                 &["review-visit"],
                 titled("Test expired sessions", writes("tests")),
             ),
-            after(&["visit"], titled("Describe it", writes("docs"))),
+            after(&["visit"], {
+                let mut step = titled("Describe it", writes("docs"));
+                step.who = AgentChoice::Saved {
+                    name: step.who.name().into(),
+                    model: None,
+                    effort: Some("low".into()),
+                    why: Some("Describing what is there needs little thought.".into()),
+                };
+                step
+            }),
         ],
         ..branch("sessions", vec![])
     };
@@ -453,11 +462,7 @@ pub(crate) fn writes(id: &str) -> StepDraft {
 }
 
 pub(crate) fn saved(name: &str) -> AgentChoice {
-    AgentChoice::Saved {
-        name: name.into(),
-        model: None,
-        effort: None,
-    }
+    AgentChoice::saved(name)
 }
 
 pub(crate) fn new_agent(name: &str) -> NewAgent {

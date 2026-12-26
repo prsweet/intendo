@@ -209,6 +209,7 @@ mod tests {
             name: "reviewer".into(),
             model: Some("opus".into()),
             effort: None,
+            why: None,
         };
         assert_eq!(program_of(saved.clone()), AgentProgram::Agent(saved));
     }

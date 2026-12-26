@@ -3,6 +3,9 @@ use agent_hub_store::merging_in_words;
 
 use crate::tree::{Mark, Tree, TreeBranch, TreeStep};
 
+/// Before the reason that a manager gives for it.
+pub(crate) const NOT_ITS_OWN: &str = "Not on its usual model and effort";
+
 /// What a step does, or how it goes: the line at the bottom of its card.
 pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
     let draft = &step.step.draft;

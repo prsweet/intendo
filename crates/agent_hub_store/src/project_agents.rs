@@ -309,11 +309,7 @@ mod tests {
                     id: StepId("api".into()),
                     title: "API".into(),
                     task: "Build it".into(),
-                    who: AgentChoice::Saved {
-                        name: "writer".into(),
-                        model: None,
-                        effort: None,
-                    },
+                    who: AgentChoice::saved("writer"),
                     kind: StepKind::Read,
                     after: vec![],
                 }],

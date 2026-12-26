@@ -247,6 +247,11 @@ The hub asks each installed CLI for its models with their efforts, and for what 
 limits (`agent_launch::models`). None of these questions uses tokens. The project manager gets the
 answers with its tools, and the picker shows them. Whatever a CLI can't say is unknown, never made up.
 
+What the user saved an agent with is the user's decision, and what a branch manager plans later is not approved by
+anybody. So the tools refuse another model or effort for a saved agent without a reason (`why_not_its_own`,
+`AgentChoice::Saved::why`), and the chart shows that. Whoever says for an agent something else than before has not
+chosen another one (`AgentChoice::runs_like`).
+
 After a turn the hub reads what an agent used from what its CLI wrote down, and keeps it with the plan
 (`Plan::used`), one entry for each start. `Spent::tokens` makes one number of it, weighted as the
 companies price them. From all plans it works out what is typical for a role on a model

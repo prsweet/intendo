@@ -419,10 +419,11 @@ impl Core {
 fn differences(proposed: &Branch, approved: &Branch) -> Vec<String> {
     let id = &approved.id;
     let leads = |branch: &Branch| branch.manager.as_ref().map(|it| it.choice.clone());
-    let leader = leads(approved).filter(|choice| leads(proposed).as_ref() != Some(choice));
+    let leader = leads(approved)
+        .filter(|choice| !leads(proposed).is_some_and(|before| before.runs_like(choice)));
     let steps = proposed.steps.iter().zip(&approved.steps);
     let steps = steps
-        .filter(|(proposed, approved)| proposed.draft.who != approved.draft.who)
+        .filter(|(proposed, approved)| !proposed.draft.who.runs_like(&approved.draft.who))
         .map(|(_, step)| {
             let who = in_words(&step.draft.who);
             format!("step `{}` of `{id}` goes to {who}", step.draft.id)
@@ -443,6 +444,7 @@ fn in_words(choice: &AgentChoice) -> String {
             name,
             model,
             effort,
+            ..
         } => (name, model, effort),
         AgentChoice::New(agent) => (&agent.name, &agent.model, &agent.effort),
     };

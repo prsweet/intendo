@@ -344,11 +344,7 @@ fn a_branch_manager_plans_its_branch_and_stops() {
             title: "Keep orders".into(),
             goal: goal.into(),
             staffing: None,
-            manager: Some(AgentChoice::Saved {
-                name: "lead".into(),
-                model: None,
-                effort: None,
-            }),
+            manager: Some(AgentChoice::saved("lead")),
             steps: Vec::new(),
             after: Vec::new(),
             from: Base::Project,

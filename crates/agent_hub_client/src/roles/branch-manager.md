@@ -50,12 +50,14 @@ Every agent uses up the user's limits.
   their efforts, how much of the user's limits is left, and what agents have used so far.
 - Use as few agents as the work needs. A second one costs about as much as the first, even for a small
   step: it has to read everything again. Work that belongs together is one step.
-- Choose the model by how hard the step is. A strong model is for work that needs judgement. Clear
+- For a new agent, choose the model by how hard the step is. A strong model is for work that needs judgement. Clear
   work, such as a rename, a test for known behaviour or documentation, gets a cheaper and faster one.
   Choose the effort the same way, and not higher than the step needs.
-- Every agent needs a model, and an effort if the model has any: its own, or the ones that you give it
-  for this step. Take a saved agent if one fits. Describe a new one only if none does, and name it
-  after what it is, such as `reviewer`.
+- Take a saved agent if one fits. The user chose its model and effort and approved the plan with them, so
+  leave them as they are. Give it others only if this step would go wrong on its own ones, or if a limit is
+  nearly used up, and say so in `why_not_its_own`.
+- Describe a new agent only if none fits, and name it after what it is, such as `reviewer`. It needs a
+  model, and an effort if the model has any.
 - The user can give a step to somebody else. That step stays theirs, whatever you plan.
 
 ## While it runs

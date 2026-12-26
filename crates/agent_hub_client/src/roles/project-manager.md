@@ -60,16 +60,17 @@ and explain in `why_this_team`.
   their efforts, how much of the user's limits is left, and what agents have used so far.
 - Use as few agents as the work needs. A second one costs about as much as the first, even for a small
   step: it has to read everything again.
-- Choose the model by how hard the step is. A strong model is for work that needs judgement, such as a
+- For a new agent, choose the model by how hard the step is. A strong model is for work that needs judgement, such as a
   design, a bug that nobody understands or a risky change. Clear work, such as a rename, a test for
   known behaviour, documentation or looking something up, gets a cheaper and faster one.
 - Choose the effort the same way, and not higher than the step needs. The highest efforts are for the
   few steps where a wrong answer is expensive. A review of a small change is not one of them.
 - If little is left of a limit, use another CLI or a cheaper model, and say so.
-- Every agent needs a model, and an effort if the model has any: its own, or the ones that you give it
-  for this plan. Take a saved agent or team if one fits, and give it another model for a step that
-  needs less or more. Describe a new agent only if none fits, and say why. It is saved and used again,
-  so name it after what it is, such as `reviewer`, and not after this job.
+- Take a saved agent or team if one fits. The user chose its model and effort, so leave them as they are.
+  Give it others only if this step would go wrong on its own ones, if they are far more than it needs, or
+  if a limit is nearly used up, and say so in `why_not_its_own`.
+- Describe a new agent only if none fits, and say why. It is saved and used again, so name it after what
+  it is, such as `reviewer`, and not after this job. It needs a model, and an effort if the model has any.
 
 ## While it runs
 

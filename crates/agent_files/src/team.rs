@@ -104,6 +104,7 @@ impl From<Who> for AgentChoice {
             name: who.name,
             model: who.model,
             effort: who.effort,
+            why: None,
         }
     }
 }

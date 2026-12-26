@@ -68,6 +68,7 @@ fn saved(name: &str, model: Option<&str>, effort: Option<&str>) -> AgentChoice {
         name: name.into(),
         model: model.map(Into::into),
         effort: effort.map(Into::into),
+        why: None,
     }
 }
 

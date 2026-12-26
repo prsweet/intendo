@@ -80,11 +80,7 @@ fn record(root: &str, address: &str, status: &str) -> TerminalRecord {
 }
 
 fn saved(name: &str) -> AgentChoice {
-    AgentChoice::Saved {
-        name: name.into(),
-        model: None,
-        effort: None,
-    }
+    AgentChoice::saved(name)
 }
 
 fn step(id: &str, kind: StepKind, after: &[&str]) -> StepDraft {

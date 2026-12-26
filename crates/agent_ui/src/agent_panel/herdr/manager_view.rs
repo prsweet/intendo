@@ -78,11 +78,7 @@ fn default_manager(project: &ProjectState) -> Option<AgentChoice> {
             .clone()
             .any(|cli| Some(&cli.id) == saved.cli.as_ref())
     {
-        return Some(AgentChoice::Saved {
-            name: saved.name.clone(),
-            model: None,
-            effort: None,
-        });
+        return Some(AgentChoice::saved(saved.name.clone()));
     }
     suited.next().map(|cli| {
         AgentChoice::New(NewAgent {

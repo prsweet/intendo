@@ -268,11 +268,7 @@ fn team_from(branch: &Branch, name: String, purpose: String, for_all_projects: b
     let draft = branch.draft();
     // What was approved is saved since, and a team only says who.
     let by_name = |choice: AgentChoice| match choice {
-        AgentChoice::New(agent) => AgentChoice::Saved {
-            name: agent.name,
-            model: None,
-            effort: None,
-        },
+        AgentChoice::New(agent) => AgentChoice::saved(agent.name),
         AgentChoice::Saved { .. } => choice,
     };
     let steps = draft.steps.into_iter().map(|mut step| {

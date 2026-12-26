@@ -231,11 +231,7 @@ impl World {
 
     /// Starts the project manager, as the button in the app does.
     pub fn start_manager(&mut self) -> String {
-        let who = AgentChoice::Saved {
-            name: "manager".into(),
-            model: None,
-            effort: None,
-        };
+        let who = AgentChoice::saved("manager");
         let started = self
             .call(StartManager {
                 directory: self.project.clone(),
@@ -313,11 +309,7 @@ impl World {
             chosen: ChosenAgent {
                 branch: BranchId(branch.into()),
                 step: Some(StepId(step.into())),
-                who: AgentChoice::Saved {
-                    name: to.into(),
-                    model: None,
-                    effort: None,
-                },
+                who: AgentChoice::saved(to),
             },
         })
         .expect("give the step to somebody else");

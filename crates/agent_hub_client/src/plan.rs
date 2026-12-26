@@ -80,6 +80,9 @@ pub enum AgentChoice {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        /// Why not on its own ones, for the user. `None` if the user chose these.
+        #[serde(default)]
+        why: Option<String>,
     },
     /// One that does not exist yet. It is saved, for this and the next time,
     /// when the user approves it.
@@ -87,11 +90,34 @@ pub enum AgentChoice {
 }
 
 impl AgentChoice {
+    /// On its own model and effort.
+    pub fn saved(name: impl Into<String>) -> Self {
+        Self::Saved {
+            name: name.into(),
+            model: None,
+            effort: None,
+            why: None,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Saved { name, .. } => name,
             Self::New(agent) => &agent.name,
         }
+    }
+
+    /// Whether the same agent runs on the same in both, whatever was said for it.
+    pub fn runs_like(&self, other: &Self) -> bool {
+        let without_reason = |choice: &Self| {
+            let mut choice = choice.clone();
+            match &mut choice {
+                Self::Saved { why, .. } => *why = None,
+                Self::New(agent) => agent.why.clear(),
+            }
+            choice
+        };
+        without_reason(self) == without_reason(other)
     }
 }
 
@@ -997,11 +1023,7 @@ mod tests {
     use super::*;
 
     fn saved(name: &str) -> AgentChoice {
-        AgentChoice::Saved {
-            name: name.into(),
-            model: None,
-            effort: None,
-        }
+        AgentChoice::saved(name)
     }
 
     fn step(id: &str, task: &str) -> StepDraft {
@@ -1048,6 +1070,19 @@ mod tests {
 
     fn done() -> StepState {
         StepState::done("ok")
+    }
+
+    #[test]
+    fn what_is_said_for_an_agent_does_not_make_it_another_one() {
+        let on = |model: &str, why: Option<&str>| AgentChoice::Saved {
+            name: "writer".into(),
+            model: Some(model.into()),
+            effort: None,
+            why: why.map(str::to_owned),
+        };
+        assert!(on("opus", Some("It is hard")).runs_like(&on("opus", None)));
+        assert!(!on("opus", None).runs_like(&on("haiku", None)));
+        assert!(!on("opus", None).runs_like(&saved("writer")));
     }
 
     #[test]
