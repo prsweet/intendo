@@ -5,6 +5,10 @@ description: Merge zed-industries/zed into Intendo — report drift, preview con
 
 # Sync with upstream Zed
 
+How a merge works, and why Zed's tree gets our names first, is in
+`docs/intendo/maintaining/merging-zed.md`. Read that page before the first step: the commands
+of the merge itself are there and not here.
+
 Intendo tracks Zed's `main`. Zed lands roughly 15 commits a day, so **merge weekly**;
 a month is the hard ceiling. Conflict pain grows faster than linearly with drift —
 reconciling three overlapping refactors at once is far worse than three merges of one
@@ -20,26 +24,20 @@ the fork's own crates.
 ```sh
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/zed-industries/zed.git
 git fetch upstream main
-git rev-list --count HEAD..upstream/main
+git rev-list --count zed-renamed..upstream/main
 git log -1 --format=%ad upstream/main
 ```
 
-Report the count and how long it has been. Then preview the damage without committing:
-
-```sh
-git merge --no-commit --no-ff upstream/main >/dev/null 2>&1
-git diff --name-only --diff-filter=U
-git merge --abort
-```
+Report the count and how long it has been.
 
 Also check whether upstream touched the files the fork's crates *call into* — drift here
 produces no conflicts at all:
 
 ```sh
-for f in crates/editor/src/editor.rs crates/editor/src/display_map.rs \
+for f in crates/editor/src/editor.rs crates/editor/src/display_map.rs crates/agent_ui/src/agent_panel.rs \
          crates/language/src/language.rs crates/markdown/src/markdown.rs \
          crates/workspace/src/item.rs; do
-  n=$(git rev-list --count HEAD..upstream/main -- "$f")
+  n=$(git rev-list --count zed-renamed..upstream/main -- "$f")
   [ "$n" -gt 0 ] && echo "$n  $f"
 done
 ```
@@ -49,12 +47,9 @@ Summarize for the user before merging: N commits, which conflicts, which risky A
 ## 2. Merge on a branch
 
 Never merge straight onto `main`. Record the visual-test baselines (step 5) after creating
-the branch and before running `git merge`, because they have to show the pre-merge app.
-
-```sh
-git checkout -b merge-upstream-$(date +%Y-%m-%d)
-git merge --no-ff upstream/main
-```
+the branch and before running `git merge`, because they have to show the pre-merge app. Then
+follow "Every merge" in `merging-zed.md`: what is merged is `zed-renamed`, never
+`upstream/main`.
 
 ## 3. Resolve
 
@@ -64,9 +59,9 @@ live in their own crates and only *register* into shared files:
 | File | What is ours |
 | --- | --- |
 | `Cargo.toml` | `pdf_viewer` / `typeset_preview` member and path entries |
-| `crates/zed/src/main.rs` | `markdown_live_preview::init`, `pdf_viewer::init`, `typeset_preview::init` |
-| `crates/zed/src/zed.rs` | `PdfViewToolbarControls` in the toolbar block |
-| `crates/zed/src/zed/quick_action_bar/preview.rs` | `PreviewTarget::Typeset` variant and its arms |
+| `crates/intendo/src/main.rs` | `markdown_live_preview::init`, `pdf_viewer::init`, `typeset_preview::init` |
+| `crates/intendo/src/intendo.rs` | `PdfViewToolbarControls` in the toolbar block |
+| `crates/intendo/src/intendo/quick_action_bar/preview.rs` | `PreviewTarget::Typeset` variant and its arms |
 | `crates/project_panel/src/project_panel.rs` | header buttons, refresh, typeset menu entry |
 | `crates/languages/src/lib.rs` | `markdown_oxide` module and its markdown adapter |
 | `assets/settings/default.json` | `autosave` default, live-preview settings |
@@ -88,7 +83,7 @@ cargo check -p markdown_live_preview -p pdf_viewer -p typeset_preview -p languag
 
 # 2. The app and the shared crates the fork patches.
 #    DEVELOPER_DIR is required: CommandLineTools lacks the Metal shader compiler.
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo check -p zed -p editor -p project_panel
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo check -p intendo -p editor -p project_panel
 
 # 3. Contract tests catch semantic drift a clean compile hides.
 cargo nextest run -p markdown_live_preview -p pdf_viewer -p typeset_preview
@@ -98,12 +93,11 @@ cargo nextest run -p project_panel -p languages
 ```
 
 The fork breaks a fixed set of upstream tests on every merge — 11 save-prompt tests in
-`workspace`/`zed` plus `project_panel tests::undo::undo_create_dirty_file` (the fork's
-`autosave` default in `assets/settings/default.json`), `zed tests::test_action_namespaces`
-(the fork's two extra action namespaces), and the `collab *_postgres` tests (no local
-database). See "Tests the fork breaks permanently" in CLAUDE.md. Before blaming a merge for
+`workspace`/`intendo` plus `project_panel tests::undo::undo_create_dirty_file` (the fork's
+`autosave` default in `assets/settings/default.json`) and `intendo tests::test_action_namespaces`
+(the fork's own action namespaces) among them. See "Tests the fork breaks permanently" in `merging-zed.md`. Before blaming a merge for
 anything else, check whether the fork touches the files involved at all:
-`git diff $(git merge-base upstream/main main) main -- <path>`.
+`git diff $(git merge-base zed-renamed main) main -- <path>`.
 
 ## 5. Smoke-test the real app
 
@@ -116,7 +110,7 @@ that way. Two automated layers cover what the tests cannot.
 Screen Recording permission, so it runs in a background job too. It covers live preview
 rendering, link clicks and source reveal, the citation pipeline, and math.
 
-Its baselines are gitignored (`crates/zed/test_fixtures/visual_tests/`, upstream's
+Its baselines are gitignored (`crates/intendo/test_fixtures/visual_tests/`, upstream's
 choice), so a fresh worktree has none and every test "fails" with `Baseline not found`,
 which proves nothing. Record them from the pre-merge commit, **before step 2's
 `git merge`**, in the branch's own worktree, then compare after verifying:
@@ -124,11 +118,11 @@ which proves nothing. Record them from the pre-merge commit, **before step 2's
 ```sh
 # Before merging: record what main looks like.
 UPDATE_BASELINE=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  cargo run -p zed --bin zed-visual-test-runner --features visual-tests
+  cargo run -p intendo --bin intendo-visual-test-runner --features visual-tests
 
 # After step 4: compare the merge against it.
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  cargo run -p zed --bin zed-visual-test-runner --features visual-tests \
+  cargo run -p intendo --bin intendo-visual-test-runner --features visual-tests \
   && echo OK || echo FAILED
 ```
 
@@ -148,8 +142,8 @@ compiled PDF on disk and `Intendo.log`. It prints PASS/FAIL per check and exits 
 any failure, leaving screenshots for review:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo build -p zed \
-  && .claude/skills/sync-upstream/smoke.sh "$PWD/target/debug/zed" "$CLAUDE_JOB_DIR/tmp/smoke"
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer cargo build -p intendo \
+  && .claude/skills/sync-upstream/smoke.sh "$PWD/target/debug/intendo" "$CLAUDE_JOB_DIR/tmp/smoke"
 ```
 
 It takes keyboard focus for about a minute; do not run it while another job is driving
@@ -193,10 +187,10 @@ Open the body with this warning, because the repo squash-merges by convention:
 > **Merge with "Create a merge commit", not squash.** Squashing flattens the upstream
 > merge, and the next sync would re-merge every commit in it.
 
-A squash leaves `main` without upstream as a parent, so the next `git merge upstream/main`
+A squash leaves `main` without `zed-renamed` as a parent, so the next merge of it
 replays the whole range and conflicts all over again. Then give the commit count, a
 table of each conflict and how it was resolved, any change to the "Pending upstream"
-table in CLAUDE.md, and the step 4 and 5 results, with the permanently broken tests named
+table in `merging-zed.md`, and the step 4 and 5 results, with the permanently broken tests named
 as such. End with `Release Notes:` and `- N/A`.
 
 If `main` moves before the PR is merged, merge `origin/main` into the branch (as

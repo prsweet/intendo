@@ -6,14 +6,14 @@
 # <work-dir>/shots for review.
 #
 # usage: smoke.sh [app-binary] [work-dir]
-#   app-binary defaults to /Applications/Intendo.app/Contents/MacOS/zed
+#   app-binary defaults to /Applications/Intendo.app/Contents/MacOS/intendo
 #   work-dir   defaults to a fresh mktemp dir
 #
 # It takes keyboard focus for about a minute. Needs Accessibility permission for the
 # terminal (osascript), plus screencapture, swiftc, typst and pdftotext.
 set -uo pipefail
 
-APP=${1:-/Applications/Intendo.app/Contents/MacOS/zed}
+APP=${1:-/Applications/Intendo.app/Contents/MacOS/intendo}
 T=${2:-$(mktemp -d -t intendo-smoke)}
 # Intendo has logged to its own folder since 0.5.8 (paths::APP_NAME = "Intendo").
 LOG="$HOME/Library/Logs/Intendo/Intendo.log"
@@ -72,7 +72,7 @@ WINFO="$T/winfo"
 swiftc -O -o "$WINFO" "$SKILL_DIR/winfo.swift" 2>/dev/null || { echo "swiftc failed"; exit 2; }
 
 log_start=$(wc -c < "$LOG" 2>/dev/null || echo 0)
-ZED_RELEASE_CHANNEL=nightly ZED_LOG=info,pdf_viewer=debug,typeset_preview=debug \
+INTENDO_RELEASE_CHANNEL=nightly INTENDO_LOG=info,pdf_viewer=debug,typeset_preview=debug \
   nohup "$APP" --user-data-dir "$T/data" "$T/vault" \
   "$T/vault/paper.typ" "$T/vault/sample.pdf" "$T/vault/note.md" > "$T/stderr.log" 2>&1 &
 launcher=$!

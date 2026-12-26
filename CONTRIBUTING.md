@@ -1,7 +1,7 @@
 # Working on Intendo
 
 Start with [docs/intendo](./docs/intendo/README.md): what the app does, which part owns what, how it
-looks, and how the code is written. [CLAUDE.md](./CLAUDE.md) covers the editor that it is built into.
+looks, and how the code is written. [docs/intendo/maintaining](./docs/intendo/README.md#keeping-up-with-zed) covers the editor that it is built into.
 
 - **Build it** as described in [building.md](./docs/intendo/building.md).
 - **Check what you changed** with `./script/check-crates <crate>...`, and try it in the app.

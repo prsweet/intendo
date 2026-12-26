@@ -241,7 +241,7 @@ elif [[ "$channel" == "nightly" ]]; then
   export APP_NAME="Intendo Nightly"
   APP_ID="app.intendo.Intendo-Nightly"
 elif [[ "$channel" == "dev" ]]; then
-  # INTENDO: dev is Intendo's release channel (see CLAUDE.md), so this branch
+  # INTENDO: dev is Intendo's release channel (see docs/intendo/maintaining/shipping.md), so this branch
   # carries its branding. The identifier matches Cargo.toml's bundle metadata.
   export APP_NAME="Intendo"
   APP_ID="app.intendo.Intendo"
