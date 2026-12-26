@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
-source script/lib/blob-store.sh
 source script/lib/herdr-core.sh
 
 build_flag="--release"

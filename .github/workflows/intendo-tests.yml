@@ -43,6 +43,8 @@ jobs:
         with:
           cache-on-failure: true
       - run: ./script/check-keymaps && ./script/check-todos
+      # The app is not packed here, so at least what that loads has to be there.
+      - run: grep -rhoE '^source script/[^ ]+' script | cut -d' ' -f2 | sort -u | xargs ls
       - run: ./script/check-crates --no-tests --agents
 
   app:
