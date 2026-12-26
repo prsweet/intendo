@@ -7,7 +7,8 @@ Intendo is built on Zed and goes on merging from it. If its names were changed b
 every merge would be thousands of conflicts. So this script changes them, always in the
 same way: for a merge it runs on Zed's tree first, and what is merged then has our names.
 
-It also leaves out what is only for Zed as a company. See `DROPPED`.
+It also leaves out what is only for Zed as a company. See `DROPPED`. The lines that name such a
+crate go as well, so that a merge does not even see it.
 
 It works on the files that git knows and on new ones that are not ignored. Running it again
 changes nothing. At the end it prints which old names are left, and formats the code.
@@ -117,25 +118,44 @@ ZED_IN_A_SENTENCE = re.compile(r"\bZed\b(?![-.][\w$])")
 # Files that stay as they are.
 KEEP_FILES = [
     r"assets/licenses|(?:.*/)?LICENSE",  # the law asks for these
-    r"docs/|crates/docs_preprocessor/",  # our pages about being built on Zed, and what made its manual
+    r"docs/",  # our pages about being built on Zed
     r"(?:CLAUDE|README|CONTRIBUTING)\.md|\.claude/skills/sync-upstream/",  # the same
     r"crates/extension_api/|extensions/",  # what Zed publishes for extensions
     r"crates/git_hosting_providers/",  # its tests read the addresses of Zed's repository
     r"script/install\.sh|script/rename-from-zed",  # one installs Zed, the other is this one
-    # What runs only in Zed's organisation on GitHub, with its machines and accounts.
-    r"tooling/(?:compliance|crates_io_client)/|tooling/xtask/src/tasks/(?:workflow|gpui|compliance)",
 ]
 
-# What is only for Zed as a company: its terms, its manual and website, and what runs in its
-# organisation on GitHub. We don't have these files, and a merge must not bring them back.
+# What is only for Zed as a company: its terms, its manual and website, its servers, how it
+# trains and compares models, and what runs in its organisation on GitHub. We don't have these
+# files, and a merge must not bring them back. Nothing that the app is built or tested with may
+# be among them.
 DROPPED = re.compile("|".join([
     r"CODE_OF_CONDUCT\.md|legal/|script/(?:terms/|generate-terms-rtf)",
     r"docs/(?!intendo/)|script/(?:trigger-docs-build|check-links)|\.config/lychee\.toml",
     r"\.github/(?:workflows|ISSUE_TEMPLATE)/(?!intendo[-_]|config\.yml)",
     r"\.github/(?:CODEOWNERS|FUNDING\.yml|DISCUSSION_TEMPLATE/|actionlint\.yml|renovate\.json|zizmor\.yml)",
     r"script/(?:github|community-pr-|update_top_ranking_issues/|danger/|snowflake_helpers)",
-    r"\.(?:cloudflare|factory|wezel)/|Procfile|Dockerfile-collab",
+    r"\.(?:cloudflare|factory|wezel)/|Procfile|Dockerfile-|ci/|corgi\.toml|extensions/workflows/",
+    r"crates/(?:collab|docs_preprocessor|edit_prediction_cli|eval_cli|sandbox_linux_test)/",
+    r"tooling/(?:compliance|crates_io_client|xtask)/|nix/tests/|\.cargo/(?:ci|collab)-config\.toml",
+    # The server of its collaboration.
+    r"script/(?:bootstrap|collab-flamegraph|deploy-collab|digital-ocean-db|drop-test-dbs|intendo-local"
+    r"|zed-local|kube-shell|reset_db|run-local-minio|seed-db|what-is-deployed|lib/deploy-helpers)",
+    # How it makes its releases, and the machines that it does that on.
+    r"script/(?:build-docker|bump-|cherry-pick|clear-target-dir|create-draft-release"
+    r"|determine-release-channel|download-wasi-sdk|draft-release-notes|flatpak/|install-cmake"
+    r"|generate-(?:action-metadata|merge-conflict-benchmark)|get-(?:pull-requests-since"
+    r"|release-notes-since|released-version)|lib/(?:blob-store|bump-version|release-notes)"
+    r"|run-unit-evals|select-sentry|setup-sccache|snap-|trigger-release|upload-"
+    # It wraps cargo and sends to Zed how long a build of theirs took.
+    r"|cargo$|cargo-timing-info)",
 ]))
+
+# Lines of other files that are only about those.
+DROPPED_LINES = {
+    ".cargo/config.toml": r"(?m)^xtask = .*\n",
+    ".config/nextest.toml": r"(?m)^\[\[profile\.default\.overrides\]\]\nfilter = 'package\(collab\).*\n.*\n\n",
+}
 
 
 def git(folder, *arguments):
@@ -285,6 +305,36 @@ def drop(folder, names):
         remove_emptied(os.path.dirname(os.path.join(folder, name)))
 
 
+def taken_from_workspace(folder, names):
+    """Which dependencies the crates among these files have from the workspace."""
+    taken = set()
+    for name in names:
+        if name.endswith("/Cargo.toml"):
+            with open(os.path.join(folder, name)) as file:
+                taken.update(re.findall(
+                    r"(?m)^([\w-]+)(?:\.workspace = true| = \{[^}]*\bworkspace = true)", file.read()
+                ))
+    return taken
+
+
+def without_dropped(texts, dropped, unused):
+    """The texts without the lines that only name what is dropped. `unused`: dependencies
+    that nobody has any more."""
+    patterns = dict(DROPPED_LINES)
+    crates = [os.path.dirname(name) for name in dropped if name.endswith("/Cargo.toml")]
+    if crates:
+        named = "|".join(map(re.escape, crates))
+        # As a member of the workspace, or as something that others in it may use.
+        lines = [rf'(?: *|[\w-]+ = \{{ path = )"(?:{named})".*\n']
+        lines += [rf'{re.escape(name)} = (?:".*"|\{{[^}}]*\}})\n' for name in sorted(unused)]
+        patterns["Cargo.toml"] = "(?m)^(?:" + "|".join(lines) + ")"
+    changed = {
+        name: re.sub(pattern, "", texts[name])
+        for name, pattern in patterns.items() if name in texts
+    }
+    return {**texts, **changed}
+
+
 def move(folder, moves):
     for old, new in moves.items():
         os.makedirs(os.path.dirname(os.path.join(folder, new)), exist_ok=True)
@@ -315,16 +365,19 @@ def main():
     folder = git(sys.argv[1] if len(sys.argv) > 1 else ".", "rev-parse", "--show-toplevel").strip()
     names = files_in(folder)
     dropped = [name for name in names if DROPPED.match(name)]
+    unused = taken_from_workspace(folder, dropped)
     drop(folder, dropped)
     names = [name for name in names if name not in dropped]
-    texts = read_all(folder, names)
+    unused -= taken_from_workspace(folder, names)
+    on_disk = read_all(folder, names)
+    texts = without_dropped(on_disk, dropped, unused)
     packages = re.findall(r'(?m)^name = "(.*)"\nversion = .*\nsource = ', texts.get("Cargo.lock", ""))
     rules = Rules(sorted({name for name in packages if re.search(r"(?<![a-z])zed(?![a-z])", name)}))
 
     new_texts = {}
     for name, text in texts.items():
         new_text = rules.apply(text, name) if re.search("zed", text, re.IGNORECASE) else text
-        if new_text != text:
+        if new_text != on_disk[name]:
             new_texts[name] = sort_lock_file(new_text) if name == "Cargo.lock" else new_text
     # A path is not a sentence, so what stays in our sentences does not stay in it.
     may_move = lambda name: not STAYS.match(name) or MOVES_WITH_ITS_CRATE.match(name)
@@ -342,6 +395,9 @@ def main():
     )
     print_what_is_left({**texts, **new_texts})
     sys.stdout.flush()
+    # This takes what only the dropped crates needed out of `Cargo.lock`.
+    metadata = ["cargo", "metadata", "--format-version", "1"]
+    subprocess.run(metadata, cwd=folder, stdout=subprocess.DEVNULL, check=True)
     sys.exit(subprocess.call(["cargo", "fmt", "--all"], cwd=folder))
 
 
