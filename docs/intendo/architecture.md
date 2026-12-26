@@ -344,10 +344,15 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
   agents. What a CLI has built in and can't be turned off is fine if it does neither.
 - Everybody in a plan has our tools and none of the user's own: no plugins, connectors, hooks or browser. Those
-  would be a way around the plan, and Claude reads their descriptions with every request. Claude also
-  gets a shorter list of skills, with all of their names, and a writer none of its own tools for
-  publishing pages and asking the user. Measure what that saves in a terminal: with `-p` it leaves
-  some of them out by itself.
+  would be a way around the plan, and Claude reads their descriptions with every request. One gap is left:
+  the user's hooks still run in Claude Code. It can only leave out all of the user's settings, and then their
+  `CLAUDE.md`, their skills and maybe their login would be gone too (2.1.352).
+- Whoever has a step does it alone. Helpers of its own would be in no chart, and on top of those who may
+  work at once. A test asks every recipe for this.
+- Claude's own tools are named for each role (`TO_READ`, `TO_READ_AND_RUN`, `TO_WORK`), and not those to
+  leave out: an update brings new ones, and one of them alone was longer than all the others together. Its
+  own skills are off, those of the user and the project stay. With that a writer begins with 11.8k tokens in
+  place of 18.6k. Measure it in a terminal: with `-p` it leaves some of them out by itself.
 - Claude has our tools in view from the start (`alwaysLoad`). It would otherwise look for them first,
   and often call them wrongly.
 - Antigravity asks before it opens `.git`, also in its own folder. The file that is there in a worktree

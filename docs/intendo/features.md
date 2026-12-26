@@ -45,6 +45,7 @@ and debug the code yourself.
 - Everybody who changes files has a folder of their own. Nobody is in anybody's way, and your project
   stays as it is until you merge.
 - Branches that don't depend on each other run at the same time.
+- Everybody who works is in the chart. Nobody in a plan starts helpers of its own that you don't see.
 - You can look into every agent's terminal and type into it. Usually you talk to the branch manager in the
   panel on the right.
 

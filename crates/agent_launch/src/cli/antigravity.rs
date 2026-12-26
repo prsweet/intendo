@@ -220,6 +220,9 @@ fn gate(role: Option<Role>, question: &str) -> Value {
     if tool == "send_message" && role.is_some_and(Role::is_in_a_plan) {
         return deny("Use the tools of intendo_intendo.");
     }
+    if tool.contains("subagent") && role.is_some_and(Role::is_in_a_plan) {
+        return deny("Do it yourself. Nobody would see your helpers in the plan.");
+    }
     if may_write {
         return json!({});
     }

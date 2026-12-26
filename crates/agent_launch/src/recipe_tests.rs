@@ -240,7 +240,7 @@ fn antigravity_is_held_back_by_its_hook() {
     assert!(decision(reader, run(false)));
     assert!(!decision(reader, run(true)));
     assert!(!decision(reader, write.clone()));
-    assert!(!decision(reader, subagent));
+    assert!(!decision(reader, subagent.clone()));
     assert!(!decision(reader, server("github")));
     assert!(decision(reader, server("intendo_intendo")));
     assert!(decision(reader, json!({ "name": "read_file" })));
@@ -249,6 +249,39 @@ fn antigravity_is_held_back_by_its_hook() {
         assert!(decision(role, write.clone()));
         assert!(decision(role, server("github")));
         assert!(!decision(role, server("intendo")));
+        assert_eq!(decision(role, subagent.clone()), role.is_none(), "{role:?}");
+    }
+}
+
+/// Everybody who works is in the chart, and counts for how many may work at once.
+#[test]
+fn nobody_in_a_plan_has_helpers_of_its_own() {
+    let tools = tools();
+    for cli in known_agents() {
+        for role in Role::ALL {
+            if !role.is_in_a_plan() || !is_suited(cli, role) {
+                continue;
+            }
+            let line = started(&assignment(cli, Some(role), &tools)).line;
+            match cli.id {
+                "claude" => {
+                    let (_, tools) = line.split_once(" --tools ").expect("a list");
+                    let tools = tools.split(' ').next().unwrap_or_default();
+                    let mut tools = tools.split(',');
+                    let helps = |tool| matches!(tool, "Agent" | "Task" | "Workflow" | "default");
+                    assert!(!tools.any(helps), "{role:?}: {line}");
+                }
+                "codex" => assert!(line.contains("agents.enabled=false"), "{role:?}: {line}"),
+                // Nothing is allowed except what is named.
+                "opencode" => {
+                    let nothing = r#""permissions":[{"action":"*","resource":"*","effect":"deny"}"#;
+                    assert!(line.contains(nothing), "{role:?}: {line}");
+                    assert!(!line.contains(r#""action":"task""#), "{role:?}: {line}");
+                }
+                "agy" => {} // Its hook is asked, see above.
+                other => panic!("say here what keeps {other} from it"),
+            }
+        }
     }
 }
 

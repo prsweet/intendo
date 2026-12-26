@@ -49,9 +49,12 @@ As of 26 December 2026.
   pointer is on **Approve plan**. The project memory and the planning notes say what belongs into them.
 - A saved agent keeps the model and effort that you saved it with. A manager who wants others for a
   step has to say why, and you can read that in the chart.
-- **Newest:** A branch that changes nothing, such as the review of a pull request, is **Ready to read** and has a
+- A branch that changes nothing, such as the review of a pull request, is **Ready to read** and has a
   button to close it. Before, it offered to merge, which would have merged that pull request. When the plan
   whose branch you look at is over, you are back at the project manager and not on an empty page.
+- **Newest:** An agent in a plan gets only the tools for its step. One who writes begins with 11.8k tokens, and
+  not with 18.6k, and has more room for the skills that are yours. Nobody in a plan starts helpers that you don't
+  see in the chart.
 
 ## Next, in this order
 

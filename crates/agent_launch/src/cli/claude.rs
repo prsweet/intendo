@@ -36,25 +36,24 @@ const HOOK_SECONDS: u64 = 600;
 /// by name, but describing each one costs more than the task of a small step.
 const SKILLS_LIST: &str = "3000";
 
-/// Its tools that reach the user's other sessions, here or in the cloud.
-const OTHER_SESSIONS: [&str; 5] = [
+const TO_READ: &str = "Read,Grep,Glob";
+const TO_READ_AND_RUN: &str = "Read,Grep,Glob,Bash";
+/// Each request carries what these are, and an update adds others: for publishing
+/// pages, for helpers that nobody sees in the plan, for asking the user past the branch
+/// manager. So they are named, and not those to leave out. `ToolSearch` keeps the rare
+/// ones out of the request until they are needed. Bash finds and searches.
+const TO_WORK: &str = "Bash,Read,Edit,Write,ToolSearch,NotebookEdit,WebFetch,WebSearch,Monitor,\
+                       TaskStop,Skill";
+
+/// These don't count as built in, so they are there in spite of such a list: what reaches
+/// the user's other sessions, here or in the cloud, and what draws charts in a chat.
+const NOT_IN_A_PLAN: [&str; 6] = [
     "SendMessage",
     "ListAgents",
     "RemoteTrigger",
     "SendToProject",
     "SendToProjectContext",
-];
-
-/// Its tools that have no place in a step: publishing pages, waking itself up later,
-/// and asking the user past the branch manager. Each request carries what they are,
-/// and that of `Artifact` alone is longer than everything else in it.
-const NOT_FOR_A_STEP: [&str; 6] = [
-    "Artifact",
-    "ArtifactComments",
-    "ArtifactData",
-    "AskUserQuestion",
-    "CronCreate",
-    "ScheduleWakeup",
+    "mcp__easel",
 ];
 
 #[derive(Debug)]
@@ -92,13 +91,16 @@ impl Recipe for Claude {
         match role {
             Some(role) if role.is_manager() => {
                 push("--permission-mode", "dontAsk".to_owned());
-                push("--tools", "Read,Grep,Glob".to_owned());
+                push("--tools", TO_READ.to_owned());
             }
             Some(role) if !role.may_change_files() => {
                 push("--permission-mode", "dontAsk".to_owned());
-                push("--tools", "Read,Grep,Glob,Bash".to_owned());
+                push("--tools", TO_READ_AND_RUN.to_owned());
             }
-            Some(role) if role.is_in_a_plan() => push("--permission-mode", "auto".to_owned()),
+            Some(role) if role.is_in_a_plan() => {
+                push("--permission-mode", "auto".to_owned());
+                push("--tools", TO_WORK.to_owned());
+            }
             _ => {}
         }
 
@@ -125,6 +127,8 @@ impl Recipe for Claude {
         let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
         if is_in_a_plan {
             settings["env"] = json!({ "SLASH_COMMAND_TOOL_CHAR_BUDGET": SKILLS_LIST });
+            // Those of the user and of the project are left, and have the space.
+            settings["disableBundledSkills"] = json!(true);
         }
         if role.is_some_and(Role::has_its_own_folder) {
             // Its own memory is one for each folder, and this folder is new and gone
@@ -166,11 +170,7 @@ impl Recipe for Claude {
             words.push("--strict-mcp-config".to_owned());
             // The browser tools are built in and not left out by that.
             words.push("--no-chrome".to_owned());
-            let mut left_out = OTHER_SESSIONS.to_vec();
-            if role.is_some_and(|role| role.has_its_own_folder() && role.may_change_files()) {
-                left_out.extend(NOT_FOR_A_STEP);
-            }
-            words.extend(["--disallowedTools".to_owned(), left_out.join(",")]);
+            words.extend(["--disallowedTools".to_owned(), NOT_IN_A_PLAN.join(",")]);
         }
         if let Some(message) = assignment.message {
             words.extend(["--".to_owned(), message.to_owned()]);

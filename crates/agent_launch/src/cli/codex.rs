@@ -92,7 +92,6 @@ impl Recipe for Codex {
 /// them could write for a role that may not, and all of them take room.
 pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> {
     let role = assignment.role;
-    let may_write = role.is_none_or(Role::may_change_files);
     let mut words = vec![CLI.program.to_owned()];
     if let Some(model) = assignment.model {
         words.extend(["--model".to_owned(), model.to_owned()]);
@@ -124,7 +123,9 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
     }
     // Its question whether to update would stand before the first message.
     set("check_for_update_on_startup=false".to_owned());
-    if !may_write {
+    if is_in_a_plan {
+        // Nobody would see its helpers in the plan, and they would come on top of those
+        // who may work at once.
         set("agents.enabled=false".to_owned());
     }
     // Its sandboxes read everything, so a manager needs no more than to know
