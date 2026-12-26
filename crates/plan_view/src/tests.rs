@@ -732,14 +732,20 @@ fn a_plan_that_gets_its_steps_is_zoomed_to_its_new_width(cx: &mut TestAppContext
     unplanned.plans[0].branches.truncate(1);
     let mut test = Test::new(unplanned, cx);
     test.cx.simulate_resize(size(px(800.), px(900.)));
-    // Under the pointer it would hold still.
-    test.move_pointer(point(px(-10.), px(-10.)));
-    test.cx.run_until_parked();
+    let on_the_chart = test.at("plan-chart").center();
+    test.move_pointer(on_the_chart);
     test.cx.update(|window, cx| window.simulate_next_frame(cx));
     test.cx.run_until_parked();
     assert_eq!(test.zoom(), "100 %");
 
     test.change(|state| state.plans = planned.plans);
+    test.cx.update(|window, cx| window.simulate_next_frame(cx));
+    test.cx.run_until_parked();
+    assert_eq!(test.zoom(), "100 %", "nothing moves under the pointer");
+
+    // Where the pointer is after the plan was approved.
+    let below = test.at("stop-plan").center();
+    test.move_pointer(below);
     test.cx.update(|window, cx| window.simulate_next_frame(cx));
     test.cx.run_until_parked();
     assert_ne!(test.zoom(), "100 %");

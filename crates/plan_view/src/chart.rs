@@ -32,6 +32,8 @@ pub(crate) struct Chart {
     /// shows, and a plan grows as its steps are planned.
     fitted_to: Option<(Pixels, Pixels)>,
     is_zoomed_by_user: bool,
+    /// Zooming by itself would move what the pointer is on.
+    is_hovered: bool,
 }
 
 impl Default for Chart {
@@ -41,6 +43,7 @@ impl Default for Chart {
             zoom: 1.,
             fitted_to: None,
             is_zoomed_by_user: false,
+            is_hovered: false,
         }
     }
 }
@@ -218,8 +221,7 @@ impl PlanView {
         let view = (!self.chart.is_zoomed_by_user).then(|| cx.entity());
         let fitted_to = self.chart.fitted_to;
         let plan_width = self.layout.size.width;
-        // Zooming would move what the pointer is on.
-        let is_hovered = self.is_hovered;
+        let is_hovered = self.chart.is_hovered;
         let cards = canvas(
             move |bounds, window, cx| {
                 let seen = window.content_mask().bounds;
@@ -282,6 +284,10 @@ impl PlanView {
             .flex_1()
             .min_h_0()
             .w_full()
+            .on_hover(cx.listener(|this, is_hovered, _, cx| {
+                this.chart.is_hovered = *is_hovered;
+                cx.notify();
+            }))
             .on_pinch(cx.listener(|this, event, window, cx| {
                 this.chart.pinch(event, &this.layout, window.rem_size());
                 cx.stop_propagation();
