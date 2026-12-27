@@ -1,6 +1,7 @@
 //! The program that runs in the folder of a branch, below its files. The user marks what
 //! they mean on its screen, and says what should be different.
 
+use agent_hub_client::now_ms;
 use agent_hub_store::branch_terminals;
 use agent_ui::run_in_branch;
 use anyhow::Result;
@@ -51,6 +52,7 @@ struct Program {
     /// What Herdr knows it by.
     key: String,
     command: SharedString,
+    started_ms: u64,
     /// `None` until it is there, or if it can't be shown.
     view: Option<Entity<TerminalView>>,
     _open: Task<()>,
@@ -107,8 +109,8 @@ impl ProgramPanel {
         let comments = self.comments.read(cx);
         let found = branch_terminals(comments.plan, &comments.branch, cx);
         let found = found.into_iter().rev();
-        let mut found = found.filter_map(|it| Some((it.key, it.runs?)));
-        let Some((key, command)) = found.next() else {
+        let mut found = found.filter_map(|it| Some((it.key, it.runs?, it.started_ms)));
+        let Some((key, command, started_ms)) = found.next() else {
             if self.program.take().is_some() {
                 self.marking = None;
                 cx.notify();
@@ -133,6 +135,7 @@ impl ProgramPanel {
         self.program = Some(Program {
             key,
             command: command.into(),
+            started_ms,
             view: None,
             _open: open,
         });
@@ -183,8 +186,9 @@ impl ProgramPanel {
             && written != Some(*comment)
         {
             self.marking = None;
-            cx.notify();
         }
+        // The code may have changed.
+        cx.notify();
     }
 
     pub(crate) fn screen(&self, cx: &App) -> Option<TerminalBounds> {
@@ -265,6 +269,12 @@ impl ProgramPanel {
         let is_choosing = matches!(self.marking, Some(Marking::Choosing { .. }));
         let command = Label::new(program.command.clone());
         let command = command.size(LabelSize::Small).buffer_font(cx).truncate();
+        let is_old = program.started_ms < self.comments.read(cx).changed_ms(cx);
+        let is_old = is_old.then(|| {
+            Label::new("Started before the last change")
+                .size(LabelSize::Small)
+                .color(Color::Warning)
+        });
         h_flex()
             .w_full()
             .h_8()
@@ -273,7 +283,18 @@ impl ProgramPanel {
             .justify_between()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(div().min_w_0().child(command))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_3()
+                    .child(div().min_w_0().child(command))
+                    .children(is_old.map(|is_old| {
+                        div()
+                            .flex_shrink_0()
+                            .debug_selector(|| "old-program".into())
+                            .child(is_old)
+                    })),
+            )
             .map(|this| match is_choosing {
                 true => {
                     let text = "Drag over what you mean, or click a line. Enter takes all of it.";
@@ -479,6 +500,7 @@ impl ProgramPanel {
         self.program = Some(Program {
             key: String::new(),
             command: command.to_owned().into(),
+            started_ms: now_ms(),
             view: None,
             _open: Task::ready(()),
         });

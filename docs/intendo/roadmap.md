@@ -52,9 +52,15 @@ As of 27 December 2026.
 - A branch that changes nothing, such as the review of a pull request, is **Ready to read** and has a
   button to close it. Before, it offered to merge, which would have merged that pull request. When the plan
   whose branch you look at is over, you are back at the project manager and not on an empty page.
-- **Newest:** An agent in a plan gets only the tools for its step. One who writes begins with 11.8k tokens, and
+- An agent in a plan gets only the tools for its step. One who writes begins with 11.8k tokens, and
   not with 18.6k, and has more room for the skills that are yours. Nobody in a plan starts helpers that you don't
   see in the chart.
+- **Newest:** You go through a branch in the editor, change it yourself and comment on it. Comments are collected and sent
+  together, each to the agent that wrote those lines, and no manager is paid for it. A comment can also be about the
+  running program, with a picture of it. The same conversation goes on while that is cheap, otherwise a new agent gets
+  the comments, the lines, that change and your decisions. What you change is a commit of its own, and the checks run on it.
+  In a trial with small Codex models four comments took 24k tokens and 36 seconds. What a correction takes with a large
+  model in a large project is not measured yet. It should be less than 100k.
 
 ## Next, in this order
 
@@ -65,33 +71,22 @@ characters before its first change, and none of the five ever saw what it had ma
 
 One goal at a time. Each has a picture or a trial before it is built, and it is done when the user has used it.
 
-1. **Go through a branch, edit it, comment on it.** A branch opens in the editor, with its changes marked.
-   Comments are collected and sent together, each to the agent that wrote those lines, without a manager in
-   between. The project manager is only told. A comment can also be about the running program, with a picture of it.
-   - Who wrote a line is what git says about the commit of its step. Line numbers are not stored, as they are wrong
-     after the next change. If git can't say, the last one to change the file gets it, and the user can choose another.
-     For a picture, the words in it are looked for in what the branch changed. If they aren't there, the user chooses.
-   - Missing for that: every commit of a step that came back, not only the last, and which conversation it was.
-   - Who goes on is chosen by what it costs: the same conversation while that is small, otherwise a new agent
-     with the comments, the lines, that change and the user's decisions. The whole task only if the goal is another one.
-   - The user edits once the branch is ready. That is a commit of its own, and the checks run again. Today an edit
-     that is not committed is left out of the merge without a word.
-   - *Done when* a small correction takes less than 100k.
-2. **Agents that see what they made.** An agent runs the program and gets its screen as text, or as a picture
+1. **Agents that see what they made.** An agent runs the program and gets its screen as text, or as a picture
    where the look matters. *Done when* an agent finds a fault in the look before the user does.
-3. **A map of the code**, as a tool of ours for every CLI: a function, who calls it and its tests, within a size
+2. **A map of the code**, as a tool of ours for every CLI: a function, who calls it and its tests, within a size
    that the agent names. Tried by hand first, on the branch that was measured: the same task with and without a map, and
    again only if the results are close. *Done when* that task takes less than 900k and all tests pass.
-4. **Memory that notices when it is wrong.** A fact about the code names the files that it is from, and is checked
+3. **Memory that notices when it is wrong.** A fact about the code names the files that it is from, and is checked
    again when they change. A decision of the user stays until the user decides otherwise. *Done when* the fact that
    was wrong in the measured project would have been found.
-5. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
+4. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
    manager with `lead_project`. Then the rule that no settings of a CLI are changed is another one: one entry, only
-   after a yes, removed with one click.
+   after a yes, removed with one click. The command for that is there (`intendo-agents connect`), and no screen offers it.
+   With it alone, two chats outside a plan can ask each other and get the whole answer.
 
 ## Later
 
-- **What happens, as events**, and routines that start by them. Taken out of the five above once several of them need the
+- **What happens, as events**, and routines that start by them. Taken out of the four above once several of them need the
   same, not built ahead of them.
 - **Any CLI in real plans.** OpenCode and Codex are done. Antigravity in a whole plan, then Copilot, which takes
   tools for one start, and Grok if it does too.
@@ -103,8 +98,8 @@ One goal at a time. Each has a picture or a trial before it is built, and it is 
 
 - **Only macOS on Apple silicon is tried out.** Windows and Linux are not, and plans need Unix. For Linux it is
   only checked that our parts without a window compile.
-- **Only Claude Code has run whole plans inside the app.** Codex and OpenCode have each done one without the window, and
-  OpenCode a part of one inside it.
+- **Only Claude Code and Codex have run whole plans inside the app.** OpenCode has done one without the window, and a part
+  of one inside it.
 - **Antigravity asks in every folder of a plan if you don't trust the project itself.** Open Antigravity in the project
   once and say yes there: then all folders that Intendo makes from it count as trusted too. Until then its agent waits
   for you, or you hand its step over to another agent.

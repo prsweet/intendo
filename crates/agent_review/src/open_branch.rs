@@ -223,7 +223,7 @@ pub(crate) fn branch_in(workspace: &Workspace, cx: &App) -> Option<(PlanId, Bran
     Some((comments.plan, comments.branch.clone()))
 }
 
-fn editor_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Editor>> {
+pub(crate) fn editor_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Editor>> {
     match item.downcast::<BranchDiff>() {
         Some(diff) => Some(diff.read(cx).editor(cx).read(cx).rhs_editor().clone()),
         None => item.act_as::<Editor>(cx),

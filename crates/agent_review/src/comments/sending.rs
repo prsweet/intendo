@@ -1,6 +1,8 @@
 //! How the comments get to the agents, together with what the user has edited.
 
-use agent_hub_client::{Comment, SendComments, comments_in_words};
+use agent_hub_client::{
+    Comment, SendComments, Standing, Step, StepId, StepState, comments_in_words, now_ms,
+};
 use agent_hub_store::{Unfinished, UnfinishedWork};
 use anyhow::{Context as _, Result};
 use collections::HashSet;
@@ -37,7 +39,70 @@ pub(crate) fn keep_unfinished(comments: &Entity<BranchComments>, cx: &mut App) {
         .detach();
 }
 
+/// What an agent has been told.
+#[derive(Clone)]
+pub(super) struct SentComment {
+    step: StepId,
+    text: String,
+    /// How often the step had been done by then.
+    attempts: usize,
+}
+
+/// What became of the comments that one agent got.
+pub(crate) struct SentToOne<'a> {
+    pub step: &'a Step,
+    pub standing: Standing,
+    pub texts: Vec<&'a str>,
+}
+
 impl BranchComments {
+    /// What the agents have, by who has it.
+    pub fn sent<'a>(&'a self, cx: &'a App) -> Vec<SentToOne<'a>> {
+        let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
+        let agents = self.agents.read(cx).agents();
+        let sent = steps.iter().filter_map(|step| {
+            let its = || self.sent.iter().filter(|it| it.step == step.draft.id);
+            its().next()?;
+            let standing = match step.standing(agents) {
+                // The step was done before they came, too.
+                Standing::Done if its().any(|it| !it.is_done_in(step)) => Standing::Waiting,
+                standing => standing,
+            };
+            Some(SentToOne {
+                step,
+                standing,
+                texts: its().map(|it| it.text.as_str()).collect(),
+            })
+        });
+        sent.collect()
+    }
+
+    fn have_arrived(
+        &mut self,
+        ids: &HashSet<CommentId>,
+        sent: Vec<SentComment>,
+        cx: &mut Context<Self>,
+    ) {
+        let branch = self.agents.read(cx).plan(self.plan);
+        let branch = branch.and_then(|plan| plan.branch(&self.branch));
+        self.sent.retain(|it| {
+            let step = branch.and_then(|branch| branch.step(&it.step));
+            step.is_some_and(|step| !it.is_done_in(step))
+        });
+        self.sent.extend(sent);
+        self.comments.retain(|comment| !ids.contains(&comment.id));
+        self.changed(cx);
+    }
+
+    /// When a file of the branch was last changed, by the user or by an agent.
+    pub fn changed_ms(&self, cx: &App) -> u64 {
+        let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
+        let attempts = steps.iter().flat_map(|step| &step.attempts);
+        let changed = attempts.filter(|attempt| attempt.commit.is_some());
+        let changed = changed.map(|attempt| attempt.done_ms).max();
+        changed.unwrap_or(0).max(self.saved_ms)
+    }
+
     pub fn sending(&self) -> &Sending {
         &self.sending
     }
@@ -85,6 +150,12 @@ impl BranchComments {
         if comments.is_empty() {
             return;
         }
+        let told = comments.iter().map(|comment| SentComment {
+            step: comment.step.clone(),
+            text: comment.text.clone(),
+            attempts: self.attempts_at(&comment.step, cx),
+        });
+        let told = told.collect::<Vec<_>>();
         let call = SendComments {
             plan: self.plan,
             branch: self.branch.clone(),
@@ -115,8 +186,7 @@ impl BranchComments {
                 match reply {
                     Ok(_) => {
                         this.sending = Sending::Idle;
-                        this.comments.retain(|comment| !ids.contains(&comment.id));
-                        this.changed(cx);
+                        this.have_arrived(&ids, told, cx);
                     }
                     // They stay until somebody has them.
                     Err(error) => {
@@ -128,6 +198,11 @@ impl BranchComments {
             .log_err();
         })
         .detach();
+    }
+
+    fn attempts_at(&self, step: &StepId, cx: &App) -> usize {
+        let step = self.branch(cx).and_then(|branch| branch.step(step));
+        step.map_or(0, |step| step.attempts.len())
     }
 
     /// A new file belongs to the branch once the user has saved it. What programs leave
@@ -150,6 +225,8 @@ impl BranchComments {
         cx.subscribe(file, |this, file, event, cx| {
             // Another project may be open beside it.
             if matches!(event, BufferEvent::Saved) && this.file_of(&file, cx).is_some() {
+                this.saved_ms = now_ms();
+                cx.notify();
                 this.new_files.extend(project_path(&file, cx));
                 this.add_to_git(cx).detach_and_log_err(cx);
             }
@@ -182,6 +259,12 @@ impl BranchComments {
                 this.new_files.retain(|file| !files.contains(file));
             })
         })
+    }
+}
+
+impl SentComment {
+    fn is_done_in(&self, step: &Step) -> bool {
+        matches!(step.state, StepState::Done { .. }) && step.attempts.len() > self.attempts
     }
 }
 

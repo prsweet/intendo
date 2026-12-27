@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use agent_hub_client::{BranchState, ProjectState, StepId};
+use agent_hub_client::{BranchState, ProjectState, Standing, StepId, StepState};
 use agent_hub_store::{UnfinishedWork, test_hub::TestHub};
 use git::Oid;
 use git::blame::{Blame, BlameEntry};
@@ -615,6 +615,72 @@ async fn above_each_file_is_what_can_be_done_with_the_branch(cx: &mut TestAppCon
         item.tab_content_text(0, cx)
     });
     assert_eq!(title, "Changes of Sessions last 30 days");
+}
+
+#[gpui::test]
+async fn the_button_above_a_file_comments_on_what_is_selected(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    editor.update_in(test.cx, |editor, window, cx| {
+        let lines = language::Point::new(1, 0)..language::Point::new(2, 1);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([lines])
+        });
+    });
+    test.click("comment-on-lines");
+    test.type_and_add("Say why");
+    test.click("send-comments");
+    assert_eq!(test.sent()[0].2, 2);
+}
+
+#[gpui::test]
+async fn the_user_sees_what_became_of_what_they_sent(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    test.click("send-comments");
+    assert!(test.is_shown("sent-comments"));
+    let sent = |test: &mut Test| {
+        test.comments().read_with(test.cx, |comments, cx| {
+            let sent = comments.sent(cx);
+            let sent = sent.iter().map(|it| (it.standing, it.texts.join(", ")));
+            sent.collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(sent(&mut test), [(Standing::Waiting, "Say why".into())]);
+
+    test.change(|state| state.plans[0].branches[0].steps[0].state = StepState::Working);
+    assert_eq!(sent(&mut test), [(Standing::Working, "Say why".into())]);
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.state = StepState::done("It says why".to_owned());
+        step.attempts.push(step.attempts[0].clone());
+    });
+    assert_eq!(sent(&mut test), [(Standing::Done, "Say why".into())]);
+
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say it better");
+    test.click("send-comments");
+    let next = [(Standing::Waiting, "Say it better".into())];
+    assert_eq!(sent(&mut test), next, "what is done makes room");
+}
+
+#[gpui::test]
+async fn a_program_says_so_if_the_code_is_newer(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    test.workspace.update_in(test.cx, |workspace, window, cx| {
+        show_test_program(workspace, "shop status", "0.00\n", window, cx)
+    });
+    test.cx.run_until_parked();
+    assert!(!test.is_shown("old-program"));
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        let mut attempt = step.attempts[0].clone();
+        attempt.done_ms = agent_hub_client::now_ms() + 60_000;
+        step.attempts.push(attempt);
+    });
+    assert!(test.is_shown("old-program"));
 }
 
 #[gpui::test]

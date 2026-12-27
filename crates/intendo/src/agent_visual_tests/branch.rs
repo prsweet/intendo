@@ -1,7 +1,7 @@
 //! A branch in the editor: its files, what it changed in them, and comments on that.
 
-use agent_hub_client::{Attempt, BranchId, PlanId, ProjectState, StepKind};
-use agent_hub_store::AgentHubStore;
+use agent_hub_client::{Attempt, BranchId, BranchState, PlanId, ProjectState, StepKind, StepState};
+use agent_hub_store::{AgentHubStore, test_hub::TestHub};
 use agent_ui::{OpenBranchFiles, ReviewChanges, ReviewedBy};
 use editor::Editor;
 use gpui::{Focusable as _, TaskExt as _};
@@ -177,8 +177,44 @@ impl OpenApp {
         self.picture(&format!("agents_branch{suffix}"), cx)?;
 
         self.mark_on_screen(suffix, cx)?;
+        self.send(root, &state, cx)?;
+        self.picture(&format!("agents_branch_sent{suffix}"), cx)?;
         self.review(branch, plan, cx)?;
         self.picture(&format!("agents_review{suffix}"), cx)
+    }
+
+    fn send(
+        &self,
+        root: &Path,
+        before: &ProjectState,
+        cx: &mut VisualTestAppContext,
+    ) -> Result<()> {
+        let mut state = before.clone();
+        let plan = state.plans.first_mut().context("there is no plan")?;
+        let branch = plan.branches.first_mut().context("there is no branch")?;
+        branch.state = BranchState::Working;
+        for step in &mut branch.steps {
+            if step.can_be_corrected() {
+                step.state = StepState::Working;
+            }
+        }
+        let folder = branch.place.as_ref().map(|place| place.folder.clone());
+        let folders = [root.to_path_buf(), folder.context("it has no folder")?];
+        let reply = serde_json::to_value(&*plan)?;
+        let hub = cx.update(TestHub::init);
+        hub.answer(move |_| Ok(reply.clone()));
+        let action = cx.update(|cx| cx.build_action("branch::SendComments", None))?;
+        self.dispatch(action, cx)?;
+        cx.update(|cx| {
+            let store = AgentHubStore::try_global(cx).context("there is no store")?;
+            for folder in folders {
+                let agents = store.update(cx, |store, cx| store.project(&folder, cx));
+                agents.update(cx, |agents, cx| agents.set_state(Some(state.clone()), cx));
+            }
+            anyhow::Ok(())
+        })?;
+        settle(cx);
+        Ok(())
     }
 
     fn mark_on_screen(&self, suffix: &str, cx: &mut VisualTestAppContext) -> Result<()> {

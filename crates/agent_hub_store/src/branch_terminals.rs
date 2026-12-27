@@ -19,6 +19,7 @@ pub struct BranchTerminal {
     pub key: String,
     /// The command it was opened with. It may have ended, but its shell is there.
     pub runs: Option<String>,
+    pub started_ms: u64,
 }
 
 impl BranchTerminal {
@@ -27,6 +28,7 @@ impl BranchTerminal {
             address: record.address.clone(),
             key: HcTerminals::key_of(record)?.to_owned(),
             runs: runs(record),
+            started_ms: record.created_ms,
         })
     }
 }
@@ -41,12 +43,12 @@ pub fn branch_terminals(plan: PlanId, branch: &BranchId, cx: &App) -> Vec<Branch
         .read(cx)
         .records()
         .filter(|record| record.labels.get(BRANCH_LABEL) == Some(&wanted))
-        .filter_map(|record| Some((record.created_ms, BranchTerminal::of(record)?)))
+        .filter_map(BranchTerminal::of)
         .collect::<Vec<_>>();
-    found.sort_by(|(one, first), (other, second)| {
-        (one, &first.address).cmp(&(other, &second.address))
+    found.sort_by(|one, other| {
+        (one.started_ms, &one.address).cmp(&(other.started_ms, &other.address))
     });
-    found.into_iter().map(|(_, terminal)| terminal).collect()
+    found
 }
 
 /// In which branch the user opened this terminal, if in any.

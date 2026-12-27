@@ -7,7 +7,7 @@ use gpui::{
     Action, Entity, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, WeakEntity,
     actions, img,
 };
-use plan_view::primary_button;
+use plan_view::{StandingIcon, primary_button, standing_label};
 use ui::{Tooltip, prelude::*};
 use workspace::{
     Workspace,
@@ -15,7 +15,7 @@ use workspace::{
 };
 
 use crate::comment_box::CommentBox;
-use crate::comments::{BranchComments, CommentId, Drafted, ForOne, Sending};
+use crate::comments::{BranchComments, CommentId, Drafted, ForOne, Sending, SentToOne};
 use crate::in_editor::numbered;
 use crate::open_branch::{Then, show_comment};
 use crate::who::{choose_who, step_number};
@@ -147,7 +147,7 @@ impl CommentsPanel {
     /// Whether the agent knows its work still, as that is what the tokens depend on.
     fn how_it_goes_on(&self, step: &Step, cx: &App) -> String {
         let comments = self.comments.read(cx);
-        if step.agent.is_some() && step.state == StepState::Working {
+        if is_at_work(step) {
             return "Is at work, and gets it right away".into();
         }
         let Some(plan) = comments.plan(cx) else {
@@ -276,6 +276,24 @@ impl CommentsPanel {
         )
     }
 
+    /// So that the user sees that they arrived, and what became of them.
+    fn render_sent(&self, sent: &SentToOne) -> impl IntoElement + use<> {
+        let quiet = |text: String| Label::new(text).size(LabelSize::Small).color(Color::Muted);
+        let texts = sent.texts.iter().map(|text| quiet((*text).to_owned()));
+        v_flex()
+            .debug_selector(|| "sent-comments".into())
+            .w_full()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(StandingIcon::new(sent.standing))
+                    .child(Label::new(sent.step.draft.who.name().to_owned()))
+                    .child(quiet(standing_label(sent.standing).into())),
+            )
+            .child(v_flex().pl_5().gap_1().children(texts.collect::<Vec<_>>()))
+    }
+
     /// What it takes, and the button.
     fn render_send(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let comments = self.comments.read(cx);
@@ -283,7 +301,13 @@ impl CommentsPanel {
         let takes = comments.plan(cx).map(|plan| {
             let for_all = comments.by_agent(cx);
             let steps = for_all.iter().filter_map(|it| it.step);
-            let takes = steps.map(|step| plan.correction_takes(&comments.branch, step));
+            // Whoever is at work knows everything already, so that takes little.
+            let begin = steps.filter(|step| !is_at_work(step)).collect::<Vec<_>>();
+            if begin.is_empty() && for_all.iter().any(|it| it.step.is_some()) {
+                return "Goes into the work in progress".into();
+            }
+            let takes = begin.iter();
+            let takes = takes.map(|step| plan.correction_takes(&comments.branch, step));
             format!("About {} tokens", tokens_in_words(takes.sum()))
         });
         let cannot_send = comments.cannot_send(cx);
@@ -344,6 +368,10 @@ impl CommentsPanel {
     pub fn send(&mut self, cx: &mut Context<Self>) {
         self.comments.update(cx, |comments, cx| comments.send(cx));
     }
+}
+
+fn is_at_work(step: &Step) -> bool {
+    step.agent.is_some() && step.state == StepState::Working
 }
 
 fn about_in_words(comment: &Drafted, cx: &App) -> String {
@@ -446,6 +474,9 @@ impl Render for CommentsPanel {
             .map(|it| self.render_for_one(it, &options, cx));
         let lists = lists.collect::<Vec<_>>();
         let is_empty = lists.is_empty();
+        let sent = comments.sent(cx);
+        let sent = sent.iter().map(|it| self.render_sent(it));
+        let sent = sent.collect::<Vec<_>>();
         v_flex()
             .key_context("BranchComments")
             .track_focus(&self.focus_handle)
@@ -460,8 +491,11 @@ impl Render for CommentsPanel {
                     .p_3()
                     .gap_5()
                     .overflow_y_scroll()
-                    .when(is_empty, |this| this.child(self.render_empty()))
-                    .children(lists),
+                    .when(is_empty && sent.is_empty(), |this| {
+                        this.child(self.render_empty())
+                    })
+                    .children(lists)
+                    .children(sent),
             )
             .when(!is_empty, |this| this.child(self.render_send(cx)))
     }

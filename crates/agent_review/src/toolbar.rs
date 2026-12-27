@@ -3,18 +3,21 @@
 
 use agent_hub_client::{Branch, BranchState};
 use git_ui::branch_diff::BranchDiff;
-use gpui::{Entity, EventEmitter, Subscription, WeakEntity};
+use gpui::{Action as _, Entity, EventEmitter, Subscription, WeakEntity};
 use plan_view::{BranchActions, PlanViewEvent, StandingIcon, ToolbarOf, standing_label};
-use ui::prelude::*;
+use ui::{Tooltip, prelude::*};
 use workspace::{ItemHandle, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace};
 
 use crate::comments::BranchComments;
-use crate::open_branch::{back_to_project, comments_in};
+use crate::comments_panel::CommentOnLines;
+use crate::open_branch::{back_to_project, comments_in, editor_of};
 
 pub(crate) struct BranchToolbar {
     workspace: WeakEntity<Workspace>,
     shown: Option<Shown>,
     has_item: bool,
+    /// Whether what is open has lines to comment on.
+    has_lines: bool,
     of: ToolbarOf,
     _subscription: Subscription,
 }
@@ -32,6 +35,7 @@ impl BranchToolbar {
             workspace: workspace.downgrade(),
             shown: None,
             has_item: false,
+            has_lines: false,
             of: ToolbarOf::Files,
             // It is known only after a while that this is the folder of a branch.
             _subscription: cx.observe_in(workspace, window, |this, workspace, window, cx| {
@@ -105,6 +109,7 @@ impl ToolbarItemView for BranchToolbar {
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
         self.has_item = item.is_some();
+        self.has_lines = item.is_some_and(|item| editor_of(item, cx).is_some());
         self.of = match item.and_then(|item| item.downcast::<BranchDiff>()) {
             Some(_) => ToolbarOf::Changes,
             None => ToolbarOf::Files,
@@ -159,6 +164,13 @@ impl Render for BranchToolbar {
                     back_to_project(&shown.comments, this.workspace.clone(), window, cx);
                 }
             }));
+        let comment = self.has_lines.then(|| {
+            let tip = "Comment on the line you are in, or on all that you have selected";
+            Button::new("comment-on-lines", "Comment")
+                .tab_index(0_isize)
+                .tooltip(Tooltip::for_action_title(tip, &CommentOnLines))
+                .on_click(|_, window, cx| window.dispatch_action(CommentOnLines.boxed_clone(), cx))
+        });
         h_flex()
             .w_full()
             .flex_wrap()
@@ -190,7 +202,16 @@ impl Render for BranchToolbar {
                             .truncate()
                     })),
             )
-            .children(shown.actions.clone())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .children(comment.map(|comment| {
+                        div()
+                            .debug_selector(|| "comment-on-lines".into())
+                            .child(comment)
+                    }))
+                    .children(shown.actions.clone()),
+            )
             .into_any_element()
     }
 }

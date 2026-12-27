@@ -146,6 +146,8 @@ only told.
   begins anew with the comments and its own change. The user sees which, and about what it takes.
 - Each time is a `Correction` with what was expected, what it used, how long it took, and how many comments the user had
   given to somebody else. That is all there is to measure by. There are no events.
+- Work goes on after it was handed in when a comment came late, a check failed or a review wants changes. What was said
+  about it before is kept (`Talk::said`), as others read nothing but the answer.
 - What the user edited in the folder is committed as theirs before anybody goes on (`keep_edits`), and the checks run
   again before a merge.
 

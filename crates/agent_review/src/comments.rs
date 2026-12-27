@@ -25,7 +25,8 @@ pub(crate) use drafts::look_for_saved;
 pub(crate) use lines::Chosen;
 use lines::Surroundings;
 pub(crate) use screens::Seen;
-pub(crate) use sending::keep_unfinished;
+use sending::SentComment;
+pub(crate) use sending::{SentToOne, keep_unfinished};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CommentId(usize);
@@ -96,12 +97,16 @@ pub(crate) struct BranchComments {
     since: String,
     project: Entity<Project>,
     comments: Vec<Drafted>,
+    /// Those that agents have, until they are done and others are sent.
+    sent: Vec<SentComment>,
     last_id: usize,
     writing: Option<Writing>,
     sending: Sending,
     save: Option<Task<()>>,
     /// What the user has saved and git may not know yet.
     new_files: HashSet<ProjectPath>,
+    /// When the user last saved a file of the branch.
+    saved_ms: u64,
     buffers: HashMap<BufferId, Subscription>,
     _subscription: Subscription,
 }
@@ -125,11 +130,13 @@ impl BranchComments {
             since: opened.since,
             project,
             comments: Vec::new(),
+            sent: Vec::new(),
             last_id: 0,
             writing: None,
             sending: Sending::Idle,
             save: None,
             new_files: HashSet::default(),
+            saved_ms: 0,
             buffers: HashMap::default(),
             _subscription: subscription,
         };
