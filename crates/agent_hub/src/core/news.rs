@@ -3,7 +3,7 @@
 
 use agent_hub_client::{
     Branch, BranchId, BranchState, MessageId, PlanId, Seat, Step, StepId, StepKind, StepState,
-    Tool, Verdict,
+    Verdict,
 };
 
 use anyhow::Result;
@@ -122,7 +122,6 @@ impl Core {
 
     /// What the user did since the project manager last heard, which it has now.
     pub fn hear_user(&mut self, caller: &Caller) -> Result<Vec<String>> {
-        self.allow(caller, Tool::ProposePlan)?;
         let (_, project) = self.place_of(caller, None)?;
         let done = self.hub.unheard.get(project.id()).cloned();
         let done = done.unwrap_or_default();

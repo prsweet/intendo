@@ -22,7 +22,6 @@ const NOTES_KEPT: usize = 30;
 impl Core {
     /// The seat of an agent that is part of a plan, and may use this.
     fn seat_for(&self, caller: &Caller, tool: Tool) -> Result<(agent_hub_client::PlanId, Seat)> {
-        self.allow(caller, tool)?;
         let Caller::Agent(address) = caller else {
             bail!("`{}` is for the agents of a plan", tool.name());
         };
@@ -163,7 +162,6 @@ impl Core {
 
     /// From a manager to one that works for it.
     pub fn tell(&mut self, caller: &Caller, tell: Tell, now_ms: u64) -> Result<Party> {
-        self.allow(caller, Tool::Tell)?;
         let Caller::Agent(address) = caller else {
             bail!("`tell` is for managers");
         };
@@ -248,7 +246,6 @@ impl Core {
         remember: &Remember,
         now_ms: u64,
     ) -> Result<Option<Fact>> {
-        self.allow(caller, Tool::Remember)?;
         // Who decided it is for the caller to say, and not a part of the fact.
         let text = Fact::on(&remember.fact).text;
         if text.is_empty() && remember.instead_of.is_none() {

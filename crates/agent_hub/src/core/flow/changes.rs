@@ -78,7 +78,7 @@ fn cancelling_stops_a_check_that_runs() {
     };
     world
         .core
-        .decide_plan(&Caller::Editor, decide, world.now_ms)
+        .decide_plan(decide, world.now_ms)
         .expect("cancel");
     world.settle();
     assert_eq!(world.stopped, world.held);

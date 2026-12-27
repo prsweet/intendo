@@ -4,7 +4,7 @@ use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchDecision, BranchDraft, BranchId, BranchState, ChosenAgent,
     DecideBranch, DecidePlan, Decision, Merging, NewAgent, Plan, PlanId, PlanState, ProposePlan,
-    StepDraft, StepKind, Tool,
+    StepDraft, StepKind,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -16,7 +16,6 @@ use super::{Answer, Caller, Core, Effect, Job, Ticket};
 
 impl Core {
     pub fn propose(&mut self, caller: &Caller, proposal: ProposePlan, now_ms: u64) -> Result<Plan> {
-        self.allow(caller, Tool::ProposePlan)?;
         self.require_herdr()?;
         let by = self.party_of(caller)?;
         let (_, project) = self.place_of(caller, None)?;
@@ -192,15 +191,7 @@ impl Core {
         }
     }
 
-    pub fn decide_plan(
-        &mut self,
-        caller: &Caller,
-        decide: DecidePlan,
-        now_ms: u64,
-    ) -> Result<Plan> {
-        if *caller != Caller::Editor {
-            bail!("only the user decides about a plan");
-        }
+    pub fn decide_plan(&mut self, decide: DecidePlan, now_ms: u64) -> Result<Plan> {
         let DecidePlan { id, decision } = decide;
         let plan = self.plan(id)?.clone();
         let kept = What::decided(&decision, plan.change.is_some());
@@ -301,7 +292,6 @@ impl Core {
             if !(is_send_back && is_proposer) {
                 bail!("only the user decides about a branch");
             }
-            self.allow(caller, Tool::SendBack)?;
         }
         let project_plan = self.plan(plan)?;
         if project_plan.state != PlanState::Running {

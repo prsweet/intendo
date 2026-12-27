@@ -217,15 +217,7 @@ impl Core {
         Ok(ticket)
     }
 
-    pub fn answer_permission(
-        &mut self,
-        caller: &Caller,
-        answer: AnswerPermission,
-        now_ms: u64,
-    ) -> Result<()> {
-        if *caller != Caller::Editor {
-            bail!("only the user can allow that");
-        }
+    pub fn answer_permission(&mut self, answer: AnswerPermission, now_ms: u64) -> Result<()> {
         let asked = self
             .permissions
             .remove(&answer.id)

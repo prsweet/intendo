@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, AgentProgram, Outcome, Party, Role, Seat, StartAgent, StartManager, StartedAgent,
-    Tool,
 };
 use anyhow::{Context as _, Result, bail};
 use hc_client::TerminalRecord;
@@ -177,7 +176,6 @@ impl Core {
     /// Starts an agent of the user's own. [`Effect::Answer`] follows with the same
     /// ticket.
     pub fn start(&mut self, caller: &Caller, start: StartAgent, now_ms: u64) -> Result<Ticket> {
-        self.allow(caller, Tool::StartAgent)?;
         self.require_herdr()?;
         // Another machine's folders say nothing about projects here.
         let place = match &start.machine {
@@ -241,7 +239,6 @@ impl Core {
 
     /// Ends an agent, for the user or for the agent that started it.
     pub fn stop(&mut self, caller: &Caller, name: &str) -> Result<Party> {
-        self.allow(caller, Tool::StopAgent)?;
         self.require_herdr()?;
         let address = match caller {
             Caller::Editor => Some(name.to_owned()),
@@ -287,15 +284,7 @@ impl Core {
 
     /// Starts the project manager. The one before it stays until this one is there.
     /// [`Effect::Answer`] follows with the same ticket.
-    pub fn start_manager(
-        &mut self,
-        caller: &Caller,
-        start: StartManager,
-        now_ms: u64,
-    ) -> Result<Ticket> {
-        if *caller != Caller::Editor {
-            bail!("only the user can start a project manager");
-        }
+    pub fn start_manager(&mut self, start: StartManager, now_ms: u64) -> Result<Ticket> {
         self.require_herdr()?;
         let project = self.projects.of(&start.directory);
         let choice = self.settled(project.id(), start.who);

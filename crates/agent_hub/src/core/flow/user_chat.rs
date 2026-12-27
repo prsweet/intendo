@@ -42,7 +42,7 @@ fn lead(world: &mut World, address: &str) {
     let yes = AnswerPermission { id, allow: true };
     world
         .core
-        .answer_permission(&Caller::Editor, yes, world.now_ms)
+        .answer_permission(yes, world.now_ms)
         .expect("the user says yes");
     // It ends the turn in which it asked.
     world.ends_its_turn(address);
@@ -62,11 +62,12 @@ impl World {
             id: id.into(),
         };
         let now_ms = self.now_ms;
-        self.core.write_to_manager(&Caller::Editor, write, now_ms)
+        self.core.write_to_manager(write, now_ms)
     }
 
     fn says(&mut self, address: &str, text: &str) -> Result<()> {
         let caller = Caller::Agent(address.into());
+        self.may::<TellUser>(&caller)?;
         let tell = TellUser { text: text.into() };
         self.core.tell_user(&caller, tell, self.now_ms)
     }
@@ -529,15 +530,8 @@ fn it_is_between_the_user_and_a_manager() {
     let seat = Seat::BranchManager { plan, branch };
     assert_refused(world.write(&seat, "Hello"), "nobody leads pr-1");
     assert_refused(world.write(&Seat::ProjectManager, "  "), "empty");
-    let write = WriteToManager {
-        directory: ROOT.into(),
-        with: Seat::ProjectManager,
-        text: "I am the user".into(),
-        id: String::new(),
-    };
-    let caller = Caller::Agent(writer);
-    let written = world.core.write_to_manager(&caller, write, world.now_ms);
-    assert_refused(written, "only the user");
+    let writer = Caller::Agent(writer);
+    assert_refused(world.may::<WriteToManager>(&writer), "only the user");
 }
 
 #[test]

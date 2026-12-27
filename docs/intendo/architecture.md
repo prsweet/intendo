@@ -47,7 +47,11 @@ so a wrong call is rare, and it is refused all the same.
 - `Tool` in `agent_hub_client/src/tool.rs` has its name, the roles that have it and whether it only reads. The hub, the tool
   server and the permissions that a CLI is started with all go by that.
 - `definition` in `agent_tools/src/tools/definitions.rs` ties it to its words and to an `Input`, by who asks (`Audience`). The
-  schema, reading the call and doing it (`Input::run`) all come from that one type.
+  schema, reading the call and doing it (`Input::run`) all come from that one type. What can have more wrong with it than
+  its form is a `Draft`: only what it becomes once it is checked can be carried out.
+- `calls!` in `agent_hub_client/src/protocol.rs` says beside each call who may make it: anybody, only the user, or every
+  agent with a certain tool. `Hub::call` checks that before anything else. A call itself checks only what it is about, such
+  as whether a branch is the caller's own.
 
 A chat of the user's own can take the seat of the project manager with `lead_project`, at once if it is empty, and with the
 user's answer in the window if it is not (`core/permissions.rs`). It is written down as adopted (`SavedHub::adopted`), and

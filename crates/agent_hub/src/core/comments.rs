@@ -10,29 +10,21 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
+use super::Core;
 use super::past::What;
 use super::records::{BranchRecord, SavedPlan, is_done};
 use super::returns::go_back;
-use super::{Caller, Core};
 
 const COMMENT_IDS_KEPT: usize = 512;
 
 impl Core {
-    pub fn send_comments(
-        &mut self,
-        caller: &Caller,
-        sent: SendComments,
-        now_ms: u64,
-    ) -> Result<Plan> {
+    pub fn send_comments(&mut self, sent: SendComments, now_ms: u64) -> Result<Plan> {
         let SendComments {
             plan,
             branch: id,
             mut comments,
             chats,
         } = sent;
-        if *caller != Caller::Editor {
-            bail!("only the user comments on a branch");
-        }
         if comments.is_empty() {
             bail!("there are no comments");
         }

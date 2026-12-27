@@ -10,10 +10,10 @@ use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, AgentProgram, AnswerLater, AnswerPermission, Ask, AskManager, AskPermission, Call,
     Change, ChangeBranch, ChangePlan, ClientKind, DecideBranch, DecidePlan, DecideStep, ExitHub,
-    Finish, Hello, HubLocation, InstalledCli, ListAgents, Outcome, Overlap, PROJECT_CHANGED,
-    PROTOCOL, ProjectChange, ProjectState, ProposePlan, Remember, Reply, RequestId,
-    RequestProgress, StartAgent, StartManager, StopAgent, Tell, TellUser, TryOut, WaitForRequest,
-    WatchProject, Welcome, now_ms,
+    Finish, Hello, HubLocation, InstalledCli, Outcome, Overlap, PROJECT_CHANGED, PROTOCOL,
+    ProjectChange, ProjectState, ProposePlan, Remember, Reply, RequestId, RequestProgress,
+    StartAgent, StartManager, StopAgent, Tell, TellUser, TryOut, WaitForRequest, WatchProject,
+    Welcome, now_ms,
 };
 use agent_launch::{Offer, Usage};
 use anyhow::{Context as _, Result, bail};

@@ -10,57 +10,79 @@ use crate::*;
 /// Raised when an older client or hub would misread a newer one.
 pub const PROTOCOL: u32 = 5;
 
-/// A call and the reply that belongs to it.
+/// Who may make a call. The hub asks this before anything else, so that no call has to
+/// remember it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callers {
+    Anybody,
+    /// Only the user, in the editor.
+    User,
+    /// Every agent with this tool, and the user.
+    Has(Tool),
+}
+
+/// A call, the reply that belongs to it, and who may make it.
 pub trait Call: Serialize + DeserializeOwned {
     const METHOD: &'static str;
+    const CALLERS: Callers;
     type Reply: Serialize + DeserializeOwned;
 }
 
 macro_rules! calls {
-    ($($method:literal => $call:ty, $reply:ty;)*) => {
+    ($($method:literal => $call:ty, $reply:ty, $callers:expr;)*) => {
         $(impl Call for $call {
             const METHOD: &'static str = $method;
+            const CALLERS: Callers = $callers;
             type Reply = $reply;
         })*
+
+        /// `None` if there is no such call.
+        pub fn callers_of(method: &str) -> Option<Callers> {
+            match method {
+                $($method => Some($callers),)*
+                _ => None,
+            }
+        }
     };
 }
 
+use Callers::{Anybody, Has, User};
+
 calls! {
-    "hello" => Hello, Welcome;
-    "agents.list" => ListAgents, ProjectState;
-    "agent.start" => StartAgent, StartedAgent;
-    "agent.stop" => StopAgent, Party;
-    "request.ask" => Ask, Request;
-    "request.wait" => WaitForRequest, RequestProgress;
-    "request.reply" => Reply, Request;
-    "request.answer_later" => AnswerLater, Request;
-    "manager.start" => StartManager, StartedAgent;
-    "plan.propose" => ProposePlan, Plan;
-    "plan.change" => ChangePlan, Plan;
-    "plan.change_branch" => ChangeBranch, Plan;
-    "plan.decide" => DecidePlan, Plan;
-    "plan.set_budget" => SetBudget, Plan;
-    "plan.choose_agent" => ChooseAgent, Plan;
-    "project.save_run" => SaveRunCommand, ();
-    "plan.decide_branch" => DecideBranch, Plan;
-    "plan.decide_step" => DecideStep, Plan;
-    "plan.send_comments" => SendComments, Plan;
-    "project.try_out" => TryOut, ();
-    "work.finish" => Finish, ();
-    "work.ask" => AskManager, Asked;
-    "work.tell" => Tell, Party;
-    "work.remember" => Remember, ();
-    "work.mine" => MyWork, Work;
-    "project.lead" => LeadProject, Work;
-    "project.terminals" => ChatTerminals, Vec<ChatTerminal>;
-    "user.news" => HearUser, Vec<String>;
-    "chat.write" => WriteToManager, ChatMessage;
-    "chat.tell_user" => TellUser, ();
-    "permission.ask" => AskPermission, Permitted;
-    "permission.answer" => AnswerPermission, ();
-    "project.watch" => WatchProject, ProjectState;
-    "project.history" => History, HistoryAnswer;
-    "hub.exit" => ExitHub, ();
+    "hello" => Hello, Welcome, Anybody;
+    "agent.start" => StartAgent, StartedAgent, Has(Tool::StartAgent);
+    "agent.stop" => StopAgent, Party, Has(Tool::StopAgent);
+    "request.ask" => Ask, Request, Has(Tool::AskAgent);
+    "request.wait" => WaitForRequest, RequestProgress, Has(Tool::CheckRequest);
+    "request.reply" => Reply, Request, Has(Tool::Reply);
+    "request.answer_later" => AnswerLater, Request, Has(Tool::AskAgent);
+    "manager.start" => StartManager, StartedAgent, User;
+    "plan.propose" => ProposePlan, Plan, Has(Tool::ProposePlan);
+    "plan.change" => ChangePlan, Plan, Has(Tool::ChangePlan);
+    "plan.change_branch" => ChangeBranch, Plan, Has(Tool::PlanBranch);
+    "plan.decide" => DecidePlan, Plan, User;
+    "plan.set_budget" => SetBudget, Plan, User;
+    "plan.choose_agent" => ChooseAgent, Plan, User;
+    "project.save_run" => SaveRunCommand, (), User;
+    "plan.decide_branch" => DecideBranch, Plan, Has(Tool::SendBack);
+    "plan.decide_step" => DecideStep, Plan, Has(Tool::SendBack);
+    "plan.send_comments" => SendComments, Plan, User;
+    "project.try_out" => TryOut, (), Has(Tool::TryOut);
+    "work.finish" => Finish, (), Has(Tool::Finish);
+    "work.ask" => AskManager, Asked, Has(Tool::AskManager);
+    "work.tell" => Tell, Party, Has(Tool::Tell);
+    "work.remember" => Remember, (), Has(Tool::Remember);
+    "work.mine" => MyWork, Work, Has(Tool::MyWork);
+    "project.lead" => LeadProject, Work, Has(Tool::LeadProject);
+    "project.terminals" => ChatTerminals, Vec<ChatTerminal>, Anybody;
+    "user.news" => HearUser, Vec<String>, Has(Tool::ProposePlan);
+    "chat.write" => WriteToManager, ChatMessage, User;
+    "chat.tell_user" => TellUser, (), Has(Tool::TellUser);
+    "permission.ask" => AskPermission, Permitted, Anybody;
+    "permission.answer" => AnswerPermission, (), User;
+    "project.watch" => WatchProject, ProjectState, Anybody;
+    "project.history" => History, HistoryAnswer, Has(Tool::History);
+    "hub.exit" => ExitHub, (), Anybody;
 }
 
 /// What the user did since the project manager last heard: merged, discarded,
@@ -144,10 +166,6 @@ pub struct SaveRunCommand {
     pub directory: PathBuf,
     pub command: String,
 }
-
-/// The agents of the caller's project.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListAgents {}
 
 /// [`ProjectState`] now, and a [`ProjectChange`] whenever something changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

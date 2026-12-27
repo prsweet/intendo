@@ -57,8 +57,7 @@ impl World {
             comments,
             chats,
         };
-        self.core
-            .send_comments(&Caller::Editor, sent, self.now_ms)?;
+        self.core.send_comments(sent, self.now_ms)?;
         self.settle();
         Ok(())
     }
@@ -417,9 +416,7 @@ impl World {
             comments: vec![comment("icons", "Blue")],
             chats: BTreeMap::new(),
         };
-        self.core
-            .send_comments(&Caller::Editor, request, self.now_ms)
-            .expect("send");
+        self.core.send_comments(request, self.now_ms).expect("send");
         let effects = self.core.take_effects();
         assert!(
             effects
@@ -679,7 +676,7 @@ fn somebody_else_does_not_get_the_conversation_of_whoever_did_it_before() {
     };
     world
         .core
-        .choose_agent(&Caller::Editor, choice, world.now_ms)
+        .choose_agent(choice, world.now_ms)
         .expect("choose");
     assert!(!is_shown(&mut world));
     world.now_ms = resets_ms;
@@ -867,15 +864,8 @@ fn what_nobody_could_do_anything_about_is_refused() {
         "has not changed anything",
     );
     assert_refused(world.comments(plan, vec![comment("icons", " ")]), "empty");
-    let sent = SendComments {
-        plan,
-        branch: BranchId("pr-1".into()),
-        comments: vec![comment("icons", "x")],
-        chats: BTreeMap::new(),
-    };
     let agent = Caller::Agent(USER_AGENT.into());
-    let refused = world.core.send_comments(&agent, sent, world.now_ms);
-    assert_refused(refused, "only the user");
+    assert_refused(world.may::<SendComments>(&agent), "only the user");
     world.merge(plan, "pr-1").expect("merge");
     assert!(world.comments(plan, vec![comment("icons", "x")]).is_err());
 }

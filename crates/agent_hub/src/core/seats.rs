@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use agent_hub_client::{Audience, Party, PlanId, Role, Seat, Tool};
+use agent_hub_client::{Audience, Callers, Party, PlanId, Role, Seat, Tool};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -110,8 +110,19 @@ impl Core {
         }
     }
 
+    /// Whether it is the caller's place to make such a call at all. What it may be about is
+    /// for the call itself.
+    pub(crate) fn may_call(&self, caller: &Caller, callers: Callers) -> Result<()> {
+        match callers {
+            Callers::Anybody => Ok(()),
+            Callers::User if *caller == Caller::Editor => Ok(()),
+            Callers::User => bail!("only the user can do that"),
+            Callers::Has(tool) => self.allow(caller, tool),
+        }
+    }
+
     /// The user may do everything that is not an agent's own.
-    pub(crate) fn allow(&self, caller: &Caller, tool: Tool) -> Result<()> {
+    fn allow(&self, caller: &Caller, tool: Tool) -> Result<()> {
         let role = match caller {
             Caller::Editor => return Ok(()),
             Caller::Agent(address) => self.role_of(address),

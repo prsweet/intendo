@@ -315,7 +315,7 @@ fn whoever_proposed_hears_what_the_user_wants_changed_and_what_is_ready_or_faile
     };
     world
         .core
-        .decide_plan(&Caller::Editor, changes, world.now_ms)
+        .decide_plan(changes, world.now_ms)
         .expect("ask for changes");
     world.settle();
     assert!(world.typed_to(USER_AGENT).contains("Add tests"));
@@ -740,7 +740,7 @@ fn the_project_manager_hears_what_the_user_approved_differently() {
     let decide = DecidePlan { id: plan, decision };
     world
         .core
-        .decide_plan(&Caller::Editor, decide, world.now_ms)
+        .decide_plan(decide, world.now_ms)
         .expect("approved");
     let heard = world.core.hear_user(&Caller::Agent(USER_AGENT.into()));
     assert_eq!(

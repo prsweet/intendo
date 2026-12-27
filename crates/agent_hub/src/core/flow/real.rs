@@ -92,10 +92,7 @@ fn a_new_plan_from_a_stopped_branch_names_where_its_work_goes() {
         id: first,
         decision: Decision::Cancel,
     };
-    world
-        .core
-        .decide_plan(&Caller::Editor, stop, world.now_ms)
-        .expect("stop");
+    world.core.decide_plan(stop, world.now_ms).expect("stop");
     world.settle();
     let news = world.core.hear_user(&manager).expect("news").join(" ");
     assert!(
@@ -227,7 +224,7 @@ fn a_folder_that_a_replaced_hub_never_heard_of_goes_when_the_next_one_starts() {
     };
     world
         .core
-        .decide_plan(&Caller::Editor, decide, world.now_ms)
+        .decide_plan(decide, world.now_ms)
         .expect("cancel");
     world.settle();
     // The project, the branch and the step: nothing goes while git may be at work.

@@ -4,7 +4,7 @@
 //! else is being done there, and a new manager gets what the one before left unanswered.
 
 use agent_hub_client::{
-    ChatMessage, MessageId, MessageState, Party, Seat, Speaker, TellUser, Tool, WriteToManager,
+    ChatMessage, MessageId, MessageState, Party, Seat, Speaker, TellUser, WriteToManager,
 };
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -105,22 +105,14 @@ impl SavedMessage {
 }
 
 impl Core {
-    pub fn write_to_manager(
-        &mut self,
-        caller: &Caller,
-        write: WriteToManager,
-        now_ms: u64,
-    ) -> Result<ChatMessage> {
+    pub fn write_to_manager(&mut self, write: WriteToManager, now_ms: u64) -> Result<ChatMessage> {
         let WriteToManager {
             directory,
             with,
             text,
             id: sent_as,
         } = write;
-        if *caller != Caller::Editor {
-            bail!("only the user writes to a manager like this");
-        }
-        let (_, project) = self.place_of(caller, Some(&directory))?;
+        let project = self.projects.of(&directory);
         let mut known = self.chat.values();
         if let Some(known) = known.find(|it| !sent_as.is_empty() && it.sent_as == sent_as) {
             return Ok(known.message.clone());
@@ -150,7 +142,6 @@ impl Core {
     }
 
     pub fn tell_user(&mut self, caller: &Caller, tell: TellUser, now_ms: u64) -> Result<()> {
-        self.allow(caller, Tool::TellUser)?;
         let Caller::Agent(address) = caller else {
             bail!("`tell_user` is for managers");
         };

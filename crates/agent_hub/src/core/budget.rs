@@ -6,19 +6,16 @@ use agent_hub_client::{
 };
 use anyhow::{Result, bail};
 
+use super::Core;
 use super::records::SavedPlan;
 use super::usage::RunsOn;
-use super::{Caller, Core};
 
 /// A plan may use this many times of what is expected, because that is a guess.
 const MARGIN: u64 = 2;
 
 impl Core {
-    pub fn set_budget(&mut self, caller: &Caller, set: SetBudget, now_ms: u64) -> Result<Plan> {
+    pub fn set_budget(&mut self, set: SetBudget, now_ms: u64) -> Result<Plan> {
         let SetBudget { plan: id, budget } = set;
-        if *caller != Caller::Editor {
-            bail!("only the user decides what a plan may use");
-        }
         let plan = self.plan(id)?;
         if !plan.state.is_open() {
             bail!("plan {id} is over");

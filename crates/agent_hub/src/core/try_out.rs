@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use agent_files::AgentFile;
 use agent_hub_client::{
     Base, Branch, BranchDraft, BranchId, BranchState, OpenTryOut, Plan, PlanState, Project, Role,
-    Step, StepDraft, StepId, StepKind, StepState, Tool, TryOut, Verdict,
+    Step, StepDraft, StepId, StepKind, StepState, TryOut, Verdict,
 };
 use anyhow::{Result, bail};
 
@@ -33,7 +33,6 @@ impl Core {
         caller: &Caller,
         try_out: &TryOut,
     ) -> Result<(PathBuf, Vec<AgentFile>)> {
-        self.allow(caller, Tool::TryOut)?;
         let (_, project) = self.place_of(caller, None)?;
         self.check_choice(project.id(), &try_out.who, Role::Runner)?;
         let new = self.new_among(project.id(), std::iter::once(&try_out.who))?;
@@ -41,7 +40,6 @@ impl Core {
     }
 
     pub fn try_out(&mut self, caller: &Caller, try_out: TryOut, now_ms: u64) -> Result<()> {
-        self.allow(caller, Tool::TryOut)?;
         self.require_herdr()?;
         let by = self.party_of(caller)?;
         let (_, project) = self.place_of(caller, None)?;

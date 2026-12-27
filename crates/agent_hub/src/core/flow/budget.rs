@@ -12,10 +12,7 @@ fn budget(at_once: u32, tokens: Option<u64>) -> Budget {
 
 fn set(world: &mut World, plan: PlanId, budget: Budget) {
     let set = SetBudget { plan, budget };
-    world
-        .core
-        .set_budget(&Caller::Editor, set, world.now_ms)
-        .expect("a budget");
+    world.core.set_budget(set, world.now_ms).expect("a budget");
     world.settle();
 }
 
@@ -91,10 +88,7 @@ fn nothing_new_begins_once_the_tokens_are_used_up_until_the_user_gives_more() {
         plan,
         budget: budget(6, Some(200_000)),
     };
-    assert_refused(
-        world.core.set_budget(&agent, more, world.now_ms),
-        "only the user",
-    );
+    assert_refused(world.may::<SetBudget>(&agent), "only the user");
     set(&mut world, plan, more.budget);
     assert_eq!(world.started(), ["a-one", "a-two"]);
 }

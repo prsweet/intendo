@@ -2,7 +2,7 @@
 //! be in HEAD, and the answer to an earlier attempt may describe different code.
 
 use agent_hub_client::{
-    Branch, FoundBy, History, HistoryAnswer, HistoryEntry, LiteralHistory, Step, StepKind, Tool,
+    Branch, FoundBy, History, HistoryAnswer, HistoryEntry, LiteralHistory, Step, StepKind,
 };
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
@@ -56,8 +56,7 @@ impl Core {
         ))
     }
 
-    pub(crate) fn allow_history(&self, caller: &Caller, request: &History) -> Result<()> {
-        self.allow(caller, Tool::History)?;
+    pub(crate) fn check_history(&self, request: &History) -> Result<()> {
         match request {
             History::Line { file, line } => {
                 if *line == 0

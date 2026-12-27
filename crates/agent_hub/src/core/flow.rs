@@ -141,6 +141,11 @@ fn branch(id: &str, manager: bool, steps: Vec<StepDraft>) -> BranchDraft {
 }
 
 impl World {
+    /// What the hub asks before it does anything else with a call.
+    fn may<C: agent_hub_client::Call>(&self, caller: &Caller) -> Result<()> {
+        self.core.may_call(caller, C::CALLERS)
+    }
+
     fn new() -> Self {
         Self::at(ROOT, None)
     }
@@ -455,9 +460,7 @@ impl World {
                 limits: Default::default(),
             },
         };
-        self.core
-            .decide_plan(&Caller::Editor, decide, self.now_ms)
-            .expect("approve");
+        self.core.decide_plan(decide, self.now_ms).expect("approve");
         self.settle();
     }
 

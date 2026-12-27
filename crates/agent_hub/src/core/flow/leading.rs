@@ -1,4 +1,4 @@
-use agent_hub_client::{AnswerPermission, Need, Seat, Tool};
+use agent_hub_client::{AnswerPermission, LeadProject, Need, Seat, Tell};
 
 use super::*;
 use crate::core::directory::Starter;
@@ -50,23 +50,15 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     assert_eq!(request(&mut world, &second), id);
     assert_eq!(world.core.seat_of("second"), None);
     let yes = AnswerPermission { id, allow: true };
-    assert!(
-        world
-            .core
-            .answer_permission(&second, yes, world.now_ms)
-            .is_err()
-    );
-    world
-        .core
-        .answer_permission(&Caller::Editor, yes, world.now_ms)
-        .unwrap();
+    assert_refused(world.may::<AnswerPermission>(&second), "only the user");
+    world.core.answer_permission(yes, world.now_ms).unwrap();
     world.settle();
     world.replace_hub();
     assert_eq!(world.core.seat_of("second"), Some(Seat::ProjectManager));
     assert_eq!(world.core.seat_of(USER_AGENT), None);
     assert!(world.core.terminals.contains_key(USER_AGENT));
-    assert!(world.core.allow(&first, Tool::LeadProject).is_ok());
-    assert!(world.core.allow(&first, Tool::Tell).is_err());
+    assert!(world.may::<LeadProject>(&first).is_ok());
+    assert!(world.may::<Tell>(&first).is_err());
 }
 
 #[test]
@@ -78,32 +70,21 @@ fn a_refusal_expiry_or_a_different_manager_leaves_the_chat_alone() {
     let third = chat(&mut world, "third");
     let id = request(&mut world, &second);
     let no = AnswerPermission { id, allow: false };
-    world
-        .core
-        .answer_permission(&Caller::Editor, no, world.now_ms)
-        .unwrap();
+    world.core.answer_permission(no, world.now_ms).unwrap();
     assert_eq!(world.core.seat_of(USER_AGENT), Some(Seat::ProjectManager));
     let stale = request(&mut world, &second);
     let yes = |id| AnswerPermission { id, allow: true };
     let id = request(&mut world, &third);
-    world
-        .core
-        .answer_permission(&Caller::Editor, yes(id), world.now_ms)
-        .unwrap();
+    world.core.answer_permission(yes(id), world.now_ms).unwrap();
     assert!(
         world
             .core
-            .answer_permission(&Caller::Editor, yes(stale), world.now_ms)
+            .answer_permission(yes(stale), world.now_ms)
             .is_err()
     );
     let id = request(&mut world, &second);
     world.now_ms += 600_000;
-    assert!(
-        world
-            .core
-            .answer_permission(&Caller::Editor, yes(id), world.now_ms)
-            .is_err()
-    );
+    assert!(world.core.answer_permission(yes(id), world.now_ms).is_err());
     assert_eq!(world.core.seat_of("third"), Some(Seat::ProjectManager));
 }
 
@@ -137,11 +118,7 @@ fn a_cli_known_only_through_mcp_can_ask_without_being_typed_into() {
     let id = request(&mut world, &second);
     world
         .core
-        .answer_permission(
-            &Caller::Editor,
-            AnswerPermission { id, allow: true },
-            world.now_ms,
-        )
+        .answer_permission(AnswerPermission { id, allow: true }, world.now_ms)
         .unwrap();
     world.settle();
     let project = world.core.project_state(Path::new(&world.root));
@@ -265,10 +242,7 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
         id: permission.id,
         allow: false,
     };
-    world
-        .core
-        .answer_permission(&Caller::Editor, no, world.now_ms)
-        .unwrap();
+    world.core.answer_permission(no, world.now_ms).unwrap();
     assert!(world.core.chat_terminals(&service(), "first").is_empty());
     assert_eq!(world.core.seat_of("t2"), None);
 }
@@ -345,10 +319,7 @@ fn allow(world: &mut World, address: &str) {
         id: card(world, address).id,
         allow: true,
     };
-    world
-        .core
-        .answer_permission(&Caller::Editor, yes, world.now_ms)
-        .unwrap();
+    world.core.answer_permission(yes, world.now_ms).unwrap();
 }
 
 #[test]
@@ -382,11 +353,6 @@ fn an_expired_service_cannot_take_the_lead_on_a_late_yes() {
     let id = card(&mut world, "t2").id;
     world.core.service_left("first", world.now_ms);
     let yes = AnswerPermission { id, allow: true };
-    assert!(
-        world
-            .core
-            .answer_permission(&Caller::Editor, yes, world.now_ms)
-            .is_err()
-    );
+    assert!(world.core.answer_permission(yes, world.now_ms).is_err());
     assert_eq!(world.core.seat_of("t2"), None);
 }

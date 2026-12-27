@@ -2,7 +2,7 @@
 
 use agent_hub_client::{
     Branch, BranchId, BranchState, DecideStep, Plan, PlanState, StepDecision, StepId, StepKind,
-    StepState, Tool,
+    StepState,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -38,7 +38,6 @@ impl Core {
                      one of its own branch back"
                 );
             }
-            self.allow(caller, Tool::SendBack)?;
         }
         if self.plan(plan)?.state != PlanState::Running {
             bail!("plan {plan} is not running");

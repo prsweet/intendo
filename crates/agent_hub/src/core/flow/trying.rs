@@ -14,7 +14,7 @@ pub(super) fn with_manager(mut world: World) -> (World, Caller) {
         who: saved("lead"),
     };
     let now_ms = world.now_ms;
-    let started = world.core.start_manager(&Caller::Editor, start, now_ms);
+    let started = world.core.start_manager(start, now_ms);
     started.expect("a manager");
     world.settle();
     let manager = world.address_of(agent_files::PROJECT_MANAGER);
@@ -80,12 +80,7 @@ fn the_manager_gets_an_answer_that_nobody_approves_or_merges() {
     let rules = Role::Runner.instructions();
     assert!(rules.contains("begins with \"Is this so?\""), "{rules}");
 
-    let question = AskManager {
-        question: "Which one?".into(),
-    };
-    let asked = world
-        .core
-        .ask_manager(&Caller::Agent(runner.clone()), question, world.now_ms);
+    let asked = world.may::<AskManager>(&Caller::Agent(runner.clone()));
     assert_refused(asked, "`ask_manager` is not for a runner");
 
     let verdict = Some(Verdict::NeedsChanges);
@@ -184,8 +179,7 @@ fn only_a_project_manager_has_something_tried_out() {
     let (mut world, manager) = with_manager(World::new());
     let now_ms = world.now_ms;
     let user_agent = Caller::Agent(USER_AGENT.into());
-    let tried = world.core.try_out(&user_agent, claim(CLAIM), now_ms);
-    assert_refused(tried, "`try_out` is not for");
+    assert_refused(world.may::<TryOut>(&user_agent), "`try_out` is not for");
     assert_refused(
         world.core.try_out(&manager, claim("  "), now_ms),
         "say what should be so",

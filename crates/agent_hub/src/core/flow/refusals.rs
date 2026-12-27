@@ -1,7 +1,8 @@
 //! What is not allowed, and the words that say so.
 
 use agent_hub_client::{
-    About, AnswerPermission, AskManager, AskPermission, NewAgent, Remember, StartManager, Tell,
+    About, AnswerPermission, AskManager, AskPermission, NewAgent, Remember, SaveRunCommand,
+    StartManager, StopAgent, Tell,
 };
 use anyhow::Result;
 
@@ -59,24 +60,35 @@ fn an_answer_has_to_say_something_and_only_a_review_has_a_verdict() {
 
 #[test]
 fn every_tool_is_only_for_those_whose_role_has_it() {
-    let (mut world, _) = running();
+    let (world, _) = running();
     let writer = Caller::Agent(world.address_of("pr-1-api"));
-    let tell = Tell {
-        to: "pr-1".into(),
-        message: "hello".into(),
-    };
-    assert_refused(
-        world.core.tell(&writer, tell, world.now_ms),
-        "`tell` is not for an employee",
-    );
-    let ask = AskManager {
-        question: "why".into(),
-    };
     let own = Caller::Agent(USER_AGENT.into());
+    let refused = "is not for an employee";
+    assert_refused(world.may::<Tell>(&writer), "`tell` is not for an employee");
+    assert_refused(world.may::<StopAgent>(&writer), refused);
+    assert_refused(world.may::<ChangePlan>(&writer), refused);
+    assert_refused(world.may::<ChangeBranch>(&writer), refused);
     assert_refused(
-        world.core.ask_manager(&own, ask, world.now_ms),
+        world.may::<AskManager>(&own),
         "`ask_manager` is not for an agent outside of a plan",
     );
+    assert!(world.may::<AskManager>(&writer).is_ok());
+}
+
+#[test]
+fn only_the_user_decides() {
+    fn is_the_users<C: agent_hub_client::Call>(world: &World, agents: &[Caller]) {
+        for agent in agents {
+            assert_refused(world.may::<C>(agent), "only the user can do that");
+        }
+        assert!(world.may::<C>(&Caller::Editor).is_ok());
+    }
+    let (world, _) = running();
+    let agents = ["pr-1", "pr-1-api"].map(|it| Caller::Agent(world.address_of(it)));
+    is_the_users::<DecidePlan>(&world, &agents);
+    is_the_users::<StartManager>(&world, &agents);
+    is_the_users::<SaveRunCommand>(&world, &agents);
+    is_the_users::<AnswerPermission>(&world, &agents);
 }
 
 #[test]
@@ -120,15 +132,8 @@ fn what_is_decided_has_to_be_open_to_decide() {
         },
     };
     assert_refused(
-        world
-            .core
-            .decide_plan(&Caller::Editor, again.clone(), world.now_ms),
+        world.core.decide_plan(again, world.now_ms),
         "does not wait to be approved",
-    );
-    let agent = Caller::Agent(USER_AGENT.into());
-    assert_refused(
-        world.core.decide_plan(&agent, again, world.now_ms),
-        "only the user decides about a plan",
     );
     let merge = DecideBranch {
         plan,
@@ -271,11 +276,6 @@ fn a_change_comes_from_whoever_may_with_a_reason() {
         why: why.into(),
         branches: vec![],
     };
-    let writer = Caller::Agent(world.address_of("pr-1-api"));
-    assert_refused(
-        world.core.change_plan(&writer, change("x"), world.now_ms),
-        "`change_plan` is not for an employee",
-    );
     let own = Caller::Agent(USER_AGENT.into());
     assert_refused(
         world.core.change_plan(&own, change(" "), world.now_ms),
@@ -286,24 +286,16 @@ fn a_change_comes_from_whoever_may_with_a_reason() {
         steps: vec![],
         why: String::new(),
     };
-    assert_refused(
-        world
-            .core
-            .change_branch(&writer, steps.clone(), world.now_ms),
-        "is not for an employee",
-    );
     let decide = DecidePlan {
         id: plan,
         decision: Decision::Cancel,
     };
     world
         .core
-        .decide_plan(&Caller::Editor, decide.clone(), world.now_ms)
+        .decide_plan(decide.clone(), world.now_ms)
         .expect("cancel");
     assert_refused(
-        world
-            .core
-            .decide_plan(&Caller::Editor, decide, world.now_ms),
+        world.core.decide_plan(decide, world.now_ms),
         "is over already",
     );
     assert_refused(
@@ -312,7 +304,7 @@ fn a_change_comes_from_whoever_may_with_a_reason() {
     );
     assert_refused(
         world.core.change_branch(&manager, steps, world.now_ms),
-        "`plan_branch` is not for an agent outside of a plan",
+        "only the manager of a branch plans its steps",
     );
     assert_refused(
         world.decide_step(plan, "api", StepDecision::Accept),
@@ -396,13 +388,7 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
     );
     let answer = AnswerPermission { id: 1, allow: true };
     assert_refused(
-        world.core.answer_permission(&writer, answer, world.now_ms),
-        "only the user can allow that",
-    );
-    assert_refused(
-        world
-            .core
-            .answer_permission(&Caller::Editor, answer, world.now_ms),
+        world.core.answer_permission(answer, world.now_ms),
         "nothing waits for that answer any more",
     );
     let fact = |fact: &str| Remember {
@@ -444,18 +430,6 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
     assert_refused(
         world.core.remember(&writer, &take_back, world.now_ms),
         "only whoever leads the branch takes back",
-    );
-    let start = StartManager {
-        directory: ROOT.into(),
-        who: saved("lead"),
-    };
-    assert_refused(
-        world.core.start_manager(&writer, start, world.now_ms),
-        "only the user can start a project manager",
-    );
-    assert_refused(
-        world.core.stop(&writer, "pr-1"),
-        "`stop_agent` is not for an employee",
     );
     let accept = DecideStep {
         plan,

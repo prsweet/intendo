@@ -7,7 +7,7 @@ use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchId, BranchManager, BranchState, ChangeBranch, ChangePlan,
     ChooseAgent, ChosenAgent, Decision, Plan, PlanChange, PlanId, PlanState, Seat, Step, StepId,
-    StepState, Tool,
+    StepState,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -27,7 +27,6 @@ impl Core {
         change: ChangePlan,
         now_ms: u64,
     ) -> Result<Plan> {
-        self.allow(caller, Tool::ChangePlan)?;
         self.require_herdr()?;
         let by = self.party_of(caller)?;
         let ChangePlan {
@@ -134,8 +133,8 @@ impl Core {
     }
 
     /// The new agent that the user gives a step or a branch to, if it is one.
-    pub fn agent_of_choice(&self, caller: &Caller, choose: &ChooseAgent) -> Result<Vec<AgentFile>> {
-        let branches = self.with_choice(caller, choose)?;
+    pub fn agent_of_choice(&self, choose: &ChooseAgent) -> Result<Vec<AgentFile>> {
+        let branches = self.with_choice(choose)?;
         let project = &self.plan(choose.plan)?.project;
         self.check_branches(project, &branches)?;
         self.new_among(project, std::iter::once(&choose.chosen.who))
@@ -143,13 +142,8 @@ impl Core {
 
     /// The user gives a step or the lead of a branch to somebody else, while the plan runs.
     /// A new agent is saved by now.
-    pub fn choose_agent(
-        &mut self,
-        caller: &Caller,
-        choose: ChooseAgent,
-        now_ms: u64,
-    ) -> Result<Plan> {
-        let mut branches = self.with_choice(caller, &choose)?;
+    pub fn choose_agent(&mut self, choose: ChooseAgent, now_ms: u64) -> Result<Plan> {
+        let mut branches = self.with_choice(&choose)?;
         let ChooseAgent { plan: id, chosen } = choose;
         let project = self.plan(id)?.project.clone();
         self.check_branches(&project, &branches)?;
@@ -184,10 +178,7 @@ impl Core {
         Ok(self.plan(id)?.clone())
     }
 
-    fn with_choice(&self, caller: &Caller, choose: &ChooseAgent) -> Result<Vec<Branch>> {
-        if *caller != Caller::Editor {
-            bail!("only the user gives a part of a running plan to somebody else");
-        }
+    fn with_choice(&self, choose: &ChooseAgent) -> Result<Vec<Branch>> {
         let plan = self.plan(choose.plan)?;
         if plan.state != PlanState::Running {
             bail!("plan {} is not running", plan.id);
@@ -426,7 +417,6 @@ impl Core {
     }
 
     pub(super) fn managed_branch(&self, caller: &Caller) -> Result<(PlanId, BranchId)> {
-        self.allow(caller, Tool::PlanBranch)?;
         let seat = match caller {
             Caller::Agent(address) => self.seat_of(address),
             _ => None,

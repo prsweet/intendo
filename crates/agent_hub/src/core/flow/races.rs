@@ -215,7 +215,7 @@ fn a_plan_that_is_cancelled_while_everything_starts_leaves_nothing() {
         };
         world
             .core
-            .decide_plan(&Caller::Editor, decide, world.now_ms)
+            .decide_plan(decide, world.now_ms)
             .expect("cancel");
         world.settle();
         let held = world.jobs.last().cloned().expect("a job");

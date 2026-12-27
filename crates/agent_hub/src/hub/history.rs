@@ -27,7 +27,7 @@ impl Hub {
         caller: &Caller,
         request: History,
     ) -> Result<Answer> {
-        self.core.allow_history(caller, &request)?;
+        self.core.check_history(&request)?;
         let (project, directory, root) = self.core.history_place(caller)?;
         let facts = super::files::project(&root)?.memory(Memory::Project)?;
         if let Some(reply) = from_plans(&self.core, &project, &request, &facts) {

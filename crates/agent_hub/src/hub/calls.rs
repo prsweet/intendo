@@ -3,7 +3,7 @@
 use agent_files::Memory;
 use agent_hub_client::{
     About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Project, Role,
-    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Tool, Work, WriteToManager,
+    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Work, WriteToManager,
 };
 
 use super::*;
@@ -51,16 +51,14 @@ impl Hub {
             return now::<agent_hub_client::ChatTerminals>(terminals);
         }
         let caller = self.core.caller_of_chat(caller, chat);
+        let callers = agent_hub_client::callers_of(&method);
+        let callers = callers.with_context(|| format!("the hub does not know {method}"))?;
+        self.core.may_call(&caller, callers)?;
         if let Ok((_, project)) = self.core.place_of(&caller, None) {
             self.follow_files(project.root());
         }
         match method.as_str() {
             History::METHOD => self.lookup_history(id, call, &caller, read(params)?),
-            ListAgents::METHOD => {
-                self.ask_clis(now_ms);
-                let (directory, _) = self.core.place_of(&caller, None)?;
-                now::<ListAgents>(self.state_for(&caller, &directory))
-            }
             WatchProject::METHOD => {
                 let watch = read::<WatchProject>(params)?;
                 self.ask_clis(now_ms);
@@ -92,10 +90,8 @@ impl Hub {
             StartManager::METHOD => {
                 let start = read::<StartManager>(params)?;
                 self.follow_files(&start.directory);
-                if caller == Caller::Editor {
-                    self.save_new(&start.directory, &start.who)?;
-                }
-                let ticket = self.core.start_manager(&caller, start, now_ms)?;
+                self.save_new(&start.directory, &start.who)?;
+                let ticket = self.core.start_manager(start, now_ms)?;
                 self.later(ticket, id, call)
             }
             StopAgent::METHOD => {
@@ -119,30 +115,23 @@ impl Hub {
             }
             DecidePlan::METHOD => {
                 let decide = read::<DecidePlan>(params)?;
-                if caller == Caller::Editor {
-                    let agents = self.core.agents_to_save(&decide)?;
-                    if !agents.is_empty() {
-                        let root = self.core.root_of(decide.id)?;
-                        self.save_agents(&root, agents)?;
-                    }
+                let agents = self.core.agents_to_save(&decide)?;
+                if !agents.is_empty() {
+                    let root = self.core.root_of(decide.id)?;
+                    self.save_agents(&root, agents)?;
                 }
-                now::<DecidePlan>(self.core.decide_plan(&caller, decide, now_ms)?)
+                now::<DecidePlan>(self.core.decide_plan(decide, now_ms)?)
             }
-            SetBudget::METHOD => {
-                now::<SetBudget>(self.core.set_budget(&caller, read(params)?, now_ms)?)
-            }
+            SetBudget::METHOD => now::<SetBudget>(self.core.set_budget(read(params)?, now_ms)?),
             ChooseAgent::METHOD => {
                 let choose = read::<ChooseAgent>(params)?;
-                let agents = self.core.agent_of_choice(&caller, &choose)?;
+                let agents = self.core.agent_of_choice(&choose)?;
                 let root = self.core.root_of(choose.plan)?;
                 self.save_agents(&root, agents)?;
-                now::<ChooseAgent>(self.core.choose_agent(&caller, choose, now_ms)?)
+                now::<ChooseAgent>(self.core.choose_agent(choose, now_ms)?)
             }
             SaveRunCommand::METHOD => {
                 let SaveRunCommand { directory, command } = read(params)?;
-                if caller != Caller::Editor {
-                    bail!("only the user says how the project is started");
-                }
                 files::project(&directory)?.save_run(&command)?;
                 self.read_files(&directory);
                 now::<SaveRunCommand>(())
@@ -168,7 +157,7 @@ impl Hub {
                 now::<DecideStep>(self.core.decide_step(&caller, read(params)?, now_ms)?)
             }
             SendComments::METHOD => {
-                now::<SendComments>(self.core.send_comments(&caller, read(params)?, now_ms)?)
+                now::<SendComments>(self.core.send_comments(read(params)?, now_ms)?)
             }
             TryOut::METHOD => {
                 let try_out = read::<TryOut>(params)?;
@@ -252,12 +241,11 @@ impl Hub {
             }
             MyWork::METHOD => {
                 read::<MyWork>(params)?;
-                self.core.allow(&caller, Tool::MyWork)?;
                 now::<MyWork>(self.my_work(&caller)?)
             }
             WriteToManager::METHOD => {
                 let write = read::<WriteToManager>(params)?;
-                now::<WriteToManager>(self.core.write_to_manager(&caller, write, now_ms)?)
+                now::<WriteToManager>(self.core.write_to_manager(write, now_ms)?)
             }
             TellUser::METHOD => {
                 now::<TellUser>(self.core.tell_user(&caller, read(params)?, now_ms)?)
@@ -266,11 +254,9 @@ impl Hub {
                 let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;
                 self.later(ticket, id, call)
             }
-            AnswerPermission::METHOD => now::<AnswerPermission>(self.core.answer_permission(
-                &caller,
-                read(params)?,
-                now_ms,
-            )?),
+            AnswerPermission::METHOD => {
+                now::<AnswerPermission>(self.core.answer_permission(read(params)?, now_ms)?)
+            }
             WaitForRequest::METHOD => {
                 let wait = read::<WaitForRequest>(params)?;
                 self.core.request_of(&caller, wait.id)?;

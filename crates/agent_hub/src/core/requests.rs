@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use agent_hub_client::{Ask, Outcome, Party, Request, RequestId, Tool};
+use agent_hub_client::{Ask, Outcome, Party, Request, RequestId};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,6 @@ impl Core {
 
     /// Has another agent do something, starting it if it is only saved.
     pub fn ask(&mut self, caller: &Caller, ask: Ask, now_ms: u64) -> Result<Request> {
-        self.allow(caller, Tool::AskAgent)?;
         let task = ask.task.trim();
         if task.is_empty() {
             bail!("the task is empty");

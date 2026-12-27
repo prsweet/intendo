@@ -253,7 +253,6 @@ fn stopping_a_plan_does_not_erase_a_commit_that_is_in_head() {
     world
         .core
         .decide_plan(
-            &Caller::Editor,
             DecidePlan {
                 id: plan,
                 decision: Decision::Cancel,
