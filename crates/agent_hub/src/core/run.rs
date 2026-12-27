@@ -42,6 +42,7 @@ impl Core {
     pub(super) fn advance_plans(&mut self, now_ms: u64) {
         self.stop_dead_checks();
         self.stop_dead_trials();
+        self.close_chats();
         let active = self
             .plans
             .iter()

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Agent, AgentChoice, BranchId, InstalledCli, OpenTryOut, Party, Plan, PlanId, Request, Rules,
-    SavedAgent, Seat, StepDraft, Typical,
+    Agent, AgentChoice, BranchId, ChatMessage, InstalledCli, OpenTryOut, Party, Plan, PlanId,
+    Request, Rules, SavedAgent, Seat, StepDraft, Typical,
 };
 
 /// What the user starts the project with, to try what a branch does.
@@ -68,6 +68,9 @@ pub struct ProjectState {
     #[serde(default)]
     pub run: RunCommand,
     pub rules: Option<Rules>,
+    /// With all managers. See [`ProjectState::chat_with`].
+    #[serde(default)]
+    pub chat: Vec<ChatMessage>,
 }
 
 impl ProjectState {
@@ -148,6 +151,12 @@ impl ProjectState {
                     Err(index) => self.requests.insert(index, request),
                 }
             }
+            Change::Chat { message } => {
+                match self.chat.binary_search_by_key(&message.id, |it| it.id) {
+                    Ok(index) => self.chat[index] = message,
+                    Err(index) => self.chat.insert(index, message),
+                }
+            }
         }
     }
 }
@@ -196,6 +205,9 @@ pub enum Change {
     },
     Rules {
         rules: Option<Rules>,
+    },
+    Chat {
+        message: ChatMessage,
     },
 }
 

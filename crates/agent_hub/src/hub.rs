@@ -12,7 +12,7 @@ use agent_hub_client::{
     Change, ChangeBranch, ChangePlan, ClientKind, DecideBranch, DecidePlan, DecideStep, ExitHub,
     Finish, Hello, HubLocation, InstalledCli, ListAgents, Outcome, Overlap, PROJECT_CHANGED,
     PROTOCOL, ProjectChange, ProjectState, ProposePlan, Remember, Reply, RequestId,
-    RequestProgress, StartAgent, StartManager, StopAgent, Tell, TryOut, WaitForRequest,
+    RequestProgress, StartAgent, StartManager, StopAgent, Tell, TellUser, TryOut, WaitForRequest,
     WatchProject, Welcome, now_ms,
 };
 use agent_launch::{Offer, Usage};
@@ -44,6 +44,15 @@ use changes::changes_between;
 const IDLE_LIMIT_MS: u64 = 10 * 60 * 1_000;
 const LOOK_AROUND_LIMIT: Duration = Duration::from_secs(3);
 const SCREEN_LINES: usize = 60;
+/// What an agent calls when it is done with what it knows. If something is being typed into it
+/// just then, it is first found out whether it has that too.
+const AFTER_WHAT_COMES_IN: &[&str] = &[
+    Finish::METHOD,
+    TellUser::METHOD,
+    ProposePlan::METHOD,
+    ChangePlan::METHOD,
+    ChangeBranch::METHOD,
+];
 /// How old it may be what is known about models and limits.
 const ASK_CLIS_AGAIN_MS: u64 = 5 * 60 * 1_000;
 
@@ -124,7 +133,13 @@ impl Hub {
         let mut store = Store::open(&location.database())?;
         let plans = store.plans()?;
         store.remove_lost_screens(&plans)?;
-        let mut core = Core::new(store.requests()?, plans, store.hub()?, now_ms());
+        let mut core = Core::new(
+            store.requests()?,
+            plans,
+            store.messages()?,
+            store.hub()?,
+            now_ms(),
+        );
         let clis = Clis::find(location.directory());
         core.set_clis(clis.list());
         let mut hub = Self {
@@ -320,7 +335,7 @@ impl Hub {
     fn take_call(&mut self, id: ClientId, message: Message, now_ms: u64) {
         let client = self.clients.get(&id);
         let caller = client.and_then(|client| client.caller.as_ref());
-        if message.method == Finish::METHOD
+        if AFTER_WHAT_COMES_IN.contains(&message.method.as_str())
             && caller.is_some_and(|caller| self.core.is_being_told(caller))
         {
             return self.held.push((id, message));

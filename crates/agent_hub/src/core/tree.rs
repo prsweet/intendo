@@ -65,6 +65,7 @@ impl Core {
             saved.keep(now_ms, None, None, asked);
         }
         self.add_plan(saved);
+        self.has_answered(caller);
         self.advance(now_ms);
         Ok(plan)
     }

@@ -64,6 +64,7 @@ pub enum Tool {
     CheckBranch,
     SendBack,
     Tell,
+    TellUser,
     AskManager,
     Look,
     Finish,
@@ -188,6 +189,7 @@ impl Role {
                 Tool::CheckPlan,
                 Tool::TryOut,
                 Tool::Tell,
+                Tool::TellUser,
                 Tool::SendBack,
                 Tool::Remember,
             ],
@@ -198,6 +200,7 @@ impl Role {
                 Tool::PlanBranch,
                 Tool::CheckBranch,
                 Tool::Tell,
+                Tool::TellUser,
                 Tool::SendBack,
                 Tool::AskManager,
                 Tool::Finish,
@@ -246,7 +249,7 @@ impl Role {
 }
 
 impl Tool {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::MyWork,
         Self::LeadProject,
         Self::History,
@@ -259,6 +262,7 @@ impl Tool {
         Self::CheckBranch,
         Self::SendBack,
         Self::Tell,
+        Self::TellUser,
         Self::AskManager,
         Self::Look,
         Self::Finish,
@@ -284,6 +288,7 @@ impl Tool {
             Self::CheckBranch => "check_branch",
             Self::SendBack => "send_back",
             Self::Tell => "tell",
+            Self::TellUser => "tell_user",
             Self::AskManager => "ask_manager",
             Self::Look => "look",
             Self::Finish => "finish",

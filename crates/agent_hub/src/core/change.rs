@@ -73,6 +73,7 @@ impl Core {
                 proposed_ms: now_ms,
             });
         });
+        self.has_answered(caller);
         self.advance(now_ms);
         Ok(self.plan(id)?.clone())
     }
@@ -529,6 +530,7 @@ impl Core {
             Ok(())
         })
         .context("that plan is gone")??;
+        self.has_answered(caller);
         self.advance(now_ms);
         Ok(self.plan(id)?.clone())
     }

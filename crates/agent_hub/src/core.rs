@@ -41,6 +41,7 @@ mod terminals;
 mod tree;
 mod try_out;
 mod usage;
+mod user_chat;
 mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -48,8 +49,8 @@ use std::path::{Path, PathBuf};
 
 use agent_files::AgentFile;
 use agent_hub_client::{
-    AgentChoice, Chat, FileProblem, InstalledCli, NewAgent, Overlap, Party, Plan, PlanId, Project,
-    ProjectState, RequestId, Role, Rules, RunCommand, SavedTeam,
+    AgentChoice, Chat, FileProblem, InstalledCli, MessageId, NewAgent, Overlap, Party, Plan,
+    PlanId, Project, ProjectState, RequestId, Role, Rules, RunCommand, SavedTeam,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -64,6 +65,7 @@ pub use seats::SavedHub;
 pub use starts::{AfterACrash, Launch, Launched, NotLaunched, Program};
 pub use terminals::End;
 pub use usage::SeatStart;
+pub use user_chat::SavedMessage;
 
 use permissions::Asked;
 use run::Running;
@@ -115,6 +117,8 @@ pub struct Core {
     changed_plans: BTreeSet<PlanId>,
     jobs: BTreeMap<Ticket, Running>,
     requests: BTreeMap<RequestId, SavedRequest>,
+    /// What the user and the managers said to each other.
+    chat: BTreeMap<MessageId, SavedMessage>,
     permissions: BTreeMap<u64, Asked>,
     files: HashMap<String, Files>,
     clis: Vec<InstalledCli>,
@@ -156,6 +160,7 @@ impl Core {
     pub fn new(
         requests: Vec<SavedRequest>,
         plans: Vec<SavedPlan>,
+        chat: Vec<SavedMessage>,
         hub: SavedHub,
         now_ms: u64,
     ) -> Self {
@@ -178,6 +183,7 @@ impl Core {
             jobs: BTreeMap::new(),
             plans,
             requests,
+            chat: chat.into_iter().map(|it| (it.message.id, it)).collect(),
             permissions: BTreeMap::new(),
             files: HashMap::new(),
             clis: Vec::new(),
@@ -306,6 +312,12 @@ impl Core {
             typical: self.typical.of(project.id()),
             run: files.map(|files| files.run.clone()).unwrap_or_default(),
             rules: files.and_then(|files| files.rules.clone()),
+            chat: self
+                .chat
+                .values()
+                .filter(|saved| saved.project == project.id())
+                .map(|saved| saved.message.clone())
+                .collect(),
         }
     }
 

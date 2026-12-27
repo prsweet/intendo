@@ -3,7 +3,7 @@
 ```
  Agents' CLIs ─(MCP)─ intendo-agents ─┐        ┌─ Herdr (hc) ── agents in terminals
  Their hooks ──────── intendo-agents ─┼─ hub ──┼─ git worktrees in ~/.intendo
- Editor ────────────────── (socket) ──┘        └─ SQLite: plans, requests
+ Editor ────────────────── (socket) ──┘        └─ SQLite: plans, requests, chats
 ```
 
 **The hub decides, the rest shows and asks.** One hub runs per Herdr, started on demand by
@@ -296,6 +296,24 @@ put into words when it can be delivered. So nobody hears of something that is no
 
 "Needs you" is never stored in the plan. It is the status of the agent, and `Branch::standing` works
 out what is most urgent.
+
+## The chat of the user with a manager
+
+The user can write to the manager of a project or of a branch in Intendo, and gets the answer there (`core/user_chat.rs`,
+[`ChatMessage`](../../crates/agent_hub_client/src/user_chat.rs)). It is the same for every CLI, because nothing of a CLI is read
+for it: what the user writes (`WriteToManager`) is typed like every other message to an agent, and the manager answers with the
+tool `tell_user`. The words it writes into its own terminal are not shown in the chat.
+
+- **The chat belongs to the seat**, not to the terminal or the conversation. A new manager is told what was said last and gets what
+  the one before left open. `my_work` gives it back to one whose conversation was shortened.
+- **Each message says what became of it** (`MessageState`), so an editor only has to draw it. One that may have arrived is never
+  typed again by itself. It is named with the next one, or when the manager hands in its branch.
+- **A plan is an answer too.** Whoever ends their turn with neither is reminded once. After that the message says that no answer came,
+  and the user can look into the terminal.
+- **Nothing is approved here.** A "yes" is a message like any other. Plans, permissions and merges have their buttons.
+
+`ProjectState::chat_with` has the messages, and `Change::Chat` each new or changed one. Employees have no such chat. Their
+tools are not told what is in it.
 
 ## Limits of a plan
 

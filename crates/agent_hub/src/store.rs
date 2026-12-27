@@ -4,11 +4,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_hub_client::RequestId;
+use agent_hub_client::{MessageId, RequestId};
 use anyhow::{Context as _, Result};
 use sqlez::connection::Connection;
 
-use crate::core::{Effect, SavedHub, SavedPlan, SavedRequest};
+use crate::core::{Effect, SavedHub, SavedMessage, SavedPlan, SavedRequest};
 
 mod screens;
 
@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     // Plans became trees, and the flat ones of before mean nothing any more.
     "DELETE FROM plans;",
     "CREATE TABLE hub (id INTEGER PRIMARY KEY, record TEXT NOT NULL) STRICT;",
+    "CREATE TABLE messages (id INTEGER PRIMARY KEY, record TEXT NOT NULL) STRICT;",
 ];
 
 pub struct Store {
@@ -112,6 +113,8 @@ impl Store {
                     Effect::Save(saved) => self.save(saved)?,
                     Effect::SaveHub(saved) => self.save_hub(saved)?,
                     Effect::Forget(id) => self.forget(*id)?,
+                    Effect::SaveMessage(saved) => self.save_message(saved)?,
+                    Effect::ForgetMessage(id) => self.forget_message(*id)?,
                     _ => {}
                 }
             }
@@ -137,6 +140,36 @@ impl Store {
                     .ok()
             })
             .collect())
+    }
+
+    pub fn messages(&self) -> Result<Vec<SavedMessage>> {
+        let records = self
+            .connection
+            .select::<String>("SELECT record FROM messages ORDER BY id")?()?;
+        Ok(records
+            .iter()
+            .filter_map(|record| {
+                serde_json::from_str(record)
+                    .inspect_err(|error| log::error!("skipping an unreadable message: {error}"))
+                    .ok()
+            })
+            .collect())
+    }
+
+    fn save_message(&self, saved: &SavedMessage) -> Result<()> {
+        let id = i64::try_from(saved.message.id.0)?;
+        let record = serde_json::to_string(saved)?;
+        self.connection
+            .exec_bound::<(i64, String)>("INSERT OR REPLACE INTO messages VALUES (?, ?)")?((
+            id, record,
+        ))
+        .with_context(|| format!("saving message {id}"))
+    }
+
+    fn forget_message(&self, id: MessageId) -> Result<()> {
+        self.connection
+            .exec_bound::<i64>("DELETE FROM messages WHERE id = ?")?(i64::try_from(id.0)?)
+        .context("forgetting an old message")
     }
 
     pub fn save(&self, saved: &SavedRequest) -> Result<()> {

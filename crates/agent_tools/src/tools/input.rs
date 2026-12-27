@@ -285,6 +285,14 @@ pub struct Tell {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
+pub struct TellUser {
+    /// Markdown.
+    pub message: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
 pub struct AskManager {
     /// With everything that is needed to answer it, and what you would do yourself.
     pub question: String,

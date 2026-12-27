@@ -20,6 +20,7 @@ mod role;
 mod rules;
 mod spent;
 mod try_out;
+mod user_chat;
 
 pub use agent::*;
 pub use budget::{Budget, SetBudget};
@@ -39,3 +40,4 @@ pub use role::*;
 pub use rules::Rules;
 pub use spent::Spent;
 pub use try_out::*;
+pub use user_chat::*;

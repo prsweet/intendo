@@ -62,6 +62,7 @@ impl Core {
                 saved.plan.title
             )
         }));
+        parts.extend(self.last_said(address));
         let request = self.terminals.get(address).and_then(|it| it.current);
         parts.extend(request.and_then(|id| self.text_of(address, &Message::Task(id))));
         Ok(parts)

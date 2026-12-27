@@ -3,7 +3,7 @@
 use agent_files::Memory;
 use agent_hub_client::{
     About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Project, Role,
-    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Tool, Work,
+    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Tool, Work, WriteToManager,
 };
 
 use super::*;
@@ -59,7 +59,10 @@ impl Hub {
             ListAgents::METHOD => {
                 self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, None)?;
-                now::<ListAgents>(self.core.project_state(&directory))
+                let mut state = self.core.project_state(&directory);
+                // Every agent can ask this, and what the user says to a manager is between them.
+                state.chat.clear();
+                now::<ListAgents>(state)
             }
             WatchProject::METHOD => {
                 let watch = read::<WatchProject>(params)?;
@@ -254,6 +257,13 @@ impl Hub {
                 read::<MyWork>(params)?;
                 self.core.allow(&caller, Tool::MyWork)?;
                 now::<MyWork>(self.my_work(&caller)?)
+            }
+            WriteToManager::METHOD => {
+                let write = read::<WriteToManager>(params)?;
+                now::<WriteToManager>(self.core.write_to_manager(&caller, write, now_ms)?)
+            }
+            TellUser::METHOD => {
+                now::<TellUser>(self.core.tell_user(&caller, read(params)?, now_ms)?)
             }
             AskPermission::METHOD => {
                 let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;

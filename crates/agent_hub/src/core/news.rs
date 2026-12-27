@@ -2,7 +2,8 @@
 //! typed, so nobody hears of something that is no longer true.
 
 use agent_hub_client::{
-    Branch, BranchId, BranchState, PlanId, Seat, Step, StepId, StepKind, StepState, Tool, Verdict,
+    Branch, BranchId, BranchState, MessageId, PlanId, Seat, Step, StepId, StepKind, StepState,
+    Tool, Verdict,
 };
 
 use anyhow::Result;
@@ -51,6 +52,10 @@ pub(super) enum Told {
     PastManager(PlanId, BranchId),
     /// The oldest of what the user did in a project.
     UserDid(String, usize),
+    /// What the user wrote to this manager.
+    Written(Vec<MessageId>),
+    /// That the user has no answer to these.
+    NoAnswerYet(Vec<MessageId>),
 }
 
 impl News {
@@ -58,7 +63,7 @@ impl News {
         self.parts.is_empty()
     }
 
-    fn add(&mut self, part: String, told: Told) {
+    pub(super) fn add(&mut self, part: String, told: Told) {
         self.parts.push(part);
         self.told.push(told);
     }
@@ -80,6 +85,7 @@ impl Core {
                 news_above(*id, saved, &mut news);
             }
         }
+        self.news_of_chat(address, &mut news);
         // Not a reason to type anything, but it comes first when something is.
         if is_manager
             && !news.is_empty()
@@ -155,17 +161,24 @@ impl Core {
 
     pub(super) fn mark_told(&mut self, address: &str, told: Vec<Told>, turn: u64) {
         for told in told {
-            if let Told::UserDid(project, count) = &told {
-                self.forget_heard(project, *count);
-                continue;
-            }
             let plan = match &told {
+                Told::UserDid(project, count) => {
+                    self.forget_heard(project, *count);
+                    continue;
+                }
+                Told::Written(ids) => {
+                    self.was_written(address, ids);
+                    continue;
+                }
+                Told::NoAnswerYet(ids) => {
+                    self.was_reminded_to_answer(ids);
+                    continue;
+                }
                 Told::First(seat) | Told::Letters(seat, _) | Told::Question(seat) => plan_of(seat),
                 Told::ProposerLetters(plan, _)
                 | Told::StepEnd(plan, ..)
                 | Told::BranchEnd(plan, _)
                 | Told::PastManager(plan, _) => Some(*plan),
-                Told::UserDid(..) => None,
             };
             let Some(plan) = plan else {
                 continue;
@@ -216,7 +229,7 @@ impl Core {
                         record.talk.has_given(1);
                     }
                 }
-                Told::UserDid(..) => {}
+                Told::UserDid(..) | Told::Written(_) | Told::NoAnswerYet(_) => {}
             });
         }
     }

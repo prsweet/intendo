@@ -30,7 +30,13 @@ impl World {
 
     fn with_requests(agents: &[(&str, &str)], requests: Vec<SavedRequest>) -> Self {
         let mut world = Self {
-            core: Core::new(requests, vec![], SavedHub::new("hub".into()), 1_000_000),
+            core: Core::new(
+                requests,
+                vec![],
+                vec![],
+                SavedHub::new("hub".into()),
+                1_000_000,
+            ),
             now_ms: 1_000_000,
         };
         for (address, _) in agents {

@@ -157,7 +157,8 @@ impl Core {
             None => {
                 let news = self.news_for(address);
                 if news.is_empty() {
-                    return self.remind(address, now_ms);
+                    self.remind(address, now_ms);
+                    return self.seek_answer(address, now_ms);
                 }
                 // It would only answer that nothing is left of its limits.
                 if let Some(until_ms) = self.waits_until(address, now_ms) {
@@ -269,6 +270,15 @@ impl Core {
             return;
         };
         let Some(message) = terminal.sending.take() else {
+            return;
+        };
+        let message = match message {
+            Message::News(told) if matches!(sent, Sent::Refused(_) | Sent::Unknown) => {
+                Message::News(self.leave_uncertain(address, told))
+            }
+            message => message,
+        };
+        let Some(terminal) = self.terminals.get_mut(address) else {
             return;
         };
         if matches!(sent, Sent::Refused(_) | Sent::Unknown)

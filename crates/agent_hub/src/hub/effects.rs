@@ -26,7 +26,12 @@ impl Hub {
         self.store.persist(&effects)?;
         for effect in effects {
             match effect {
-                Effect::Save(_) | Effect::Forget(_) | Effect::SavePlan(_) | Effect::SaveHub(_) => {}
+                Effect::Save(_)
+                | Effect::Forget(_)
+                | Effect::SavePlan(_)
+                | Effect::SaveHub(_)
+                | Effect::SaveMessage(_)
+                | Effect::ForgetMessage(_) => {}
                 Effect::Do { ticket, root, job } => {
                     let inputs = self.inputs.clone();
                     let (stop, stopped) = smol::channel::bounded(1);

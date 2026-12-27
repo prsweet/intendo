@@ -83,6 +83,12 @@ impl Core {
         if answer.is_empty() {
             bail!("the answer is empty: say what you did or found");
         }
+        if let Some(written) = self.take_written(caller) {
+            bail!(
+                "This came in while you worked. See to it first, then call `finish` again.\n\n\
+                 {written}"
+            );
+        }
         self.change_plan_of(plan, |core, saved| {
             // A verdict is one answer, and what comes in may turn it around.
             let judges = match &seat {

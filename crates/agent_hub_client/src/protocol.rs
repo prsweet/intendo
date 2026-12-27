@@ -54,6 +54,8 @@ calls! {
     "project.lead" => LeadProject, Work;
     "project.terminals" => ChatTerminals, Vec<ChatTerminal>;
     "user.news" => HearUser, Vec<String>;
+    "chat.write" => WriteToManager, ChatMessage;
+    "chat.tell_user" => TellUser, ();
     "permission.ask" => AskPermission, Permitted;
     "permission.answer" => AnswerPermission, ();
     "project.watch" => WatchProject, ProjectState;

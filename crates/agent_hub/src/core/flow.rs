@@ -33,6 +33,7 @@ mod refusals;
 mod sentences;
 mod straight;
 mod trying;
+mod user_chat;
 
 const ROOT: &str = "/projects/app";
 const USER_AGENT: &str = "t1";
@@ -145,7 +146,7 @@ impl World {
 
     fn at(root: &str, repositories: Option<Repositories>) -> Self {
         let hub = SavedHub::new("hub".into());
-        let mut core = Core::new(vec![], vec![], hub, 1_000_000);
+        let mut core = Core::new(vec![], vec![], vec![], hub, 1_000_000);
         let agent = |name: &str| AgentFile {
             name: name.into(),
             description: String::new(),
@@ -209,7 +210,10 @@ impl World {
             let is_quiet = effects.iter().all(|effect| {
                 matches!(
                     effect,
-                    Effect::SavePlan(_) | Effect::Save(_) | Effect::ClearSessions { .. }
+                    Effect::SavePlan(_)
+                        | Effect::Save(_)
+                        | Effect::SaveMessage(_)
+                        | Effect::ClearSessions { .. }
                 )
             });
             if is_quiet {
@@ -316,7 +320,8 @@ impl World {
         let terminals = terminals.map(|it| it.record.clone()).collect::<Vec<_>>();
         let mut next = Self::at(&self.root, None).core;
         let hub = self.core.hub.clone();
-        let mut core = Core::new(vec![], plans, hub, self.now_ms);
+        let chat = self.core.chat.values().cloned().collect();
+        let mut core = Core::new(vec![], plans, chat, hub, self.now_ms);
         std::mem::swap(&mut core.files, &mut next.files);
         std::mem::swap(&mut core.clis, &mut next.clis);
         for record in &terminals {

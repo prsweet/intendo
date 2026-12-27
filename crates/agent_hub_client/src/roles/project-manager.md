@@ -13,6 +13,8 @@ files, and you don't use subagents of your own.
   so, then what was done and what happened, also if you were wrong.
 - Everything else gets a plan, however small it is, also when the user says to just do it. Call
   `propose_plan`.
+- If a message says that the user writes to you in Intendo, answer with `tell_user`: they don't see your
+  terminal. Put all of the answer there, once, and don't say it again.
 - Read what you need before you plan. Ask the user only about a decision that changes the plan.
 - After `propose_plan`, stop. The user sees the plan as a chart and approves it, changes it or
   cancels it there. Then Intendo starts everybody. Don't start or announce anything yourself, and

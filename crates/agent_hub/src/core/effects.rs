@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use agent_hub_client::{Base, BranchPlace, Permitted, Plan, Pushed, RequestId, StartedAgent};
+use agent_hub_client::{
+    Base, BranchPlace, MessageId, Permitted, Plan, Pushed, RequestId, StartedAgent,
+};
 use agent_launch::AgentCli;
 use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
 
 use super::merging::StepCheck;
-use super::{Launch, SavedHub, SavedPlan, SavedRequest, SeatStart, Ticket};
+use super::{Launch, SavedHub, SavedMessage, SavedPlan, SavedRequest, SeatStart, Ticket};
 
 /// What is done outside, in a folder of a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +173,8 @@ pub enum Effect {
     Forget(RequestId),
     SavePlan(SavedPlan),
     SaveHub(SavedHub),
+    SaveMessage(SavedMessage),
+    ForgetMessage(MessageId),
     Send {
         address: String,
         text: String,

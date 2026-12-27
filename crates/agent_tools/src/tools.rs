@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use agent_hub_client::{
     About, ClientKind, LeadProject, MyWork, ProjectState, ROLE_VARIABLE, RequestId, Role, Seat,
-    Tool, now_ms,
+    TellUser, Tool, now_ms,
 };
 use anyhow::{Context as _, Result, bail};
 use schemars::JsonSchema;
@@ -245,6 +245,11 @@ impl Tools {
             Tool::CheckBranch => self.check_branch(read(arguments, project)?, project)?,
             Tool::SendBack => self.send_back(read(arguments, project)?, project)?,
             Tool::Tell => self.tell(read(arguments, project)?)?,
+            Tool::TellUser => {
+                let input::TellUser { message } = read(arguments, project)?;
+                self.hub.call(TellUser { text: message })?;
+                "The user has it. End your turn, unless there is more to do.".to_owned()
+            }
             Tool::AskManager => self.ask_manager(read(arguments, project)?)?,
             Tool::Finish if self.role.is_some_and(Role::judges) => {
                 let input::FinishVerdict { verdict, answer } = read(arguments, project)?;

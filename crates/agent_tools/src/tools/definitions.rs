@@ -56,6 +56,7 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
         Tool::CheckBranch => schema_of::<input::CheckBranch>(choices),
         Tool::SendBack => schema_of::<input::SendBack>(choices),
         Tool::Tell => schema_of::<input::Tell>(choices),
+        Tool::TellUser => schema_of::<input::TellUser>(choices),
         Tool::AskManager => schema_of::<input::AskManager>(choices),
         Tool::Look => schema_of::<crate::look::Input>(choices),
         Tool::Finish if role.is_some_and(Role::judges) => {
@@ -139,6 +140,10 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         }
         Tool::Tell => {
             "Sends a message to whoever leads a branch, such as the answer to a question."
+        }
+        Tool::TellUser => {
+            "Sends a message to the user in Intendo, where they may read nothing else of you. So put \
+             all of the answer into it, as Markdown, and don't say it again outside of it."
         }
         Tool::AskManager => {
             "Asks whoever leads the work for a decision. The answer comes as a message, so end \

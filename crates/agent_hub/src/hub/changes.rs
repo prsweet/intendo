@@ -66,5 +66,16 @@ pub(super) fn changes_between(known: &ProjectState, state: &ProjectState) -> Vec
             changes.push(Change::Request { request });
         }
     }
+    for message in &state.chat {
+        let before = known
+            .chat
+            .binary_search_by_key(&message.id, |known| known.id)
+            .ok()
+            .and_then(|index| known.chat.get(index));
+        if before != Some(message) {
+            let message = message.clone();
+            changes.push(Change::Chat { message });
+        }
+    }
     changes
 }
