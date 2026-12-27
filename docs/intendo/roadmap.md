@@ -65,6 +65,8 @@ As of 27 December 2026.
 - **Newest:** A comment always goes on in the chat that did the work, also when its terminal was closed long ago.
   Tried with Haiku: two comments on finished work took 6 and 7 seconds in the same chat, and the agent still knew which
   files it had read before the first one.
+- **Newest:** A branch that is merged while it is open in the editor closes, and you are back with the manager. Before,
+  the folder that was being deleted stood in the sidebar as one more project.
 - **Newest:** The base of your own chat with the project manager and the branch managers. You write to them in Intendo, and
   they answer with a tool (`tell_user`), so it is the same for every CLI and no terminal is read for it. Intendo knows of
   each message whether it waits, has been given, was answered or got no answer. Tried with Haiku: 11 of 11 messages were
@@ -181,7 +183,7 @@ lost, and no sentence in it may ever count as an approval.
   but whoever is at work goes on as their CLI does.
 - **Nobody changes to another model by themselves.** If you don't want to wait for a subscription, you or the
   project manager hand the work over to another agent.
-- **What a comment is expected to use is a careful guess.** The four that can be compared took a half to a tenth of it.
+- **What a comment is expected to use is a careful guess.** The five that can be compared took a half to a tenth of it.
 - **Tests that an agent runs itself are not counted**, only the checks that Intendo runs.
 - **Testers and runners work with commands.** They can start a program or fetch a page, and can't click in a window or a browser.
 

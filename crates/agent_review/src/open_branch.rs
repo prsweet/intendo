@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_changes::changed_since;
-use agent_hub_client::{BranchId, PlanId, Subject};
+use agent_hub_client::{BranchId, BranchState, PlanId, Subject};
 use agent_hub_store::{AgentHubStore, ProjectAgents};
 use agent_ui::{AgentPanel, OpenBranchFiles};
 use anyhow::{Context as _, Result, anyhow};
@@ -18,7 +18,8 @@ use project_panel::ProjectPanel;
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
-    ItemHandle, MultiWorkspace, OpenMode, OpenOptions, Workspace, notifications::NotifyTaskExt as _,
+    ItemHandle, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace,
+    notifications::NotifyTaskExt as _,
 };
 
 use crate::comments::{BranchComments, CommentId, Opened, keep_unfinished, look_for_saved};
@@ -31,6 +32,7 @@ use crate::room::make_room;
 struct Finder {
     workspace: WeakEntity<Workspace>,
     folder: Option<(Entity<ProjectAgents>, Subscription)>,
+    leaving: Option<Task<()>>,
     _project_subscription: Subscription,
 }
 
@@ -72,6 +74,7 @@ pub(crate) fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         Finder {
             workspace: this,
             folder: None,
+            leaving: None,
             _project_subscription: cx.subscribe_in(&project, window, Finder::project_changed),
         }
     });
@@ -87,9 +90,13 @@ impl Finder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(event, project::Event::WorktreeAdded(_)) {
+        match event {
             // The workspace may be the one that is adding it.
-            cx.defer_in(window, Self::look);
+            project::Event::WorktreeAdded(_) => cx.defer_in(window, Self::look),
+            project::Event::WorktreePathsChanged { .. } => {
+                cx.defer_in(window, Self::leave_if_removed)
+            }
+            _ => {}
         }
     }
 
@@ -104,7 +111,10 @@ impl Finder {
         let agents = store.update(cx, |store, cx| store.project(folder, cx));
         let subscription = cx.observe_in(&agents, window, {
             let folder = folder.clone();
-            move |this, agents, window, cx| this.show(&agents, &folder, window, cx)
+            move |this, agents, window, cx| {
+                this.show(&agents, &folder, window, cx);
+                this.leave_if_removed(window, cx);
+            }
         });
         self.show(&agents, folder, window, cx);
         self.folder = Some((agents, subscription));
@@ -134,6 +144,81 @@ impl Finder {
             })
             .log_err();
     }
+
+    /// After a merge the folder is gone. The editor would follow it to where it is being
+    /// deleted, and show that as one more project.
+    fn leave_if_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let shown = workspace.read(cx);
+        let Some(comments) = comments_in(shown, cx) else {
+            return;
+        };
+        let fs = shown.app_state().fs.clone();
+        let folder = comments.read(cx).folder().to_owned();
+        let workspace = workspace.downgrade();
+        self.leaving = Some(cx.spawn_in(window, async move |_, cx| {
+            if !fs.is_dir(&folder).await {
+                cx.update(|window, cx| leave(workspace, &comments, window, cx))
+                    .log_err();
+            }
+        }));
+    }
+}
+
+/// Closes the workspace of a branch whose folder is gone, unless something in it is not
+/// saved. Whoever is looking at it gets back to the project.
+fn leave(
+    workspace: WeakEntity<Workspace>,
+    comments: &Entity<BranchComments>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (Some(shown), Some(windows)) = (
+        workspace.upgrade(),
+        window.root::<MultiWorkspace>().flatten(),
+    ) else {
+        return;
+    };
+    let Some(root) = root_of(comments, cx) else {
+        return;
+    };
+    let state = comments.read(cx).branch(cx).map(|branch| &branch.state);
+    // What there is to go back to is known only once it is merged.
+    if let Some(BranchState::Ready {
+        merging: Some(_), ..
+    }) = state
+    {
+        return;
+    }
+    if shown.read(cx).items(cx).any(|item| item.is_dirty(cx)) {
+        return;
+    }
+    let is_seen = windows.read(cx).workspace() == &shown;
+    let back = is_seen.then(|| go_back(comments, window, cx));
+    window
+        .spawn(cx, {
+            let workspace = workspace.clone();
+            async move |cx| {
+                if let Some(back) = back {
+                    back.await?;
+                }
+                let removed = windows.update_in(cx, |windows, window, cx| {
+                    let Some(workspace) = workspace.upgrade() else {
+                        return Task::ready(Ok(false));
+                    };
+                    let key = workspace.read(cx).project_group_key(cx);
+                    let intent = match key.path_list().paths() == [root] {
+                        true => RemovalIntent::KeepProject,
+                        false => RemovalIntent::CloseProject,
+                    };
+                    windows.remove([workspace], intent, window, cx)
+                })?;
+                removed.await.map(drop)
+            }
+        })
+        .detach_and_notify_err(workspace, window, cx);
 }
 
 /// What the project had when the branch began is not new in it.
@@ -394,29 +479,46 @@ pub(crate) fn show_comment(
         .detach_and_notify_err(workspace.clone(), window, cx);
 }
 
-/// Back to the agents of the project, at the page of the branch.
+/// Back to the agents of the project.
 pub(crate) fn back_to_project(
     comments: &Entity<BranchComments>,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    go_back(comments, window, cx).detach_and_notify_err(workspace, window, cx);
+}
+
+/// At the page of the branch, or at the manager if the plan is over: its pages are gone.
+fn go_back(
+    comments: &Entity<BranchComments>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let Some(root) = root_of(comments, cx) else {
+        return Task::ready(Ok(()));
+    };
     let comments = comments.read(cx);
     let (plan, branch) = (comments.plan, comments.branch.clone());
-    let root = comments.agents().read(cx).state();
-    let Some(root) = root.map(|state| state.root.clone()) else {
-        return;
-    };
+    let agents = comments.agents().clone();
     let opened = workspace_of(root, window, cx);
-    window
-        .spawn(cx, async move |cx| {
-            let project = opened.await.context("opening the project")?;
-            project.update_in(cx, |workspace, window, cx| {
-                if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
-                    panel.update(cx, |panel, cx| panel.show_branch(plan, &branch, window, cx));
-                }
-                intendo_modes::set_mode(workspace, Mode::Ai, window, cx);
-            })
+    window.spawn(cx, async move |cx| {
+        let project = opened.await.context("opening the project")?;
+        project.update_in(cx, |workspace, window, cx| {
+            let mut plans = agents.read(cx).plans().iter();
+            let goes_on = plans.any(|its| its.id == plan && its.state.is_open());
+            if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
+                panel.update(cx, |panel, cx| match goes_on {
+                    true => panel.show_branch(plan, &branch, window, cx),
+                    false => panel.show_manager(window, cx),
+                });
+            }
+            intendo_modes::set_mode(workspace, Mode::Ai, window, cx);
         })
-        .detach_and_notify_err(workspace, window, cx);
+    })
+}
+
+fn root_of(comments: &Entity<BranchComments>, cx: &App) -> Option<PathBuf> {
+    let agents = comments.read(cx).agents().read(cx);
+    Some(agents.state()?.root.clone())
 }

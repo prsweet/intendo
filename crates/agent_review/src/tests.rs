@@ -10,7 +10,7 @@ use git::blame::{Blame, BlameEntry};
 use git::repository::repo_path;
 use gpui::{Focusable as _, KeyBinding, Modifiers, TestAppContext, VisualTestContext, px, size};
 use plan_view::{Example, example_project};
-use project::{FakeFs, Project};
+use project::{FakeFs, Fs, Project};
 use serde_json::{Value, json};
 use settings::SettingsStore;
 use util::{path, rel_path::rel_path};
@@ -713,6 +713,59 @@ async fn above_each_file_is_what_can_be_done_with_the_branch(cx: &mut TestAppCon
         item.tab_content_text(0, cx)
     });
     assert_eq!(title, "Changes of Sessions last 30 days");
+}
+
+#[gpui::test]
+async fn whoever_looks_at_a_branch_is_back_in_the_project_once_it_is_merged(
+    cx: &mut TestAppContext,
+) {
+    let mut test = Test::new(cx).await;
+    test.fs
+        .insert_tree(path!("/shop"), json!({ ".git": {} }))
+        .await;
+    let fs = test.fs.clone();
+    test.cx.update(|_, cx| <dyn Fs>::set_global(fs, cx));
+    let shown = |test: &mut Test| {
+        test.cx.update(|window, cx| {
+            let root = window.root::<MultiWorkspace>().flatten().unwrap();
+            let root = root.read(cx);
+            let folders = root.workspace().read(cx).root_paths(cx);
+            let groups = root.project_group_keys().len();
+            (folders[0].to_path_buf(), root.workspaces().count(), groups)
+        })
+    };
+    let editor = test.open("session.rs").await;
+    editor.update_in(test.cx, |editor, window, cx| {
+        editor.insert("mine", window, cx)
+    });
+    let merged_into = |name: &str| BranchState::Merged {
+        summary: String::new(),
+        into: Some(name.into()),
+        commit: None,
+    };
+    let removed = path!("/intendo/removed/90543-2");
+    test.fs
+        .create_dir(Path::new(removed).parent().unwrap())
+        .await
+        .unwrap();
+    test.fs
+        .rename(FOLDER.as_ref(), removed.as_ref(), Default::default())
+        .await
+        .unwrap();
+    test.change(|state| state.plans[0].branches[0].state = merged_into("main"));
+    assert_ne!(
+        shown(&mut test).0,
+        Path::new(path!("/shop")),
+        "it is not saved"
+    );
+
+    let buffer = editor.read_with(test.cx, |it, cx| it.buffer().read(cx).as_singleton());
+    let given_up = buffer
+        .unwrap()
+        .update(test.cx, |buffer, cx| buffer.reload(cx));
+    given_up.await.unwrap();
+    test.change(|state| state.plans[0].branches[0].state = merged_into("other"));
+    assert_eq!(shown(&mut test), (path!("/shop").into(), 1, 1));
 }
 
 #[gpui::test]
