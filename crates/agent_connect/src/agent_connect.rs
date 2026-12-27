@@ -15,9 +15,7 @@ use gpui::{
     Task, WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate};
-use ui::{
-    Divider, ElevationIndex, KeyBinding, ListItem, ListItemSpacing, SpinnerLabel, prelude::*,
-};
+use ui::{Divider, KeyBinding, ListItem, ListItemSpacing, SpinnerLabel, prelude::*};
 use util::ResultExt;
 use util::command::{Stdio, new_command};
 use util::paths::PathExt;
@@ -404,22 +402,19 @@ impl PickerDelegate for Clis {
             None => (why_not.unwrap_or_default().into(), Color::Muted),
         };
         let change = self.change();
-        let label = match &change {
-            Some(change) if !change.connects => "Disconnect",
-            _ => "Connect",
+        let press = |window: &mut Window, cx: &mut App| {
+            window.dispatch_action(Box::new(menu::Confirm), cx);
         };
-        let is_filled = change.as_ref().is_some_and(|change| change.connects);
-        let button = Button::new("connect", label)
-            .when(is_filled, |button| {
-                button
-                    .style(ButtonStyle::Filled)
-                    .layer(ElevationIndex::ModalSurface)
-            })
-            .disabled(change.is_none())
-            .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(menu::Confirm), cx);
-            });
+        let button = match &change {
+            Some(change) if !change.connects => Button::new("disconnect", "Disconnect")
+                .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
+                .on_click(move |_, window, cx| press(window, cx))
+                .into_any_element(),
+            _ => {
+                plan_view::primary_button("connect", "Connect", false, change.is_none(), press, cx)
+                    .into_any_element()
+            }
+        };
         let footer = v_flex().child(Divider::horizontal()).child(
             h_flex()
                 .p_2()

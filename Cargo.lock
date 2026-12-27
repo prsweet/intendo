@@ -413,6 +413,7 @@ dependencies = [
  "log",
  "menu",
  "picker",
+ "plan_view",
  "project",
  "serde_json",
  "tempfile",

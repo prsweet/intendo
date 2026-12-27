@@ -21,6 +21,7 @@ pub fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> R
     cx.update(|cx| {
         hc_terminal::init(cx);
         agent_hub_store::init(cx);
+        agent_connect::init(cx);
     });
     let app = OpenApp::open(&PathBuf::from(folder).canonicalize()?, WIDE, app_state, cx)?;
     let (sender, lines) = channel();
