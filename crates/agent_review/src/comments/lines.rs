@@ -109,6 +109,14 @@ impl Drafted {
         }
     }
 
+    pub(super) fn lines(&self, cx: &App) -> Option<Chosen> {
+        let (buffer, range) = self.place()?;
+        Some(Chosen {
+            buffer: buffer.clone(),
+            rows: rows_of(&buffer.read(cx).snapshot(), range),
+        })
+    }
+
     pub fn is_about_a_screen(&self) -> bool {
         matches!(self.about, Subject::Screen { .. })
     }

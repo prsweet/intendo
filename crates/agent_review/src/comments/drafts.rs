@@ -76,10 +76,23 @@ impl BranchComments {
             if let Some(save) = save.log_err() {
                 save.await.log_err();
             }
+            this.update(cx, |this, _| this.save = None).log_err();
         }));
     }
 
-    pub(super) fn write_down(&self, cx: &mut Context<Self>) -> Task<Result<()>> {
+    /// For when there is no time left to wait.
+    pub(super) fn save_now(&mut self, cx: &App) -> Task<()> {
+        // Written without a change, it could bring back what the branch has taken over.
+        if self.save.take().is_none() {
+            return Task::ready(());
+        }
+        let saved = self.write_down(cx);
+        cx.background_spawn(async move {
+            saved.await.log_err();
+        })
+    }
+
+    pub(super) fn write_down(&self, cx: &App) -> Task<Result<()>> {
         let comments = self.comments.iter();
         let comments = comments.filter(|comment| !comment.text.trim().is_empty());
         let comments = comments.map(|comment| Drafted {
@@ -180,10 +193,20 @@ impl BranchComments {
                 if let Some(buffer) = &buffer {
                     this.follow(buffer, cx);
                 }
+                let mut unknown = Vec::new();
                 for comment in &mut this.comments {
                     if matches!(&comment.about, Subject::Lines { file: its, .. } if *its == file) {
                         comment.find(buffer.as_ref(), cx);
+                        // Intendo may have been closed before git had answered.
+                        if comment.suggested.is_none()
+                            && let Some(lines) = comment.lines(cx)
+                        {
+                            unknown.push((comment.id, lines));
+                        }
                     }
+                }
+                for (id, lines) in unknown {
+                    this.look_up(id, lines, cx);
                 }
                 cx.notify();
             })

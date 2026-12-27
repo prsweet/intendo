@@ -572,11 +572,9 @@ async fn what_was_written_about_a_step_is_about_the_branch_once_that_is_done(
         comments.set_text(id, "Say why".into(), cx);
         comments.finish(cx);
     });
-    test.cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    test.cx.run_until_parked();
+    // Closed at once, before it would have been saved by itself.
     test.cx.update(|_, _| drop(about_step));
+    test.cx.run_until_parked();
 
     assert_eq!(test.comments().read_with(test.cx, |it, _| it.written()), 0);
     test.cx.update(|_, cx| {

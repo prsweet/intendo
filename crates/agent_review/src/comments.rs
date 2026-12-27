@@ -110,13 +110,14 @@ pub(crate) struct BranchComments {
     last_id: usize,
     writing: Option<Writing>,
     sending: Sending,
+    /// While what has changed is not on disk yet.
     save: Option<Task<()>>,
     /// What the user has saved and git may not know yet.
     new_files: HashSet<ProjectPath>,
     /// When the user last saved a file of the branch.
     saved_ms: u64,
     buffers: HashMap<BufferId, Subscription>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl BranchComments {
@@ -128,7 +129,11 @@ impl BranchComments {
         project: Entity<Project>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscription = cx.observe(&agents, |_, _, cx| cx.notify());
+        let subscriptions = [
+            cx.observe(&agents, |_, _, cx| cx.notify()),
+            cx.on_release(|this, cx| this.save_now(cx).detach()),
+            cx.on_app_quit(|this, cx| this.save_now(cx)),
+        ];
         let mut this = Self {
             agents,
             plan: opened.plan,
@@ -146,7 +151,7 @@ impl BranchComments {
             new_files: HashSet::default(),
             saved_ms: 0,
             buffers: HashMap::default(),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
         this.read_saved(cx);
         this.follow_saves(cx);
