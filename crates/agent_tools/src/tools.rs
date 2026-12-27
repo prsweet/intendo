@@ -12,7 +12,7 @@ mod words;
 use std::time::Duration;
 
 use agent_hub_client::{
-    ClientKind, MyWork, OWN_TOOLS, ProjectState, ROLE_VARIABLE, RequestId, Role, Tool, now_ms,
+    ClientKind, MyWork, ProjectState, ROLE_VARIABLE, RequestId, Role, Tool, now_ms,
 };
 use anyhow::{Context as _, Result, bail};
 use schemars::JsonSchema;
@@ -64,6 +64,7 @@ impl ToolOutput {
 
 pub struct Tools {
     hub: HubLink,
+    pub look: crate::look::Look,
     /// What the caller was started for. `None` for an agent of the user's own that is
     /// not a saved one.
     role: Option<Role>,
@@ -98,6 +99,7 @@ impl Tools {
         let chosen = variable(HOLD_VARIABLE);
         Self {
             hub: HubLink::new(caller),
+            look: crate::look::Look::default(),
             role,
             hold: hold_of(client_name, chosen.as_deref()),
         }
@@ -113,7 +115,7 @@ impl Tools {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        self.role.map_or(OWN_TOOLS, Role::tools)
+        agent_launch::tools_for(self.role)
     }
 
     pub fn definitions(&self, project: &ProjectState) -> Value {
@@ -132,8 +134,19 @@ impl Tools {
     }
 
     fn run(&self, tool: Tool, arguments: Map<String, Value>, call: Call) -> Result<ToolOutput> {
-        let project = &self.hub.project()?;
+        // A program belongs to this server and survives the hub being replaced.
+        let project = &match tool {
+            Tool::Look => ProjectState::default(),
+            _ => self.hub.project()?,
+        };
         let text = match tool {
+            Tool::Look => {
+                // A space is a keystroke. The other tools treat blank text as absent.
+                let input = serde_json::from_value(Value::Object(arguments)).context(
+                    "give a command or text as a string, keys as a list and sizes as whole numbers",
+                )?;
+                self.look.show(input)?
+            }
             Tool::MyWork => {
                 read::<input::Nothing>(arguments, project)?;
                 self.hub.call(MyWork {})?.text

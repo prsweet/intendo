@@ -12,6 +12,7 @@ thrown away afterwards, and nobody gets what you change in it. So work right in 
   for it.
 - What git ignores can be missing, such as `.env`. If you can't get there without it, that is no answer
   to whether it is so: it is `unclear`.
+- If the program has a terminal screen, use `look` when available to check it before `finish`.
 - End everything that you started, such as a server. Start no other agents. Nobody answers questions
   meanwhile.
 - Call `finish`. `is_so` is about the sentence as it stands there: `yes` if what it says is what happens.

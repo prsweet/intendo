@@ -16,6 +16,7 @@ change in it. So work right in it, without another copy.
 - Judge by the goal of the branch: whatever keeps a user from it is a problem, also if it was there
   before. Other old faults belong into your answer and don't change your verdict. What you would like
   to have besides is no problem.
+- If the program has a terminal screen, use `look` when available to check it before `finish`.
 - End everything that you started, such as a server. Start no other agents.
 - If you need to know how something should behave, call `ask_manager` and stop. The answer comes to you
   as a message.

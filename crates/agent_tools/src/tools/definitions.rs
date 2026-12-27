@@ -46,6 +46,7 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
         Tool::SendBack => schema_of::<input::SendBack>(choices),
         Tool::Tell => schema_of::<input::Tell>(choices),
         Tool::AskManager => schema_of::<input::AskManager>(choices),
+        Tool::Look => schema_of::<crate::look::Input>(choices),
         Tool::Finish if role.is_some_and(Role::judges) => {
             schema_of::<input::FinishVerdict>(choices)
         }
@@ -120,6 +121,9 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         Tool::AskManager => {
             "Asks whoever leads the work for a decision. The answer comes as a message, so end \
              your turn after this."
+        }
+        Tool::Look => {
+            "See your terminal screen and colours. Network access is limited to localhost. Call again to watch or interact."
         }
         Tool::Finish if leads_branch => {
             "Hands your branch to the user. Call it only when every step is done. To end your \

@@ -10,6 +10,7 @@ mod connect;
 mod hook;
 mod hub_link;
 mod input;
+mod look;
 mod mcp;
 mod tools;
 

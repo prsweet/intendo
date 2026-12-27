@@ -10,9 +10,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
 use agent_hub_client::{
-    AskPermission, BranchId, Change, Finish, InstalledCli, MyWork, OWN_TOOLS, PlanId,
-    ProjectChange, ProjectState, ProposePlan, ROLE_VARIABLE, Remember, Role, SavedAgent, SavedTeam,
-    Seat, StepId, Tool, Verdict,
+    AskPermission, BranchId, Change, Finish, InstalledCli, MyWork, PlanId, ProjectChange,
+    ProjectState, ProposePlan, ROLE_VARIABLE, Remember, Role, SavedAgent, SavedTeam, Seat, StepId,
+    Tool, Verdict,
 };
 use fake_hub::FakeHub;
 use mcp_client::{McpClient, PROGRAM, program, program_at};
@@ -86,12 +86,81 @@ fn everybody_gets_the_tools_of_their_role_and_no_others() {
         Some(Role::Reader),
     ];
     for role in roles {
-        let expected = role.map_or(OWN_TOOLS, Role::tools);
+        let expected = agent_launch::tools_for(role);
         let expected: Vec<_> = expected.iter().map(|tool| tool.name()).collect();
         let listed = tools(&hub, role).call("tools/list", json!({}));
         let listed = listed["result"]["tools"].as_array().expect("the tools");
         let listed: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
         assert_eq!(listed, expected, "{role:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn looking_is_local_and_finishing_closes_the_terminal() {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+
+    let hub = FakeHub::start(project(), None);
+    let folder = tempfile::tempdir().unwrap();
+    let mut command = hub.set_up(program(), Some(Role::Writer));
+    command.env(agent_hub_client::FOLDER_VARIABLE, folder.path());
+    let mut writer = McpClient::start(command);
+    let shell = "echo $$; touch seen; env | grep -E '^(INTENDO_|HC_|HERDR_)'; read -r word";
+    let (screen, failed) = writer.call_tool("look", json!({"command":shell}));
+    assert!(!failed, "{screen}");
+    assert_eq!(screen.lines().count(), 2, "{screen}");
+    let pid = Pid::from_raw(screen.lines().nth(1).unwrap().parse().unwrap()).unwrap();
+    assert!(folder.path().join("seen").is_file());
+    assert!(test_kill_process(pid).is_ok());
+    let (answer, failed) = writer.call_tool("finish", json!({"answer":"Done"}));
+    assert!(!failed, "{answer}");
+    assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
+    assert_eq!(hub.calls::<Finish>().len(), 1);
+    let (answer, failed) = writer.call_tool("look", json!({}));
+    assert!(failed && answer.contains("command"), "{answer}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inside_the_lock_of_an_agent_a_program_is_held_to_that_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let closed = folder.path().canonicalize().unwrap().join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let rules = format!("(version 1)(allow default)(deny file-write* (subpath {closed:?}))");
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command
+        .args(["-p", &rules, PROGRAM])
+        .env(ROLE_VARIABLE, Role::Writer.id())
+        .env(agent_hub_client::FOLDER_VARIABLE, folder.path())
+        .env(agent_hub_client::LOCK_VARIABLE, "1");
+    let mut writer = McpClient::start(command);
+    let shell = "touch open; touch closed/file; echo done";
+    let (screen, failed) = writer.call_tool("look", json!({"command": shell}));
+    assert!(!failed && screen.ends_with("done"), "{screen}");
+    assert!(folder.path().join("open").is_file());
+    assert!(!closed.join("file").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_dock_locale_defaults_to_utf8_and_an_explicit_locale_survives() {
+    let folder = tempfile::tempdir().unwrap();
+    for (given, wanted) in [(None, "en_US.UTF-8"), (Some("C"), "C")] {
+        let mut command = program();
+        command
+            .env(ROLE_VARIABLE, Role::Writer.id())
+            .env(agent_hub_client::FOLDER_VARIABLE, folder.path())
+            .env_remove("LANG")
+            .env_remove("LC_ALL")
+            .env_remove("LC_CTYPE");
+        if let Some(locale) = given {
+            command.env("LC_CTYPE", locale);
+        }
+        let mut writer = McpClient::start(command);
+        let (answer, failed) =
+            writer.call_tool("look", json!({"command": "echo ${LC_CTYPE:-$LANG}"}));
+        assert!(!failed && answer.ends_with(wanted), "{answer}");
     }
 }
 

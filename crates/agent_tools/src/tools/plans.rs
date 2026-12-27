@@ -228,7 +228,8 @@ impl Tools {
     }
 
     pub(super) fn finish(&self, answer: String, verdict: Option<Verdict>) -> Result<String> {
-        self.hub.call(Finish { answer, verdict })?;
+        self.look
+            .finish(|| self.hub.call(Finish { answer, verdict }))?;
         Ok(
             "Handed in. End your turn now, without saying any of it again. If something has to be \
              changed, you get a message."

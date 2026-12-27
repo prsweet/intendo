@@ -36,12 +36,20 @@ pub fn serve(client: Option<&str>) -> Result<()> {
         notify("notifications/tools/list_changed", json!({}));
     }
     let mut input = Input::open()?;
-    while let Some(line) = input.next_line(|program| server.hand_over(program))? {
+    #[cfg(target_os = "macos")]
+    server.watch_signals()?;
+    loop {
+        let line = match input.next_line(|program| server.hand_over(program)) {
+            Ok(Some(line)) => line,
+            result => {
+                server.shutdown()?;
+                return result.map(|_| ());
+            }
+        };
         if !line.trim().is_empty() {
             server.receive(&line);
         }
     }
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -90,6 +98,35 @@ struct Server {
 }
 
 impl Server {
+    fn shutdown(&self) -> Result<()> {
+        if let Some(tools) = self.tools.get() {
+            tools.look.shutdown()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn watch_signals(self: &Arc<Self>) -> Result<()> {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        use signal_hook::iterator::Signals;
+
+        let server = Arc::downgrade(self);
+        let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
+        std::thread::Builder::new()
+            .name("tool shutdown".into())
+            .spawn(move || {
+                if let Some(signal) = signals.forever().next() {
+                    if let Some(server) = server.upgrade()
+                        && let Err(error) = server.shutdown()
+                    {
+                        log::error!("stopping the terminal: {error:#}");
+                    }
+                    std::process::exit(128 + signal);
+                }
+            })?;
+        Ok(())
+    }
+
     fn receive(self: &Arc<Self>, line: &str) {
         let message = match serde_json::from_str::<Message>(line) {
             Ok(message) => message,
@@ -172,6 +209,12 @@ impl Server {
     fn hand_over(self: &Arc<Self>, program: &Path) {
         // Whatever works on an answer holds the server.
         if Arc::strong_count(self) > 1 {
+            return;
+        }
+        if let Some(tools) = self.tools.get()
+            && let Err(error) = tools.look.finish(|| Ok(()))
+        {
+            log::error!("stopping the terminal before the update: {error:#}");
             return;
         }
         // So that nothing is cut off in the middle of a message.
@@ -282,7 +325,9 @@ impl Server {
         call: Call,
     ) -> Result<Value, Value> {
         let tools = self.initialized()?;
-        self.connect(tools);
+        if name != agent_hub_client::Tool::Look.name() {
+            self.connect(tools);
+        }
         let output = tools
             .call(name, arguments, call)
             .ok_or_else(|| failure(INVALID_PARAMS, &format!("there is no tool {name}")))?

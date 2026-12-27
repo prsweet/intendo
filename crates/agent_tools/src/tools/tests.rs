@@ -1,8 +1,9 @@
 use agent_hub_client::{
     Account, Agent, AgentChoice, AgentStatus, Attempt, Base, Branch, BranchDraft, BranchId,
-    BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Outcome,
-    Overlap, Party, Plan, PlanId, PlanState, ProjectState, Refusal, Request, RequestId, Role,
-    Rules, SavedAgent, SavedTeam, Seat, StepDraft, StepId, StepKind, StepState, Tool, Typical,
+    BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, OWN_TOOLS,
+    Outcome, Overlap, Party, Plan, PlanId, PlanState, ProjectState, Refusal, Request, RequestId,
+    Role, Rules, SavedAgent, SavedTeam, Seat, StepDraft, StepId, StepKind, StepState, Tool,
+    Typical,
 };
 use serde_json::{Value, json};
 

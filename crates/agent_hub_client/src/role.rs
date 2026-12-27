@@ -18,6 +18,8 @@ pub const ROLE_VARIABLE: &str = "INTENDO_AGENTS_ROLE";
 /// Tells our tools that they run inside the lock of an agent. A hub that they started
 /// would be held to the same.
 pub const LOCK_VARIABLE: &str = "INTENDO_AGENTS_LOCKED";
+/// A CLI can start its tools in a different folder from the one it works in.
+pub const FOLDER_VARIABLE: &str = "INTENDO_AGENTS_FOLDER";
 /// Tells our tools the folder of the agent's start, where they note which
 /// conversation calls them. Only for a CLI that tells them, and nobody else.
 pub const SESSION_VARIABLE: &str = "INTENDO_AGENTS_SESSION";
@@ -58,6 +60,7 @@ pub enum Tool {
     SendBack,
     Tell,
     AskManager,
+    Look,
     Finish,
     Remember,
     AskAgent,
@@ -171,8 +174,15 @@ impl Role {
                 Tool::Finish,
                 Tool::Remember,
             ],
-            Self::Writer | Self::Reviewer | Self::Tester | Self::Reader => EMPLOYEE,
-            Self::Runner => &[Tool::MyWork, Tool::Finish],
+            Self::Reviewer | Self::Reader => EMPLOYEE,
+            Self::Writer | Self::Tester => &[
+                Tool::MyWork,
+                Tool::Finish,
+                Tool::AskManager,
+                Tool::Remember,
+                Tool::Look,
+            ],
+            Self::Runner => &[Tool::MyWork, Tool::Finish, Tool::Look],
             Self::Solo => &[
                 Tool::MyWork,
                 Tool::ListAgents,
@@ -205,7 +215,7 @@ impl Role {
 }
 
 impl Tool {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::MyWork,
         Self::ListAgents,
         Self::ProposePlan,
@@ -217,6 +227,7 @@ impl Tool {
         Self::SendBack,
         Self::Tell,
         Self::AskManager,
+        Self::Look,
         Self::Finish,
         Self::Remember,
         Self::AskAgent,
@@ -239,6 +250,7 @@ impl Tool {
             Self::SendBack => "send_back",
             Self::Tell => "tell",
             Self::AskManager => "ask_manager",
+            Self::Look => "look",
             Self::Finish => "finish",
             Self::Remember => "remember",
             Self::AskAgent => "ask_agent",
@@ -285,6 +297,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn look_is_last_so_it_can_be_left_out_when_no_lock_is_available() {
+        for role in Role::ALL {
+            let tools = role.tools();
+            assert_eq!(
+                tools.contains(&Tool::Look),
+                matches!(role, Role::Writer | Role::Tester | Role::Runner)
+            );
+            assert_eq!(tools.contains(&Tool::Look), tools.ends_with(&[Tool::Look]));
+        }
+        assert!(!OWN_TOOLS.contains(&Tool::Look));
     }
 
     #[test]

@@ -9,6 +9,7 @@ everything that was accepted so far.
   what you leave here.
 - If you need to know something that changes the result, call `ask_manager` and stop. The answer comes
   to you as a message.
+- If the program has a terminal screen, use `look` when available to check it before `finish`.
 - When the work is complete, call `finish`. Say in a few sentences what you did, what you checked and
   what is open or different from the task. Others are shown your changes with it, and see nothing else
   that you wrote. Then stop, without saying it again.

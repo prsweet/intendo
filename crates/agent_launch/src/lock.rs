@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use agent_hub_client::{LOCK_VARIABLE, OWN_TOOLS, Role, Tool};
 use anyhow::{Result, bail};
 
 use crate::shell::command_line;
@@ -20,6 +21,91 @@ const FOR_PROGRAMS: [&str; 2] = ["Library", "go"];
 /// Only macOS has one that needs nothing installed.
 pub(crate) fn is_available() -> bool {
     cfg!(target_os = "macos")
+}
+
+/// Whoever can't be held to anything gets no tool that starts programs.
+pub fn tools_for(role: Option<Role>) -> &'static [Tool] {
+    let tools = role.map_or(OWN_TOOLS, Role::tools);
+    if is_available() {
+        tools
+    } else {
+        tools.strip_suffix(&[Tool::Look]).unwrap_or(tools)
+    }
+}
+
+/// Arguments to /usr/bin/env. The PTY inherits the server's environment, including
+/// how to reach other agents, so give the program only what it needs.
+pub fn program_arguments(folder: &Path, command: &str) -> Result<Vec<String>> {
+    let mut arguments = vec![
+        "-i".to_owned(),
+        "TERM=xterm-256color".into(),
+        "COLORTERM=truecolor".into(),
+    ];
+    let mut locale = false;
+    for name in [
+        "HOME", "USER", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "SHELL",
+    ] {
+        if let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+        {
+            locale |= matches!(name, "LANG" | "LC_ALL" | "LC_CTYPE");
+            arguments.push(format!("{name}={value}"));
+        }
+    }
+    // Starting from the Dock can leave curses in the ASCII locale.
+    if !locale {
+        arguments.push("LANG=en_US.UTF-8".into());
+    }
+    // A program may do no more than its agent. Inside the lock of one it is held to the
+    // same as the agent already, and macOS refuses a second lock there.
+    if std::env::var_os(LOCK_VARIABLE).is_none() {
+        arguments.extend([
+            PROGRAM.to_owned(),
+            "-p".into(),
+            program_rules(folder, &std::env::temp_dir())?,
+        ]);
+    }
+    // The PTY may ignore a failed chdir. Never run in the server's folder instead.
+    arguments.extend([
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"cd "$1" && exec /bin/sh -c "$2""#.into(),
+        "look".into(),
+        path_text(folder)?,
+        command.to_owned(),
+    ]);
+    Ok(arguments)
+}
+
+fn program_rules(folder: &Path, temporary: &Path) -> Result<String> {
+    let folder = folder.canonicalize()?;
+    let temporary = temporary.canonicalize()?;
+    Ok(format!(
+        r#"(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* {} {} (subpath "/private/tmp") (subpath "/private/var/tmp")
+    (literal "/dev/tty") (literal "/dev/null")
+    (literal "/dev/fd/0") (literal "/dev/fd/1") (literal "/dev/fd/2"))
+(deny file-write* {})
+(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(deny file-read-data (regex "^/dev/ttys[0-9]+$"))
+(allow file-read-data file-write* (require-all (regex "^/dev/ttys[0-9]+$")
+    (extension "com.apple.sandbox.pty")))
+(deny network*)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(deny mach-lookup (global-name "com.apple.dnssd.service"))
+(deny appleevent-send)
+(deny process-exec (literal "/usr/bin/open"))
+(deny mach-lookup (global-name "com.apple.coreservices.appleevents")
+                  (global-name "com.apple.coreservices.launchservicesd")
+                  (global-name "com.apple.lsd.open"))"#,
+        inside(&folder)?,
+        inside(&temporary)?,
+        inside(&folder.join(".git"))?
+    ))
 }
 
 pub(crate) fn put_on(start: &mut Start, assignment: &Assignment) -> Result<()> {
@@ -97,7 +183,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use agent_hub_client::Role;
+    use std::os::unix::net::UnixListener;
     use util::command::new_command;
 
     use super::*;
@@ -230,5 +316,165 @@ mod tests {
                 "{role:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_program_can_only_change_its_folder_and_temporary_files() {
+        let world = World::new();
+        let folder = world.at("me.b/.intendo/trees/one");
+        let temporary = world.at("session");
+        let rules = program_rules(&folder, &temporary).unwrap();
+        let run = |line: &str| {
+            let result = smol::block_on(
+                new_command(PROGRAM)
+                    .args(["-p", &rules, "/bin/sh", "-c", line])
+                    .current_dir(&folder)
+                    .env("scratch", &temporary)
+                    .output(),
+            )
+            .unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(!error.contains("sandbox-exec:"), "{error}");
+            result
+        };
+        let allowed = run(r#"echo hi > here && echo hi > "$scratch/there""#);
+        assert!(allowed.status.success(), "{allowed:?}");
+        for line in ["echo hi > ../two/file", "echo hi > .git", "rm .git"] {
+            let output = run(line);
+            assert!(!output.status.success(), "{line}: {output:?}");
+        }
+        assert!(folder.join(".git").is_file());
+    }
+
+    #[test]
+    fn a_program_cannot_contact_a_local_socket_or_another_app() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let rules = program_rules(folder, folder).unwrap();
+        let _socket = UnixListener::bind(folder.join("local")).unwrap();
+        let run = |command: &str| {
+            smol::block_on(
+                new_command(PROGRAM)
+                    .args(["-p", &rules, "/bin/sh", "-c", command])
+                    .current_dir(folder)
+                    .output(),
+            )
+            .unwrap()
+        };
+        assert!(run("true").status.success());
+        let connect = r#"/usr/bin/python3 -B -c 'import socket; socket.socket(socket.AF_UNIX).connect("local")'"#;
+        let connected = smol::block_on(
+            new_command("/bin/sh")
+                .args(["-c", connect])
+                .current_dir(folder)
+                .output(),
+        )
+        .unwrap();
+        assert!(connected.status.success(), "{connected:?}");
+        let socket = run(connect);
+        assert!(
+            String::from_utf8_lossy(&socket.stderr).contains("PermissionError"),
+            "{socket:?}"
+        );
+        let resolver = run(
+            r#"/usr/bin/python3 -B -c 'import socket; socket.socket(socket.AF_UNIX).connect("/private/var/run/mDNSResponder")'"#,
+        );
+        assert!(!resolver.status.success(), "{resolver:?}");
+        let open = run("/usr/bin/open -h");
+        assert!(
+            !open.status.success()
+                && String::from_utf8_lossy(&open.stderr).contains("Operation not permitted"),
+            "{open:?}"
+        );
+        // An empty get event cannot change anything. Never ask the user for permission.
+        let event = run(r#"/usr/bin/python3 -B -c '
+from ctypes import CDLL, create_string_buffer
+import os
+assert CDLL(None).sandbox_check(os.getpid(), b"appleevent-send", 0) == 1
+events = CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+target, request, reply = (create_string_buffer(32) for _ in range(3))
+name = b"com.apple.finder"
+def code(word):
+    return int.from_bytes(word, "big")
+assert events.AECreateDesc(code(b"bund"), name, len(name), target) == 0
+assert events.AECreateAppleEvent(code(b"core"), code(b"getd"), target, -1, 0, request) == 0
+print(events.AESendMessage(request, reply, 0x20013, 60))
+'"#);
+        assert!(event.status.success(), "{event:?}");
+        // With Launch Services blocked, the receiver can already be unreachable (-600).
+        let code = String::from_utf8_lossy(&event.stdout);
+        assert!(matches!(code.trim(), "-600" | "-1743"), "{event:?}");
+    }
+
+    #[test]
+    fn a_program_can_use_loopback_but_not_external_addresses_or_dns() {
+        let folder = tempfile::tempdir().unwrap();
+        let rules = program_rules(folder.path(), folder.path()).unwrap();
+        let check = r#"
+import socket
+for host in ("localhost", "127.0.0.1", "::1"):
+    with socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET) as server:
+        server.settimeout(2)
+        server.bind((host, 0))
+        server.listen(1)
+        with socket.create_connection((host, server.getsockname()[1]), timeout=2) as client:
+            with server.accept()[0] as connection:
+                client.sendall(b"hello")
+                assert connection.recv(5) == b"hello"
+# UDP connect checks the policy without sending a packet.
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as remote:
+    try:
+        remote.connect(("192.0.2.1", 80))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("external address allowed")
+try:
+    socket.getaddrinfo("example.com", 443)
+except socket.gaierror:
+    pass
+else:
+    raise AssertionError("external DNS available")
+"#;
+        let output = smol::block_on(
+            new_command(PROGRAM)
+                .args(["-p", &rules, "/usr/bin/python3", "-B", "-c", check])
+                .current_dir(folder.path())
+                .output(),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn a_program_can_open_a_pty_but_cannot_use_somebody_elses() {
+        let folder = tempfile::tempdir().unwrap();
+        let rules = program_rules(folder.path(), folder.path()).unwrap();
+        let check = r#"
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+check = """
+import os, pty, sys
+master, slave = pty.openpty()
+os.write(slave, b'OK')
+assert os.read(master, 2) == b'OK'
+for mode in (os.O_WRONLY, os.O_RDONLY):
+    try:
+        os.open(sys.argv[1], mode)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('unrelated terminal accessible')
+"""
+subprocess.run([sys.argv[1], "-p", sys.argv[2], "/usr/bin/python3", "-B", "-c", check, os.ttyname(slave)], check=True)
+"#;
+        let output = smol::block_on(
+            new_command("/usr/bin/python3")
+                .args(["-B", "-c", check, PROGRAM, &rules])
+                .current_dir(folder.path())
+                .output(),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 }

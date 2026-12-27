@@ -25,7 +25,7 @@ shows agents asks it.
 | Folders and git | `agent_worktrees` | Making, committing, joining and removing the folders of branches and steps | Know plans or agents |
 | Files of the user | `agent_files` | `~/.intendo`: agents, memory, teams, notes | Know the hub |
 | Starting | `agent_launch` | What has no common way in all CLIs, one file each: arguments, models, what keeps it from writing | Know plans |
-| Tools | `agent_tools` | What an agent can call, and answering hooks | Keep state |
+| Tools | `agent_tools` | What an agent can call, answering hooks, and the program that an agent looks at | Keep anything that has to last |
 | Editor's link | `agent_hub_store` | One connection, one entity per project | Draw |
 | Chart | `plan_view` | The chart, the board, and what can be done with a branch | Know the panel |
 | Going through a branch | `agent_review` | The folder of a branch as files: the bar above each, comments, the program that runs there | Decide who may be asked |
@@ -381,6 +381,12 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   `Library` and `go`, where programs keep their own things. The project, Git's own files and the folders of other
   agents are always closed. There can't be a lock inside a lock, so a CLI with a sandbox keeps its own. The hub is never started from
   inside of one, as it would be locked too.
+- **An agent sees what it made** with `look` (`agent_tools/src/look.rs`), as text and the colours in it. The program runs
+  in the tool server beside the agent and not in Herdr or the hub: so it ends with the agent, and `finish` ends it before
+  the work is checked. It has rules of its own in `lock.rs`, tighter than those of any CLI: it writes only in the
+  agent's folder and in temporary ones, reaches only this computer, and can't start apps. A program may do no more than
+  its agent, or the tool would be a way around the sandbox of the CLI. Inside of our own lock it is held to that one, as
+  there can't be a second. Where there is no lock at all, there is no such tool.
 - OpenCode runs with a server of its own (`--standalone`), as the shared one would be outside the lock. Intendo
   chooses the id of its conversation, and asks OpenCode by that id what was used.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
