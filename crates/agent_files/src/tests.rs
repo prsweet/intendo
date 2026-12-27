@@ -502,6 +502,24 @@ fn a_decision_of_the_user_takes_the_place_of_the_same_fact() {
 }
 
 #[test]
+fn an_example_in_a_comment_is_no_fact() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let path = files.project_memory_to_edit().unwrap();
+    let explained = "<!-- Such as:\n- Tests are slow\n-->\n";
+    fs::write(&path, explained).unwrap();
+    let kept = || fs::read_to_string(&path).unwrap();
+    let fact = Fact::found_out("Tests are slow");
+    files.remember(Memory::Project, &fact).unwrap();
+    assert_eq!(kept(), format!("{explained}- Tests are slow\n"));
+    let decided = Fact::decided("Tests are slow", "today".into(), "so be it");
+    files.remember(Memory::Project, &decided).unwrap();
+    assert_eq!(kept(), format!("{explained}- {decided}\n"));
+    files.take_back(Memory::Project, "Tests are slow").unwrap();
+    assert_eq!(kept(), explained);
+}
+
+#[test]
 fn what_explains_an_empty_file_is_only_for_the_user() {
     let place = Place::new();
     let files = place.files(&place.plain_project("shop"));

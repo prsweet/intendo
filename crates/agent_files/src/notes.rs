@@ -91,8 +91,9 @@ impl Fact {
 
     /// As it stands on a line.
     pub fn on(line: &str) -> Self {
-        let line = line.trim();
-        let line = line.strip_prefix("- ").unwrap_or(line);
+        // A decision is one however it is spaced, or an agent could write one by itself.
+        let line = one_line(line);
+        let line = line.strip_prefix("- ").unwrap_or(&line);
         let decision = line.strip_suffix(')').and_then(|it| it.split_once(DECIDED));
         let Some((text, decision)) = decision else {
             return Self::found_out(line);
@@ -137,26 +138,33 @@ pub fn meant_by<'a>(quoted: &str, lines: impl Iterator<Item = &'a str>) -> Resul
         bail!("quote the fact that is not true any more");
     }
     let lines = lines.collect::<Vec<_>>();
-    if let Some(same) = lines.iter().find(|it| Fact::on(it).text == wanted.text) {
+    let bare = |line: &'a str| line.trim().trim_start_matches("- ");
+    let quoted = quoted.trim().trim_start_matches("- ");
+    if let Some(same) = lines.iter().find(|it| bare(it) == quoted) {
         return Ok(same);
     }
-    let quoted = wanted.text;
-    let mut found = lines.iter().filter(|it| one_line(it).contains(&quoted));
-    match (found.next(), found.count()) {
-        (Some(line), 0) => Ok(line),
-        (None, _) => bail!("no fact says `{quoted}`. Quote it as you were told it"),
-        (Some(_), others) => bail!(
+    let same = |line: &&&str| Fact::on(line).text == wanted.text;
+    let mut found = lines.iter().filter(same).collect::<Vec<_>>();
+    if found.is_empty() {
+        let has_it = |line: &&&str| one_line(line).contains(&wanted.text);
+        found = lines.iter().filter(has_it).collect();
+    }
+    match found.as_slice() {
+        [line] => Ok(line),
+        [] => bail!("no fact says `{quoted}`. Quote it as you were told it"),
+        several => bail!(
             "{} facts say `{quoted}`. Quote all of the one that you mean",
-            others + 1
+            several.len()
         ),
     }
 }
 
-fn without_comments(text: &str) -> String {
-    let lines = text.lines().collect::<Vec<_>>();
-    let mut rest = lines.as_slice();
-    let mut kept = Vec::new();
-    while let [line, following @ ..] = rest {
+/// Every line with its end, and whether agents are told of it.
+pub fn lines(text: &str) -> Vec<(&str, bool)> {
+    let all = text.split_inclusive('\n').collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    let mut rest = all.as_slice();
+    while let [line, ..] = rest {
         // A fact may well be about comments, so only whole lines are one. And one that
         // never ends would hide everything below it.
         let end = line
@@ -164,15 +172,22 @@ fn without_comments(text: &str) -> String {
             .starts_with("<!--")
             .then(|| rest.iter().position(|it| it.trim_end().ends_with("-->")))
             .flatten();
-        rest = match end {
-            Some(end) => rest.get(end + 1..).unwrap_or_default(),
-            None => {
-                kept.push(*line);
-                following
-            }
-        };
+        let (these, following) = rest.split_at(end.map_or(1, |end| end + 1));
+        lines.extend(these.iter().map(|line| (*line, end.is_none())));
+        rest = following;
     }
-    kept.join("\n").trim_start_matches('\n').to_owned()
+    lines
+}
+
+/// Of [`lines`], those that agents are told of.
+pub fn told<'a>(lines: &[(&'a str, bool)]) -> impl Iterator<Item = &'a str> {
+    let told = lines.iter().filter(|(_, is_told)| *is_told);
+    told.map(|(line, _)| line.trim_end_matches(['\r', '\n']))
+}
+
+fn without_comments(text: &str) -> String {
+    let told = told(&lines(text)).collect::<Vec<_>>();
+    told.join("\n").trim_start_matches('\n').to_owned()
 }
 
 #[cfg(test)]
@@ -226,6 +241,10 @@ mod tests {
         for quoted in ["Tests are slow", &decided] {
             assert_eq!(meant_by(quoted, lines.into_iter()).unwrap(), decided);
         }
+        let spaced = ["Name it `a  b`", "Name it `a b`"];
+        let meant_exactly = |quoted| meant_by(quoted, spaced.into_iter()).unwrap();
+        assert_eq!(spaced.map(meant_exactly), spaced);
+        assert!(meant_by("Name  it `a b`", spaced.into_iter()).is_err());
         assert!(meant("Tests").is_err_and(|it| it.starts_with("2 facts say")));
         assert!(meant("Mail is on").is_err_and(|it| it.starts_with("no fact says")));
         assert!(meant(" ").is_err());

@@ -120,8 +120,11 @@ impl Tool {
         match audience {
             Audience::Role(role) => has(role),
             Audience::Own => self == Self::LeadProject || has(Role::Solo),
-            // It can still answer requests that it took before it began to lead.
-            Audience::Leading => has(Role::ProjectManager) || has(Role::Solo),
+            // It keeps what it had: requests that it took still wait for their answer, and
+            // after it was connected again it asks to lead once more.
+            Audience::Leading => {
+                has(Role::ProjectManager) || Audience::Own.tools().any(|it| it == self)
+            }
         }
     }
 }
@@ -171,12 +174,11 @@ mod tests {
 
     #[test]
     fn only_an_unassigned_chat_can_offer_to_lead() {
-        let everybody = Role::ALL.iter().map(|role| Audience::Role(*role));
-        for audience in everybody.chain([Audience::Leading]) {
-            assert!(!Tool::LeadProject.is_for(audience), "{audience:?}");
+        for role in Role::ALL {
+            assert!(!Tool::LeadProject.is_for(Audience::Role(*role)), "{role:?}");
         }
         assert!(Tool::LeadProject.is_for(Audience::Own));
-        let kept = Audience::Own.tools().filter(|it| *it != Tool::LeadProject);
+        let kept = Audience::Own.tools();
         for tool in kept.chain(Audience::Role(Role::ProjectManager).tools()) {
             assert!(tool.is_for(Audience::Leading), "{}", tool.name());
         }

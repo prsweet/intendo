@@ -120,9 +120,16 @@ impl Core {
         self.effects.push(Effect::SaveHub(self.hub.clone()));
     }
 
-    /// What the user did since the project manager last heard, which it has now.
+    /// What the user did since the project manager last heard, which it has now. Another
+    /// chat that asks about a plan must not take that from it.
     pub fn hear_user(&mut self, caller: &Caller) -> Result<Vec<String>> {
         let (_, project) = self.place_of(caller, None)?;
+        let leader = self.hub.managers.get(project.id());
+        let leader = leader.filter(|address| self.terminals.contains_key(*address));
+        let is_led_by = |leader: &String| matches!(caller, Caller::Agent(it) if it == leader);
+        if leader.is_some_and(|leader| !is_led_by(leader)) {
+            return Ok(Vec::new());
+        }
         let done = self.hub.unheard.get(project.id()).cloned();
         let done = done.unwrap_or_default();
         if !done.is_empty() {

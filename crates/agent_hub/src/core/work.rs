@@ -251,6 +251,9 @@ impl Core {
         if text.is_empty() && remember.instead_of.is_none() {
             bail!("there is nothing to remember");
         }
+        if text.contains("(decided by the user") {
+            bail!("say who decided it with `users_words`, and not in the fact");
+        }
         let length = text.chars().count();
         if length > FACT_LENGTH {
             bail!(

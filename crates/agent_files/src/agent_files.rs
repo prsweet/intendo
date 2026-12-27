@@ -297,12 +297,13 @@ impl ProjectFiles {
         let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
         let memory = disk::read_if_there(&path)?.unwrap_or_default();
-        if !fact.is_new_to(memory.lines()) {
+        let lines = notes::lines(&memory);
+        if !fact.is_new_to(notes::told(&lines)) {
             return Ok(());
         }
-        let kept = memory.split_inclusive('\n');
-        let kept = kept.filter(|line| Fact::on(line).text != fact.text);
-        let mut memory = kept.collect::<String>();
+        let lines = lines.into_iter();
+        let kept = lines.filter(|(line, is_told)| !is_told || Fact::on(line).text != fact.text);
+        let mut memory = kept.map(|(line, _)| line).collect::<String>();
         if !memory.is_empty() && !memory.ends_with('\n') {
             memory.push('\n');
         }
@@ -313,12 +314,13 @@ impl ProjectFiles {
     /// Takes out the fact that `quoted` is of, as it is not true any more.
     pub fn take_back(&self, of: Memory, quoted: &str) -> Result<()> {
         let path = self.memory_path(of)?;
-        let facts = notes::read(&path)?;
-        let former = notes::meant_by(quoted, facts.lines())?;
         let memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let kept = memory.split_inclusive('\n');
-        let kept = kept.filter(|line| line.trim_end() != former.trim_end());
-        disk::write(&path, &kept.collect::<String>())
+        let lines = notes::lines(&memory);
+        let former = notes::meant_by(quoted, notes::told(&lines))?.trim_end();
+        let lines = lines.into_iter();
+        let kept = lines.filter(|(line, is_told)| !is_told || line.trim_end() != former);
+        let kept = kept.map(|(line, _)| line).collect::<String>();
+        disk::write(&path, &kept)
     }
 
     pub fn memory_path(&self, of: Memory) -> Result<PathBuf> {

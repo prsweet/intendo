@@ -46,6 +46,10 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     );
     world.replace_hub();
     assert_eq!(world.core.seat_of(USER_AGENT), Some(Seat::ProjectManager));
+    // It was connected again, and asks as it did before.
+    assert!(world.may::<LeadProject>(&first).is_ok());
+    let again = world.core.lead_project(&first, None, world.now_ms);
+    assert_eq!(again.unwrap(), None);
     let id = request(&mut world, &second);
     assert_eq!(request(&mut world, &second), id);
     assert_eq!(world.core.seat_of("second"), None);
@@ -104,6 +108,23 @@ fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
         .core
         .terminal_updated(USER_AGENT, world.now_ms, |r| r.created_ms += 1);
     assert_eq!(world.core.seat_of(USER_AGENT), None);
+}
+
+#[test]
+fn only_who_leads_takes_the_news_about_the_user() {
+    let mut world = World::new();
+    let other = chat(&mut world, "other");
+    let leader = Caller::Agent(USER_AGENT.into());
+    world
+        .core
+        .lead_project(&leader, None, world.now_ms)
+        .unwrap();
+    let project = world.core.project_state(Path::new(&world.root)).project;
+    world.core.user_did(&project, "The user merged it.".into());
+    let mut hears = |caller| world.core.hear_user(caller).unwrap();
+    assert!(hears(&other).is_empty());
+    assert_eq!(hears(&leader), ["The user merged it."]);
+    assert!(hears(&leader).is_empty());
 }
 
 #[test]
