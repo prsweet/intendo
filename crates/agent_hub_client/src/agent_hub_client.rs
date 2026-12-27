@@ -19,6 +19,7 @@ mod request;
 mod role;
 mod rules;
 mod spent;
+mod tool;
 mod try_out;
 mod user_chat;
 
@@ -39,5 +40,6 @@ pub use request::*;
 pub use role::*;
 pub use rules::Rules;
 pub use spent::Spent;
+pub use tool::*;
 pub use try_out::*;
 pub use user_chat::*;

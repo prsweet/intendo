@@ -1,5 +1,6 @@
 //! What an agent can do with the others, and in the plan that it is a part of.
 
+mod about;
 mod definitions;
 mod drafts;
 mod input;
@@ -12,18 +13,13 @@ mod words;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use agent_hub_client::{
-    About, ClientKind, LeadProject, MyWork, ProjectState, ROLE_VARIABLE, RequestId, Role, Seat,
-    TellUser, Tool, now_ms,
-};
-use anyhow::{Context as _, Result, bail};
-use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
+use agent_hub_client::{Audience, ClientKind, ProjectState, ROLE_VARIABLE, Role, Seat, Tool};
+use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
 
 use crate::hub_link::{HubLink, variable};
 use crate::mcp::Call;
-use schema::{Choices, Problems};
+use definitions::{definition, listed};
 
 /// For the CLIs that end a call after a minute.
 const DEFAULT_HOLD: Duration = Duration::from_secs(50);
@@ -52,14 +48,16 @@ pub struct ToolOutput {
     pub is_error: bool,
 }
 
-impl ToolOutput {
-    fn ok(text: impl Into<String>) -> Self {
+impl<T: Into<String>> From<T> for ToolOutput {
+    fn from(text: T) -> Self {
         Self {
             text: text.into(),
             is_error: false,
         }
     }
+}
 
+impl ToolOutput {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -130,14 +128,18 @@ impl Tools {
     }
 
     pub fn shared_definitions(&self, project: &ProjectState) -> Value {
+        if !self.hub.shared_manager(project) {
+            return self.definitions(project);
+        }
         // A service can list once for all its conversations. Each call still has
         // to come from the conversation that got the seat.
-        if self.hub.shared_manager(project) {
-            let mut tools = agent_hub_client::adopted_tools().to_vec();
-            tools.push(Tool::LeadProject);
-            return definitions::definitions(Some(Role::ProjectManager), &tools, project);
-        }
-        self.definitions(project)
+        let audiences = [Audience::Leading, Audience::Own];
+        let shared = Tool::ALL.iter().filter_map(|&tool| {
+            let mut audiences = audiences.into_iter();
+            let audience = audiences.find(|it| agent_launch::has_tool(*it, tool))?;
+            Some(listed(tool, audience, project))
+        });
+        shared.collect()
     }
 
     pub fn instructions(&self) -> String {
@@ -154,24 +156,18 @@ impl Tools {
         self.adopted.store(adopted, Ordering::Relaxed);
     }
 
-    fn role(&self) -> Option<Role> {
-        self.role.or_else(|| {
-            self.adopted
-                .load(Ordering::Relaxed)
-                .then_some(Role::ProjectManager)
-        })
-    }
-
-    fn tools(&self) -> &'static [Tool] {
-        if self.adopted.load(Ordering::Relaxed) {
-            agent_hub_client::adopted_tools()
-        } else {
-            agent_launch::tools_for(self.role)
+    fn audience(&self) -> Audience {
+        match self.role {
+            None if self.adopted.load(Ordering::Relaxed) => Audience::Leading,
+            role => role.into(),
         }
     }
 
     pub fn definitions(&self, project: &ProjectState) -> Value {
-        definitions::definitions(self.role(), self.tools(), project)
+        let audience = self.audience();
+        let tools = Tool::ALL.iter().copied();
+        let tools = tools.filter(|tool| agent_launch::has_tool(audience, *tool));
+        tools.map(|tool| listed(tool, audience, project)).collect()
     }
 
     /// `None` if the caller has no such tool.
@@ -181,149 +177,10 @@ impl Tools {
         arguments: Map<String, Value>,
         call: Call,
     ) -> Option<Result<ToolOutput>> {
-        let tool = Tool::from_name(name).filter(|tool| self.tools().contains(tool))?;
-        Some(self.run(tool, arguments, call))
+        let audience = self.audience();
+        let tool = Tool::from_name(name).filter(|it| agent_launch::has_tool(audience, *it))?;
+        Some((definition(tool, audience).run)(self, arguments, call))
     }
-
-    fn run(&self, tool: Tool, arguments: Map<String, Value>, call: Call) -> Result<ToolOutput> {
-        // A program belongs to this server and survives the hub being replaced.
-        let project = &match tool {
-            Tool::Look | Tool::History | Tool::LeadProject => ProjectState::default(),
-            _ => self.hub.project()?,
-        };
-        let text = match tool {
-            Tool::LeadProject => {
-                let input = read::<input::LeadProject>(arguments, project)?;
-                self.hub
-                    .call(LeadProject {
-                        terminal: input.terminal,
-                    })?
-                    .text
-            }
-            Tool::History => {
-                let request: agent_hub_client::History = serde_json::from_value(Value::Object(
-                    arguments,
-                ))
-                .context("give file and line, query, id, or no arguments for recent work")?;
-                self.hub.call(request)?.text
-            }
-            Tool::Look => {
-                // A space is a keystroke. The other tools treat blank text as absent.
-                let input = serde_json::from_value(Value::Object(arguments)).context(
-                    "give a command or text as a string, keys as a list and sizes as whole numbers",
-                )?;
-                self.look.show(input, self.role)?
-            }
-            Tool::MyWork => {
-                read::<input::Nothing>(arguments, project)?;
-                self.hub.call(MyWork {})?.text
-            }
-            Tool::ListAgents => {
-                read::<input::Nothing>(arguments, project)?;
-                if !project.connected {
-                    bail!("Herdr is not running, so no agent can be reached");
-                }
-                words::everybody(project, self.hub.caller_in(project), self.role(), now_ms())
-            }
-            Tool::ProposePlan => {
-                let (input, problems) = read_partly(arguments, project)?;
-                self.propose_plan(input, problems, project)?
-            }
-            Tool::ChangePlan => {
-                let (input, problems) = read_partly(arguments, project)?;
-                self.change_plan(input, problems, project)?
-            }
-            Tool::PlanBranch => {
-                let (input, problems) = read_partly(arguments, project)?;
-                self.plan_branch(input, problems, project)?
-            }
-            Tool::TryOut => {
-                let (input, problems) = read_partly(arguments, project)?;
-                self.try_out(input, problems, project)?
-            }
-            Tool::CheckPlan => self.check_plan(read(arguments, project)?, project)?,
-            Tool::CheckBranch => self.check_branch(read(arguments, project)?, project)?,
-            Tool::SendBack => self.send_back(read(arguments, project)?, project)?,
-            Tool::Tell => self.tell(read(arguments, project)?)?,
-            Tool::TellUser => {
-                let input::TellUser { message } = read(arguments, project)?;
-                self.hub.call(TellUser { text: message })?;
-                "The user has it. End your turn, unless there is more to do.".to_owned()
-            }
-            Tool::AskManager => self.ask_manager(read(arguments, project)?)?,
-            Tool::Finish if self.role.is_some_and(Role::judges) => {
-                let input::FinishVerdict { verdict, answer } = read(arguments, project)?;
-                self.finish(answer, verdict)?
-            }
-            Tool::Finish if self.role == Some(Role::BranchManager) => {
-                let input::FinishBranch { answer } = read(arguments, project)?;
-                self.finish(answer, None)?
-            }
-            Tool::Finish if self.role == Some(Role::Runner) => {
-                let input::FinishTryOut { is_so, answer } = read(arguments, project)?;
-                self.finish(answer, is_so.verdict())?
-            }
-            Tool::Finish => {
-                let input::Finish { answer } = read(arguments, project)?;
-                self.finish(answer, None)?
-            }
-            Tool::Remember if self.role.is_some_and(Role::is_on_a_branch) => {
-                let input::RememberOnBranch {
-                    fact,
-                    instead_of,
-                    about,
-                    users_words,
-                } = read(arguments, project)?;
-                self.remember(fact, instead_of, about, users_words)?
-            }
-            Tool::Remember if self.role().is_none() => {
-                let input::RememberForAll {
-                    fact,
-                    instead_of,
-                    users_words,
-                } = read(arguments, project)?;
-                self.remember(fact, instead_of, Some(About::Project), users_words)?
-            }
-            Tool::Remember => {
-                let input::Remember {
-                    fact,
-                    instead_of,
-                    about,
-                    users_words,
-                } = read(arguments, project)?;
-                self.remember(fact, instead_of, about, users_words)?
-            }
-            Tool::AskAgent => return self.ask_agent(read(arguments, project)?, call),
-            Tool::CheckRequest => {
-                let input::CheckRequest { id } = read(arguments, project)?;
-                return self.wait_for_answer(RequestId(id), call);
-            }
-            Tool::Reply => self.reply(read(arguments, project)?)?,
-            Tool::StartAgent => self.start_agent(read(arguments, project)?)?,
-            Tool::StopAgent => self.stop_agent(read(arguments, project)?)?,
-        };
-        Ok(ToolOutput::ok(text))
-    }
-}
-
-fn read<T: JsonSchema + DeserializeOwned>(
-    arguments: Map<String, Value>,
-    project: &ProjectState,
-) -> Result<T> {
-    let (input, problems) = read_partly(arguments, project)?;
-    problems.check()?;
-    Ok(input)
-}
-
-/// For an input that can have more wrong with it than its form. Whoever gets this has
-/// to check the problems.
-fn read_partly<T: JsonSchema + DeserializeOwned>(
-    arguments: Map<String, Value>,
-    project: &ProjectState,
-) -> Result<(T, Problems)> {
-    let mut problems = Problems::default();
-    let input = schema::read(arguments, &Choices::of(project), &mut problems)?;
-    Ok((input, problems))
 }
 
 fn hold_of(client_name: &str, chosen: Option<&str>) -> Option<Duration> {

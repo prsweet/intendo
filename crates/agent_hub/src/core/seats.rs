@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use agent_hub_client::{OWN_TOOLS, Party, PlanId, Role, Seat, Tool};
+use agent_hub_client::{Audience, Party, PlanId, Role, Seat, Tool};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -117,12 +117,11 @@ impl Core {
             Caller::Agent(address) => self.role_of(address),
             Caller::Assistant { .. } => None,
         };
-        let tools = if self.adopted_manager(caller) {
-            agent_hub_client::adopted_tools()
-        } else {
-            role.map_or(OWN_TOOLS, Role::tools)
+        let audience = match self.adopted_manager(caller) {
+            true => Audience::Leading,
+            false => role.into(),
         };
-        if tools.contains(&tool) {
+        if tool.is_for(audience) {
             return Ok(());
         }
         let who = match role {
@@ -132,7 +131,7 @@ impl Core {
             Some(Role::Runner) => "a runner",
             Some(Role::Solo) | None => "an agent outside of a plan",
         };
-        let allowed = tools.iter().map(|tool| format!("`{}`", tool.name()));
+        let allowed = audience.tools().map(|tool| format!("`{}`", tool.name()));
         bail!(
             "`{}` is not for {who}, which is what you are. You can use {}",
             tool.name(),

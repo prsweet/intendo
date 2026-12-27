@@ -58,7 +58,7 @@ pub enum FoundBy {
 #[cfg(test)]
 mod tests {
     use super::History;
-    use crate::{OWN_TOOLS, Role, Tool};
+    use crate::{Audience, Role, Tool};
     use serde_json::json;
 
     #[test]
@@ -85,9 +85,10 @@ mod tests {
 
     #[test]
     fn history_is_available_to_outside_chats_and_every_role_except_runners() {
-        assert!(OWN_TOOLS.contains(&Tool::History));
+        assert!(Tool::History.is_for(Audience::Own));
         for role in Role::ALL {
-            assert_eq!(role.tools().contains(&Tool::History), role != Role::Runner);
+            let has_it = Tool::History.is_for(Audience::Role(*role));
+            assert_eq!(has_it, *role != Role::Runner);
         }
     }
 }

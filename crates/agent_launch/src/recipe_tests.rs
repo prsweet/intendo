@@ -72,7 +72,7 @@ fn started(assignment: &Assignment) -> Start {
 }
 
 fn roles() -> impl Iterator<Item = Option<Role>> {
-    std::iter::once(None).chain(Role::ALL.map(Some))
+    std::iter::once(None).chain(Role::ALL.iter().copied().map(Some))
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn every_cli_and_role_starts_with_exactly_this() {
 fn whoever_may_not_change_files_gets_no_way_to_write() {
     let tools = tools();
     for cli in known_agents() {
-        for role in Role::ALL {
+        for &role in Role::ALL {
             if role.may_change_files() || !is_suited(cli, role) {
                 continue;
             }
@@ -260,7 +260,7 @@ fn antigravity_is_held_back_by_its_hook() {
 fn nobody_in_a_plan_has_helpers_of_its_own() {
     let tools = tools();
     for cli in known_agents() {
-        for role in Role::ALL {
+        for &role in Role::ALL {
             if !role.is_in_a_plan() || !is_suited(cli, role) {
                 continue;
             }
@@ -569,7 +569,7 @@ fn antigravity_is_never_given_one_denied_path_inside_another() {
 fn nobody_in_a_plan_gets_the_users_own_tools() {
     let tools = tools();
     let line = |id, role| started(&assignment(cli(id), role, &tools)).line;
-    for role in Role::ALL {
+    for &role in Role::ALL {
         let is_in_a_plan = role.is_in_a_plan();
         let claude = line("claude", Some(role));
         assert_eq!(

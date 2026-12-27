@@ -87,8 +87,9 @@ fn everybody_gets_the_tools_of_their_role_and_no_others() {
         Some(Role::Reader),
     ];
     for role in roles {
-        let expected = agent_launch::tools_for(role);
-        let expected: Vec<_> = expected.iter().map(|tool| tool.name()).collect();
+        let expected = Tool::ALL.iter().copied();
+        let expected = expected.filter(|tool| agent_launch::has_tool(role.into(), *tool));
+        let expected = expected.map(Tool::name).collect::<Vec<_>>();
         let listed = tools(&hub, role).call("tools/list", json!({}));
         let listed = listed["result"]["tools"].as_array().expect("the tools");
         let listed: Vec<_> = listed.iter().map(|tool| &tool["name"]).collect();
@@ -380,7 +381,7 @@ fn a_role_that_does_not_exist_gets_no_tools() {
 fn the_tools_themselves_say_how_to_get_the_work_back() {
     let hub = FakeHub::start(project(), None);
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-    for role in Role::ALL {
+    for &role in Role::ALL {
         let command = hub.set_up(program(), Some(role));
         let answer = answer_to(command, &format!("{hello}\n"));
         let answer: Value = serde_json::from_slice(&answer.stdout).expect("one answer");
@@ -437,7 +438,7 @@ fn a_question_that_nobody_understands_is_never_allowed() {
 #[test]
 fn every_role_gets_its_work_back_through_the_tools_alone() {
     let hub = FakeHub::start(project(), Some(seat_of_an_employee()));
-    for role in Role::ALL {
+    for &role in Role::ALL {
         let mut agent = tools(&hub, Some(role));
         let (work, is_error) = agent.call_tool(Tool::MyWork.name(), json!({}));
         assert!(!is_error, "{role:?}: {work}");

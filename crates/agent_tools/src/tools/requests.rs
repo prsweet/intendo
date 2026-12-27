@@ -3,14 +3,16 @@
 use std::time::{Duration, Instant};
 
 use agent_hub_client::{
-    AgentChoice, AgentProgram, AnswerLater, Ask, Outcome, Reply, Request, RequestId, StartAgent,
-    StopAgent, WaitForRequest,
+    AgentChoice, AgentProgram, AnswerLater, Ask, Outcome, ProjectState, Reply, Request, RequestId,
+    StartAgent, StopAgent, WaitForRequest,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
 use futures::executor::block_on;
 use futures::future::{Either, select};
 
+use super::definitions::{Context, Input};
+use super::words::who_can_be_asked;
 use super::{ToolOutput, Tools, input};
 use crate::mcp::Call;
 
@@ -18,17 +20,87 @@ use crate::mcp::Call;
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(20);
 const FIRST_PROGRESS: Duration = Duration::from_secs(2);
 
-impl Tools {
-    pub(super) fn ask_agent(&self, input: input::AskAgent, call: Call) -> Result<ToolOutput> {
-        let input::AskAgent { agent, task, wait } = input;
-        let request = self.hub.call(Ask { agent, task })?;
+impl Input for input::AskAgent {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, call, .. } = context;
+        let Self { agent, task, wait } = self;
+        let request = tools.hub.call(Ask { agent, task })?;
         if wait == Some(false) {
-            return self.answer_later(request.id, "was asked");
+            return tools.answer_later(request.id, "was asked");
         }
-        self.wait_for_answer(request.id, call)
+        tools.wait_for_answer(request.id, call)
     }
 
-    pub(super) fn wait_for_answer(&self, id: RequestId, mut call: Call) -> Result<ToolOutput> {
+    fn also(project: &ProjectState) -> String {
+        who_can_be_asked(project)
+    }
+}
+
+impl Input for input::CheckRequest {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, call, .. } = context;
+        tools.wait_for_answer(RequestId(self.id), call)
+    }
+}
+
+impl Input for input::Reply {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let id = RequestId(self.id);
+        let text = self.text;
+        let Request { from, .. } = context.tools.hub.call(Reply { id, text })?;
+        Ok(format!("{} has your answer to request {id}.", from.name).into())
+    }
+}
+
+impl Input for input::StartAgent {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Self {
+            agent,
+            cli,
+            model,
+            effort,
+            task,
+        } = self;
+        let (program, name) = match cli {
+            Some(id) => {
+                let name = agent_name(&agent).context("agent: needs letters or digits")?;
+                (AgentProgram::Cli { id, model, effort }, Some(name))
+            }
+            None => {
+                let choice = AgentChoice::Saved {
+                    name: agent,
+                    model,
+                    effort,
+                    why: None,
+                };
+                (AgentProgram::Agent(choice), None)
+            }
+        };
+        let started = context.tools.hub.call(StartAgent {
+            program,
+            name,
+            message: task,
+            ..Default::default()
+        })?;
+        Ok(format!(
+            "{} ({}) is starting. It works on its own and does not report back. Use ask_agent for \
+             an answer.",
+            started.name, started.address
+        )
+        .into())
+    }
+}
+
+impl Input for input::StopAgent {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let agent = self.agent;
+        let stopped = context.tools.hub.call(StopAgent { agent })?;
+        Ok(format!("{} was stopped.", stopped.name).into())
+    }
+}
+
+impl Tools {
+    fn wait_for_answer(&self, id: RequestId, mut call: Call) -> Result<ToolOutput> {
         let started = Instant::now();
         let mut interval = FIRST_PROGRESS;
         loop {
@@ -72,59 +144,7 @@ impl Tools {
                 .to_owned(),
             false => format!("Call check_request with id {id} to get the answer."),
         };
-        Ok(ToolOutput::ok(format!(
-            "{} {state} (request {id}). {how}",
-            request.to.name
-        )))
-    }
-
-    pub(super) fn reply(&self, input: input::Reply) -> Result<String> {
-        let input::Reply { id, text } = input;
-        let id = RequestId(id);
-        let Request { from, .. } = self.hub.call(Reply { id, text })?;
-        Ok(format!("{} has your answer to request {id}.", from.name))
-    }
-
-    pub(super) fn start_agent(&self, input: input::StartAgent) -> Result<String> {
-        let input::StartAgent {
-            agent,
-            cli,
-            model,
-            effort,
-            task,
-        } = input;
-        let (program, name) = match cli {
-            Some(id) => {
-                let name = agent_name(&agent).context("agent: needs letters or digits")?;
-                (AgentProgram::Cli { id, model, effort }, Some(name))
-            }
-            None => {
-                let choice = AgentChoice::Saved {
-                    name: agent,
-                    model,
-                    effort,
-                    why: None,
-                };
-                (AgentProgram::Agent(choice), None)
-            }
-        };
-        let started = self.hub.call(StartAgent {
-            program,
-            name,
-            message: task,
-            ..Default::default()
-        })?;
-        Ok(format!(
-            "{} ({}) is starting. It works on its own and does not report back. Use ask_agent for \
-             an answer.",
-            started.name, started.address
-        ))
-    }
-
-    pub(super) fn stop_agent(&self, input: input::StopAgent) -> Result<String> {
-        let agent = input.agent;
-        let stopped = self.hub.call(StopAgent { agent })?;
-        Ok(format!("{} was stopped.", stopped.name))
+        Ok(format!("{} {state} (request {id}). {how}", request.to.name).into())
     }
 }
 

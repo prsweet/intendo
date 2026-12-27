@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use agent_hub_client::{LOCK_VARIABLE, OWN_TOOLS, Role, Tool};
+use agent_hub_client::{Audience, LOCK_VARIABLE, Tool};
 use anyhow::{Result, bail};
 
 use crate::shell::command_line;
@@ -24,13 +24,8 @@ pub(crate) fn is_available() -> bool {
 }
 
 /// Whoever can't be held to anything gets no tool that starts programs.
-pub fn tools_for(role: Option<Role>) -> &'static [Tool] {
-    let tools = role.map_or(OWN_TOOLS, Role::tools);
-    if is_available() {
-        tools
-    } else {
-        tools.strip_suffix(&[Tool::Look]).unwrap_or(tools)
-    }
+pub fn has_tool(audience: Audience, tool: Tool) -> bool {
+    tool.is_for(audience) && (tool != Tool::Look || is_available())
 }
 
 /// A program inside an agent's lock inherits it. macOS refuses a second one.
@@ -186,6 +181,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    use agent_hub_client::Role;
     use std::os::unix::net::UnixListener;
     use util::command::new_command;
 

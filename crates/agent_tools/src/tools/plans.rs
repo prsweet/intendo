@@ -3,87 +3,282 @@
 use agent_hub_client::{
     About, AskManager, Base, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan,
     DecideBranch, DecideStep, Finish, HearUser, Plan, PlanId, PlanState, ProjectState, ProposePlan,
-    Remember, Role, Seat, Step, StepDecision, StepId, Tell, Tool, TryOut, Verdict,
+    Remember, Role, Seat, Step, StepDecision, StepId, Tell, TellUser, TryOut, Verdict,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
 
+use super::definitions::{Context, Input};
 use super::reports::{open_plans, report_branch, report_plan, report_step};
-use super::schema::Problems;
 use super::words::{name_of, some_of};
-use super::{Tools, drafts, input};
+use super::{ToolOutput, Tools, drafts, input};
 
-impl Tools {
-    pub(super) fn propose_plan(
-        &self,
-        input: input::ProposePlan,
-        mut problems: Problems,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let branches = drafts::branches(input.branches, None, project, &mut problems);
+impl Input for input::ProposePlan {
+    const CHECKS_ITSELF: bool = true;
+
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context {
+            tools,
+            project,
+            mut problems,
+            ..
+        } = context;
+        let branches = drafts::branches(self.branches, None, project, &mut problems);
         problems.check()?;
-        let plan = self.hub.call(ProposePlan {
-            title: input.title,
-            asked: input.user_asked,
-            why_team: input.why_this_team,
+        let plan = tools.hub.call(ProposePlan {
+            title: self.title,
+            asked: self.user_asked,
+            why_team: self.why_this_team,
             branches,
         })?;
-        Ok(self.after_news(format!(
+        Ok(tools.after_news(format!(
             "This is plan {}. The user sees it now and decides about it in the app. Nothing starts \
              before that. {}",
             plan.id,
-            self.what_comes(&plan)
+            tools.what_comes(&plan)
         )))
     }
+}
 
-    /// `answer` with what the user did since the project manager last heard in front of
-    /// it. The hub forgets what it tells, so this asks only once there is an answer.
-    fn after_news(&self, answer: String) -> String {
-        if !self.tools().contains(&Tool::ProposePlan) {
-            return answer;
-        }
-        match self.hub.call(HearUser {}) {
-            Ok(news) if !news.is_empty() => format!("{}\n\n{answer}", news.join("\n")),
-            Ok(_) => answer,
-            // What was asked for is done, so failing now would have it done twice.
-            Err(error) => {
-                log::warn!("hearing what the user did: {error:#}");
-                answer
-            }
-        }
-    }
+impl Input for input::ChangePlan {
+    const CHECKS_ITSELF: bool = true;
 
-    pub(super) fn change_plan(
-        &self,
-        input: input::ChangePlan,
-        mut problems: Problems,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let id = PlanId(input.plan);
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context {
+            tools,
+            project,
+            mut problems,
+            ..
+        } = context;
+        let id = PlanId(self.plan);
         // That the number is missing is a problem of its own.
-        let plan = match input.plan {
+        let plan = match self.plan {
             0 => None,
             _ => Some(plan(project, id)?),
         };
         let branches = drafts::branches(
-            input.branches,
-            plan.map(|plan| (plan, input.drop.as_slice())),
+            self.branches,
+            plan.map(|plan| (plan, self.drop.as_slice())),
             project,
             &mut problems,
         );
         problems.check()?;
-        let plan = self.hub.call(ChangePlan {
+        let plan = tools.hub.call(ChangePlan {
             id,
-            asked: input.user_asked.unwrap_or_default(),
-            why: input.why,
+            asked: self.user_asked.unwrap_or_default(),
+            why: self.why,
             branches,
         })?;
-        Ok(self.after_news(format!(
+        Ok(tools.after_news(format!(
             "The user sees the change to plan {} now and decides about it in the app. Until then \
              everything goes on as it was planned. {}",
             plan.id,
-            self.what_comes(&plan)
+            tools.what_comes(&plan)
         )))
+    }
+}
+
+impl Input for input::CheckPlan {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, project, .. } = context;
+        let audience = tools.audience();
+        let report = match self.plan {
+            Some(id) => report_plan(plan(project, PlanId(id))?, project, audience),
+            None => open_plans(project, audience),
+        };
+        Ok(tools.after_news(report))
+    }
+}
+
+impl Input for input::TryOut {
+    const CHECKS_ITSELF: bool = true;
+
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context {
+            tools,
+            project,
+            mut problems,
+            ..
+        } = context;
+        let who = drafts::agent(self.agent, Role::Runner, project, &mut problems);
+        problems.check()?;
+        tools.hub.call(TryOut {
+            claim: self.claim,
+            how: self.how.unwrap_or_default(),
+            who: who.context("nobody is named who tries it")?,
+        })?;
+        let stopped = project.try_outs.iter();
+        let stopped = stopped.map(|it| format!("This stopped the one before: {}\n", it.claim));
+        Ok(format!(
+            "{}Somebody tries it out now, in a copy of the project as it is at this moment. Say so \
+             in one sentence and end your turn. The answer comes to you as a message.",
+            stopped.collect::<String>()
+        )
+        .into())
+    }
+}
+
+impl Input for input::PlanBranch {
+    const CHECKS_ITSELF: bool = true;
+
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context {
+            tools,
+            project,
+            mut problems,
+            ..
+        } = context;
+        let (_, branch) = tools.own_branch(project)?;
+        let steps = drafts::steps(self.steps, &self.drop, branch, project, &mut problems);
+        problems.check()?;
+        let why = self.why.unwrap_or_default();
+        let plan = tools.hub.call(ChangeBranch { steps, why })?;
+        let steps = plan.branch(&branch.id).into_iter();
+        let steps = steps.flat_map(|branch| branch.steps.iter());
+        Ok(format!(
+            "{} is planned with these steps: {}. They start by themselves, each as soon as what it \
+             comes after is done. The user sees them in the app, so end your turn now without \
+             describing them. You get a message when all are done, when one can't go on or when \
+             somebody asks you something.",
+            branch.id,
+            some_of(steps.map(|step| step.draft.id.0.as_str()))
+        )
+        .into())
+    }
+}
+
+impl Input for input::CheckBranch {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, project, .. } = context;
+        let (plan, branch) = tools.own_branch(project)?;
+        let report = match self.step {
+            Some(step) => report_step(step_of(branch, &step)?, &project.agents),
+            None => report_branch(plan, branch, &project.agents),
+        };
+        Ok(report.into())
+    }
+}
+
+const COMES_BACK: &str = "End your turn now. You get a message when it is done.";
+
+impl Input for input::SendStepBack {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, project, .. } = context;
+        let (plan, branch) = tools.own_branch(project)?;
+        let step = &step_of(branch, &self.what)?.draft;
+        tools.hub.call(DecideStep {
+            plan,
+            branch: branch.id.clone(),
+            step: step.id.clone(),
+            decision: StepDecision::SendBack { note: self.note },
+        })?;
+        let who = step.who.name();
+        Ok(format!("{} goes back to {who}. {COMES_BACK}", step.id).into())
+    }
+}
+
+impl Input for input::SendBranchBack {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Context { tools, project, .. } = context;
+        let (plan, branch) = running_branch(project, &self.what)?;
+        tools.hub.call(DecideBranch {
+            plan,
+            branch: branch.id.clone(),
+            decision: BranchDecision::SendBack { note: self.note },
+        })?;
+        Ok(format!("{} is worked on again. {COMES_BACK}", branch.id).into())
+    }
+}
+
+impl Input for input::Tell {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Self { to, message } = self;
+        let told = context.tools.hub.call(Tell { to, message })?;
+        Ok(format!("{} gets your message.", told.name).into())
+    }
+}
+
+impl Input for input::TellUser {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let text = self.message;
+        context.tools.hub.call(TellUser { text })?;
+        Ok("The user has it. End your turn, unless there is more to do.".into())
+    }
+}
+
+impl Input for input::AskManager {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let question = self.question;
+        let asked = context.tools.hub.call(AskManager { question })?;
+        Ok(format!(
+            "Your question goes to {}. End your turn now. The answer comes to you as a message.",
+            name_of(asked.manager.as_ref())
+        )
+        .into())
+    }
+}
+
+impl Input for input::Finish {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        context.tools.finish(self.answer, None)
+    }
+}
+
+impl Input for input::FinishBranch {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        context.tools.finish(self.answer, None)
+    }
+}
+
+impl Input for input::FinishVerdict {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        context.tools.finish(self.answer, self.verdict)
+    }
+}
+
+impl Input for input::FinishTryOut {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        context.tools.finish(self.answer, self.is_so.verdict())
+    }
+}
+
+impl Input for input::Remember {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let about = self.about.unwrap_or_default();
+        let tools = context.tools;
+        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+    }
+}
+
+impl Input for input::RememberOnBranch {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let about = self.about.unwrap_or_default();
+        let tools = context.tools;
+        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+    }
+}
+
+impl Input for input::RememberForAll {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let tools = context.tools;
+        let about = About::Project;
+        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+    }
+}
+
+impl Tools {
+    /// `answer` with what the user did since the project manager last heard in front of
+    /// it. The hub forgets what it tells, so this asks only once there is an answer.
+    fn after_news(&self, answer: String) -> ToolOutput {
+        match self.hub.call(HearUser {}) {
+            Ok(news) if !news.is_empty() => format!("{}\n\n{answer}", news.join("\n")).into(),
+            Ok(_) => answer.into(),
+            // What was asked for is done, so failing now would have it done twice.
+            Err(error) => {
+                log::warn!("hearing what the user did: {error:#}");
+                answer.into()
+            }
+        }
     }
 
     fn what_comes(&self, plan: &Plan) -> String {
@@ -115,121 +310,7 @@ impl Tools {
         next
     }
 
-    pub(super) fn check_plan(
-        &self,
-        input: input::CheckPlan,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let report = match input.plan {
-            Some(id) => report_plan(plan(project, PlanId(id))?, project, self.tools()),
-            None => open_plans(project, self.tools()),
-        };
-        Ok(self.after_news(report))
-    }
-
-    pub(super) fn try_out(
-        &self,
-        input: input::TryOut,
-        mut problems: Problems,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let who = drafts::agent(input.agent, Role::Runner, project, &mut problems);
-        problems.check()?;
-        self.hub.call(TryOut {
-            claim: input.claim,
-            how: input.how.unwrap_or_default(),
-            who: who.context("nobody is named who tries it")?,
-        })?;
-        let stopped = project.try_outs.iter();
-        let stopped = stopped.map(|it| format!("This stopped the one before: {}\n", it.claim));
-        Ok(format!(
-            "{}Somebody tries it out now, in a copy of the project as it is at this moment. Say so \
-             in one sentence and end your turn. The answer comes to you as a message.",
-            stopped.collect::<String>()
-        ))
-    }
-
-    pub(super) fn plan_branch(
-        &self,
-        input: input::PlanBranch,
-        mut problems: Problems,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let (_, branch) = self.own_branch(project)?;
-        let steps = drafts::steps(input.steps, &input.drop, branch, project, &mut problems);
-        problems.check()?;
-        let why = input.why.unwrap_or_default();
-        let plan = self.hub.call(ChangeBranch { steps, why })?;
-        let steps = plan.branch(&branch.id).into_iter();
-        let steps = steps.flat_map(|branch| branch.steps.iter());
-        Ok(format!(
-            "{} is planned with these steps: {}. They start by themselves, each as soon as what it \
-             comes after is done. The user sees them in the app, so end your turn now without \
-             describing them. You get a message when all are done, when one can't go on or when \
-             somebody asks you something.",
-            branch.id,
-            some_of(steps.map(|step| step.draft.id.0.as_str()))
-        ))
-    }
-
-    pub(super) fn check_branch(
-        &self,
-        input: input::CheckBranch,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let (plan, branch) = self.own_branch(project)?;
-        Ok(match input.step {
-            Some(step) => report_step(step_of(branch, &step)?, &project.agents),
-            None => report_branch(plan, branch, &project.agents),
-        })
-    }
-
-    pub(super) fn send_back(
-        &self,
-        input: input::SendBack,
-        project: &ProjectState,
-    ) -> Result<String> {
-        let input::SendBack { what, note } = input;
-        let who = if self.role == Some(Role::BranchManager) {
-            let (plan, branch) = self.own_branch(project)?;
-            let step = step_of(branch, &what)?;
-            self.hub.call(DecideStep {
-                plan,
-                branch: branch.id.clone(),
-                step: step.draft.id.clone(),
-                decision: StepDecision::SendBack { note },
-            })?;
-            format!("{} goes back to {}", step.draft.id, step.draft.who.name())
-        } else {
-            let (plan, branch) = running_branch(project, &what)?;
-            self.hub.call(DecideBranch {
-                plan,
-                branch: branch.id.clone(),
-                decision: BranchDecision::SendBack { note },
-            })?;
-            format!("{} is worked on again", branch.id)
-        };
-        Ok(format!(
-            "{who}. End your turn now. You get a message when it is done."
-        ))
-    }
-
-    pub(super) fn tell(&self, input: input::Tell) -> Result<String> {
-        let input::Tell { to, message } = input;
-        let told = self.hub.call(Tell { to, message })?;
-        Ok(format!("{} gets your message.", told.name))
-    }
-
-    pub(super) fn ask_manager(&self, input: input::AskManager) -> Result<String> {
-        let question = input.question;
-        let asked = self.hub.call(AskManager { question })?;
-        Ok(format!(
-            "Your question goes to {}. End your turn now. The answer comes to you as a message.",
-            name_of(asked.manager.as_ref())
-        ))
-    }
-
-    pub(super) fn finish(&self, answer: String, verdict: Option<Verdict>) -> Result<String> {
+    fn finish(&self, answer: String, verdict: Option<Verdict>) -> Result<ToolOutput> {
         self.look.finish(|screen| {
             self.hub.call(Finish {
                 answer,
@@ -240,18 +321,17 @@ impl Tools {
         Ok(
             "Handed in. End your turn now, without saying any of it again. If something has to be \
              changed, you get a message."
-                .to_owned(),
+                .into(),
         )
     }
 
-    pub(super) fn remember(
+    fn remember(
         &self,
         fact: String,
         instead_of: Option<String>,
-        about: Option<About>,
-        users_words: String,
-    ) -> Result<String> {
-        let about = about.unwrap_or_default();
+        about: About,
+        users_words: &str,
+    ) -> Result<ToolOutput> {
         let is_only_taken_back = fact.trim().is_empty();
         let users_words = match users_words.trim() {
             words if words.eq_ignore_ascii_case("none") => String::new(),
@@ -269,7 +349,7 @@ impl Tools {
             About::Branch => "Everybody who starts on this branch from now on is told this.",
             About::Yourself => "You are told this whenever you start in this project.",
         }
-        .to_owned())
+        .into())
     }
 
     /// The branch that the caller leads.
@@ -304,7 +384,10 @@ fn step_of<'a>(branch: &'a Branch, id: &str) -> Result<&'a Step> {
     })
 }
 
-fn running_branch<'a>(project: &'a ProjectState, id: &str) -> Result<(PlanId, &'a Branch)> {
+pub(super) fn running_branch<'a>(
+    project: &'a ProjectState,
+    id: &str,
+) -> Result<(PlanId, &'a Branch)> {
     let plans = project.plans.iter();
     let plans = plans.filter(|plan| plan.state == PlanState::Running);
     let branches = plans.flat_map(|plan| plan.branches.iter().map(|branch| (plan.id, branch)));

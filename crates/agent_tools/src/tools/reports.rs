@@ -1,8 +1,8 @@
 //! How plans stand, and what whoever asks could do now.
 
 use agent_hub_client::{
-    Agent, Base, Branch, BranchState, InstalledCli, Merging, Plan, PlanId, PlanState, ProjectState,
-    Refusal, Standing, Step, StepState, Tool, now_ms, tokens_in_words,
+    Agent, Audience, Base, Branch, BranchState, InstalledCli, Merging, Plan, PlanId, PlanState,
+    ProjectState, Refusal, Standing, Step, StepState, Tool, now_ms, tokens_in_words,
 };
 
 use super::words::{some_of, status};
@@ -11,20 +11,20 @@ use super::words::{some_of, status};
 /// work got all of it when it was done, and looks here often.
 const BEGINNING: usize = 400;
 
-/// The plans that are not over. `tools`: what the caller has.
-pub fn open_plans(project: &ProjectState, tools: &[Tool]) -> String {
+/// The plans that are not over. `audience`: who asks.
+pub fn open_plans(project: &ProjectState, audience: Audience) -> String {
     let plans = project.plans.iter();
     let plans = plans.filter(|plan| {
         plan.state.is_open() || matches!(plan.state, PlanState::ChangesWanted { .. })
     });
-    let plans = plans.map(|plan| report_plan(plan, project, tools));
+    let plans = plans.map(|plan| report_plan(plan, project, audience));
     match plans.collect::<Vec<_>>() {
         plans if plans.is_empty() => "There is no open plan.".to_owned(),
         plans => plans.join("\n\n"),
     }
 }
 
-pub fn report_plan(plan: &Plan, project: &ProjectState, tools: &[Tool]) -> String {
+pub fn report_plan(plan: &Plan, project: &ProjectState, audience: Audience) -> String {
     let Plan { id, title, .. } = plan;
     let agents = &project.agents;
     let has_open_branches = plan.branches.iter().any(|branch| !branch.state.is_over());
@@ -45,7 +45,7 @@ pub fn report_plan(plan: &Plan, project: &ProjectState, tools: &[Tool]) -> Strin
     if plan.state == PlanState::Running && has_open_branches {
         parts.extend(what_holds_it_back(plan, &project.clis, now_ms()));
     }
-    if let Some(next) = next_in_plan(plan, agents, tools) {
+    if let Some(next) = next_in_plan(plan, agents, audience) {
         parts.push(next);
     }
     parts.join("\n")
@@ -162,7 +162,7 @@ fn destination(branch: &Branch) -> Option<String> {
 }
 
 /// What there is to do for whoever proposed the plan.
-fn next_in_plan(plan: &Plan, agents: &[Agent], tools: &[Tool]) -> Option<String> {
+fn next_in_plan(plan: &Plan, agents: &[Agent], audience: Audience) -> Option<String> {
     match &plan.state {
         PlanState::ChangesWanted { note } => Some(format!(
             "What the user wants: {note}\nCall propose_plan with the plan as it should be."
@@ -173,7 +173,7 @@ fn next_in_plan(plan: &Plan, agents: &[Agent], tools: &[Tool]) -> Option<String>
                 let branches = branches.filter(|branch| branch.standing(plan.id, agents) == wanted);
                 some_of(branches.map(|branch| branch.id.0.as_str()))
             };
-            let can_send_back = tools.contains(&Tool::SendBack);
+            let can_send_back = Tool::SendBack.is_for(audience);
             let mut next = Vec::new();
             let ready = named(Standing::Ready);
             if !ready.is_empty() {

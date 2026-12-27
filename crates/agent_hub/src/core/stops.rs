@@ -2,7 +2,7 @@
 //! nothing may be left of the user's limits, or their CLI reports an error. Not every CLI
 //! calls the first an error, so all of them are asked.
 
-use agent_hub_client::{Role, Seat, Tool};
+use agent_hub_client::{Seat, Tool};
 
 use super::terminals::StopReport;
 use super::{Core, Effect};
@@ -68,8 +68,7 @@ impl Core {
         if !self.look_why(address) {
             return;
         }
-        let tools = self.role_of(address).map_or(&[][..], Role::tools);
-        let or_ask = match tools.contains(&Tool::AskManager) {
+        let or_ask = match Tool::AskManager.is_for(self.role_of(address).into()) {
             true => ", or `ask_manager` if you need something",
             false => "",
         };

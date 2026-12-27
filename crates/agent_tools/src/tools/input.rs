@@ -7,17 +7,39 @@
 //! required: whatever is neither an `Option` nor has a default of its own.
 //!
 //! `choices` marks what depends on the project. [`Choices`](super::schema::Choices)
-//! puts the possible values there.
+//! puts the possible values there. `brief` leaves out what is described inside of a
+//! field: each request of an agent carries all of it, and whoever has such a tool has
+//! `propose_plan` too, which explains what a branch and an agent are.
+
+use std::num::NonZeroUsize;
 
 use agent_hub_client::{About, Verdict};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-/// A tool that takes nothing.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
-pub struct Nothing {}
+pub struct MyWork {}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct ListAgents {}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct History {
+    /// Project-relative path.
+    pub file: Option<String>,
+    /// Line in HEAD, from 1.
+    pub line: Option<NonZeroUsize>,
+    /// Topic or literal text.
+    pub query: Option<String>,
+    /// Job id for full details.
+    pub id: Option<String>,
+}
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -59,6 +81,7 @@ pub struct ChangePlan {
     /// Only what is new or different. All other branches stay as they are, and so does
     /// what you leave out of a branch that is there already.
     #[serde(default)]
+    #[schemars(extend("brief" = true))]
     pub branches: Vec<Branch>,
     /// What is not wanted any more: the ids of branches such as `pr-1`, or of steps such
     /// as `pr-1/tests`.
@@ -222,6 +245,7 @@ pub struct TryOut {
     pub how: Option<String>,
     /// Who tries it, as for a step. A cheap and fast model is enough, unless it is hard to
     /// get there.
+    #[schemars(extend("brief" = true))]
     pub agent: Agent,
 }
 
@@ -266,7 +290,17 @@ pub struct CheckBranch {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
-pub struct SendBack {
+pub struct SendStepBack {
+    /// The id of what is not right yet.
+    pub what: String,
+    /// What is wrong or missing, and what it should be.
+    pub note: String,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct SendBranchBack {
     /// The id of what is not right yet.
     pub what: String,
     /// What is wrong or missing, and what it should be.

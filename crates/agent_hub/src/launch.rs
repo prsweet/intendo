@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use agent_files::{Memory, ProjectFiles};
-use agent_hub_client::{HubLocation, Project, ROLE_VARIABLE, Role, Tool};
+use agent_hub_client::{Audience, HubLocation, Project, ROLE_VARIABLE, Role, Tool};
 use agent_launch::{Assignment, ToolServer};
 use anyhow::{Context as _, Result, bail};
 
@@ -267,7 +267,7 @@ fn facts_of(files: &ProjectFiles, name: &str, role: Role) -> Result<String> {
             parts.push(format!("{title}\n{facts}"));
         }
     }
-    if !parts.is_empty() && role.tools().contains(&Tool::Remember) {
+    if !parts.is_empty() && Tool::Remember.is_for(Audience::Role(role)) {
         parts.push(CORRECT_IT.to_owned());
     }
     Ok(parts.join("\n\n"))

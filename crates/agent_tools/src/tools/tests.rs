@@ -1,13 +1,26 @@
 use agent_hub_client::{
-    Account, Agent, AgentChoice, AgentStatus, Attempt, Base, Branch, BranchDraft, BranchId,
-    BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, OWN_TOOLS,
+    Account, Agent, AgentChoice, AgentStatus, Attempt, Audience, Base, Branch, BranchDraft,
+    BranchId, BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent,
     Outcome, Overlap, Party, Plan, PlanId, PlanState, ProjectState, Refusal, Request, RequestId,
     Role, Rules, SavedAgent, SavedTeam, Seat, StepDraft, StepId, StepKind, StepState, Tool,
-    Typical,
+    Typical, now_ms,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::schema::{Choices, Problems};
 use super::*;
+
+const MANAGER: Audience = Audience::Role(Role::ProjectManager);
+
+fn read_partly<T: schemars::JsonSchema + DeserializeOwned>(
+    arguments: Map<String, Value>,
+    project: &ProjectState,
+) -> (T, Problems) {
+    let mut problems = Problems::default();
+    let input = schema::read(arguments, &Choices::of(project), &mut problems);
+    (input.expect("it can be read"), problems)
+}
 
 fn model(id: &str, efforts: &[&str]) -> Model {
     Model {
@@ -100,8 +113,7 @@ fn arguments(value: Value) -> Map<String, Value> {
 
 fn propose(value: Value) -> Result<Vec<BranchDraft>, String> {
     let project = project();
-    let (input, mut problems) =
-        read_partly::<input::ProposePlan>(arguments(value), &project).unwrap();
+    let (input, mut problems) = read_partly::<input::ProposePlan>(arguments(value), &project);
     let branches = drafts::branches(input.branches, None, &project, &mut problems);
     match problems.check() {
         Ok(()) => Ok(branches),
@@ -461,8 +473,7 @@ fn somebody_has_to_decide_about_the_model() {
         let plan = plan_of(json!([branch(
             json!({ "steps": [step(json!({ "agent": agent }))] })
         )]));
-        let (input, mut problems) =
-            read_partly::<input::ProposePlan>(arguments(plan), &project).unwrap();
+        let (input, mut problems) = read_partly::<input::ProposePlan>(arguments(plan), &project);
         drafts::branches(input.branches, None, &project, &mut problems);
         problems.check().err().map(|error| error.to_string())
     };
@@ -520,7 +531,7 @@ fn change(value: Value) -> Result<Vec<BranchDraft>, String> {
     let (project, plan) = (project(), running_plan());
     let mut change = arguments(json!({ "plan": 3, "why": "It is better" }));
     change.extend(arguments(value));
-    let (input, mut problems) = read_partly::<input::ChangePlan>(change, &project).unwrap();
+    let (input, mut problems) = read_partly::<input::ChangePlan>(change, &project);
     let plan = Some((&plan, input.drop.as_slice()));
     let branches = drafts::branches(input.branches, plan, &project, &mut problems);
     match problems.check() {
@@ -570,10 +581,10 @@ fn what_is_dropped_is_waited_for_by_nobody() {
 #[test]
 fn a_branch_manager_changes_single_steps() {
     let (project, branch) = (project(), running_plan().branches.remove(0));
-    let mut problems = Problems::default();
     let input =
         json!({ "steps": step(json!({ "id": "tests", "after": ["code"] })), "drop": "docs" });
-    let input::PlanBranch { steps, drop, .. } = read(arguments(input), &project).unwrap();
+    let (input, mut problems) = read_partly::<input::PlanBranch>(arguments(input), &project);
+    let input::PlanBranch { steps, drop, .. } = input;
     let steps = drafts::steps(steps, &drop, &branch, &project, &mut problems);
     problems.check().unwrap();
     assert_eq!(steps[0], branch.steps[0].draft);
@@ -584,15 +595,8 @@ fn a_branch_manager_changes_single_steps() {
 #[test]
 fn whoever_judges_gives_a_verdict_and_nobody_else_does() {
     let project = project();
-    let finish = |role: Role| {
-        let tools = definitions::definitions(Some(role), role.tools(), &project);
-        let finish = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|it| it["name"] == "finish");
-        finish.unwrap()["inputSchema"].clone()
-    };
+    let finish =
+        |role: Role| listed(Tool::Finish, Audience::Role(role), &project)["inputSchema"].clone();
     for role in [Role::Reviewer, Role::Tester] {
         assert_eq!(finish(role)["required"], json!(["verdict", "answer"]));
         assert_eq!(
@@ -608,11 +612,28 @@ fn whoever_judges_gives_a_verdict_and_nobody_else_does() {
         assert!(finish(role)["properties"].get("verdict").is_none());
     }
     let review = json!({ "verdict": "Needs changes", "answer": "a.rs:1 is wrong" });
-    let review = read::<input::FinishVerdict>(arguments(review), &project).unwrap();
+    let (review, problems) = read_partly::<input::FinishVerdict>(arguments(review), &project);
+    problems.check().unwrap();
     assert_eq!(
         review.verdict,
         Some(agent_hub_client::Verdict::NeedsChanges)
     );
+}
+
+#[test]
+fn everybody_can_choose_only_a_memory_that_they_have() {
+    let about = |audience| {
+        let schema = &listed(Tool::Remember, audience, &project())["inputSchema"];
+        schema["properties"]["about"]["enum"].clone()
+    };
+    assert_eq!(about(MANAGER), json!(["project", "yourself"]));
+    let on_a_branch = Audience::Role(Role::Writer);
+    let all = json!(["branch", "project", "yourself"]);
+    assert_eq!(about(on_a_branch), all);
+    // Nothing is kept of a chat of the user's own, also when it leads the project.
+    for audience in [Audience::Own, Audience::Leading] {
+        assert_eq!(about(audience), Value::Null);
+    }
 }
 
 #[test]
@@ -659,11 +680,11 @@ fn every_field_that_is_not_obvious_is_described() {
         }
     }
     let mut found = Vec::new();
-    for role in Role::ALL {
-        let tools = definitions::definitions(Some(role), role.tools(), &project());
-        for tool in tools.as_array().unwrap() {
-            let name = tool["name"].as_str().unwrap();
-            undescribed(&tool["inputSchema"], name, &mut found);
+    let roles = Role::ALL.iter().map(|role| Audience::Role(*role));
+    for audience in roles.chain([Audience::Own, Audience::Leading]) {
+        for tool in audience.tools() {
+            let schema = &listed(tool, audience, &project())["inputSchema"];
+            undescribed(schema, tool.name(), &mut found);
         }
     }
     found.sort();
@@ -676,7 +697,11 @@ fn every_field_that_is_not_obvious_is_described() {
 
 #[test]
 fn only_what_is_saved_or_installed_changes_the_tools() {
-    let definitions = |project: &ProjectState| definitions::definitions(None, OWN_TOOLS, project);
+    let definitions = |project: &ProjectState| {
+        let tools = Audience::Own.tools();
+        let tools = tools.map(|tool| listed(tool, Audience::Own, project));
+        tools.collect::<Value>()
+    };
     let mut project = project();
     let before = definitions(&project);
     let text = before.to_string();
@@ -827,11 +852,7 @@ fn models_that_are_good_for_the_same_are_named_together() {
 
 #[test]
 fn a_change_does_not_explain_again_what_a_proposal_does() {
-    let length = |tool: Tool| {
-        let role = Role::ProjectManager;
-        let all = definitions::definitions(Some(role), &[tool], &project());
-        all[0]["inputSchema"].to_string()
-    };
+    let length = |tool: Tool| listed(tool, MANAGER, &project())["inputSchema"].to_string();
     let (proposal, change) = (length(Tool::ProposePlan), length(Tool::ChangePlan));
     assert!(proposal.contains("merges it back there"), "{proposal}");
     assert!(change.len() * 2 < proposal.len(), "{change}");
@@ -852,28 +873,16 @@ fn a_stopped_writer_is_not_reported_as_working_on_its_last_commit() {
         commit: Some("7e7698c".into()),
         ..Default::default()
     });
-    let report = reports::report_plan(
-        &plan,
-        &ProjectState::default(),
-        Role::ProjectManager.tools(),
-    );
+    let report = reports::report_plan(&plan, &ProjectState::default(), MANAGER);
     assert!(report.contains("closed without merging"), "{report}");
     assert!(
         report.contains("Last accepted commit of `code`: 7e7698c"),
         "{report}"
     );
     assert!(!report.contains("working"), "{report}");
-    let caller = ClientKind::AgentTools {
-        terminal: "t1".into(),
-    };
-    let manager = Tools::new(caller, Some(Role::ProjectManager), "manager");
     let mut project = project();
     project.plans = vec![plan];
-    let send = input::SendBack {
-        what: "pr-1".into(),
-        note: "Try another icon".into(),
-    };
-    let error = manager.send_back(send, &project).expect_err("stopped");
+    let error = plans::running_branch(&project, "pr-1").expect_err("stopped");
     assert!(
         error.to_string().contains("Plan 3 was cancelled"),
         "{error}"
@@ -884,7 +893,7 @@ fn a_stopped_writer_is_not_reported_as_working_on_its_last_commit() {
 fn a_report_names_the_actual_destination_even_after_the_folder_goes() {
     let mut plan = running_plan();
     let project = ProjectState::default();
-    let report = |plan: &Plan| reports::report_plan(plan, &project, Role::ProjectManager.tools());
+    let report = |plan: &Plan| reports::report_plan(plan, &project, MANAGER);
     plan.branches[0].from = Base::Commit("intendo/icons".into());
     assert!(report(&plan).contains("starts_from `intendo/icons`"));
     let branch = &mut plan.branches[0];
@@ -925,11 +934,10 @@ fn a_report_names_the_actual_destination_even_after_the_folder_goes() {
 fn a_report_says_how_everything_stands_and_what_to_do() {
     let mut plan = running_plan();
     let project = ProjectState::default();
-    let tools = Role::ProjectManager.tools();
     plan.branches[0].state = BranchState::Working;
     plan.branches[0].steps[0].state = StepState::done("Added\nit");
     assert_eq!(
-        reports::report_plan(&plan, &project, tools),
+        reports::report_plan(&plan, &project, MANAGER),
         "Plan 3, \"Work\", is running.\n\
          - pr-1, \"One\": working\n  \
            - code: done\n  \
@@ -964,12 +972,12 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
             printed: None,
         })),
     };
-    let report = reports::report_plan(&plan, &project, tools);
+    let report = reports::report_plan(&plan, &project, MANAGER);
     let refused = "Nothing was merged: a check does not pass\n";
     assert!(report.contains(refused), "{report}");
 
     plan.branches[0].state = BranchState::ready("All there");
-    let report = reports::report_plan(&plan, &project, tools);
+    let report = reports::report_plan(&plan, &project, MANAGER);
     assert!(
         report.contains("- pr-1, \"One\": ready. All there\n"),
         "{report}"
@@ -978,7 +986,7 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
         report.contains("Compare pr-1 with what the user asked for"),
         "{report}"
     );
-    let own = reports::report_plan(&plan, &project, OWN_TOOLS);
+    let own = reports::report_plan(&plan, &project, Audience::Own);
     assert!(!own.contains("send_back"), "{own}");
 }
 
@@ -986,7 +994,6 @@ fn a_report_says_how_everything_stands_and_what_to_do() {
 fn a_report_says_what_a_plan_waits_for() {
     let mut plan = running_plan();
     let mut project = project();
-    let tools = Role::ProjectManager.tools();
     project.clis[0].account = Some(Account {
         plan: None,
         limits: vec![Limit {
@@ -996,14 +1003,14 @@ fn a_report_says_what_a_plan_waits_for() {
             only_models: Vec::new(),
         }],
     });
-    let report = reports::report_plan(&plan, &project, tools);
+    let report = reports::report_plan(&plan, &project, MANAGER);
     let claude =
         "for Claude Code is used up (5 hours, 100% used, new in 3 h). Whoever needs it begins";
     assert!(report.contains(claude), "{report}");
     assert!(!report.contains("Nothing new begins"), "{report}");
 
     plan.budget.tokens = Some(0);
-    let report = reports::report_plan(&plan, &project, tools);
+    let report = reports::report_plan(&plan, &project, MANAGER);
     assert!(
         report.contains("has used up its 0 tokens. Only the user"),
         "{report}"
@@ -1013,9 +1020,8 @@ fn a_report_says_what_a_plan_waits_for() {
 #[test]
 fn without_a_number_the_open_plans_are_shown() {
     let mut project = project();
-    let tools: &[Tool] = Role::ProjectManager.tools();
     assert_eq!(
-        reports::open_plans(&project, tools),
+        reports::open_plans(&project, MANAGER),
         "There is no open plan."
     );
     let mut done = running_plan();
@@ -1026,7 +1032,7 @@ fn without_a_number_the_open_plans_are_shown() {
         note: "Smaller".into(),
     };
     project.plans = vec![done, unwanted];
-    let report = reports::open_plans(&project, tools);
+    let report = reports::open_plans(&project, MANAGER);
     assert!(report.starts_with("Plan 4, "), "{report}");
     assert!(
         report.ends_with(

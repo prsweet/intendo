@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use agent_hub_client::{
-    FOLDER_VARIABLE, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ROLE_VARIABLE, Role, Tool, adopted_tools,
+    Audience, FOLDER_VARIABLE, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ROLE_VARIABLE, Role, Tool,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -190,7 +190,7 @@ pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
     let mut environment = assignment.tools.environment.clone();
     if let Some(role) = assignment.role {
         environment.insert(ROLE_VARIABLE.to_owned(), role.id().to_owned());
-        if lock::tools_for(Some(role)).contains(&Tool::Look)
+        if lock::has_tool(Audience::Role(role), Tool::Look)
             && let Some(folder) = assignment.folder.to_str()
         {
             environment.insert(FOLDER_VARIABLE.to_owned(), folder.to_owned());
@@ -205,15 +205,13 @@ pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
 }
 
 pub(crate) fn tool_names(role: Option<Role>) -> impl Iterator<Item = &'static str> {
-    let tools = lock::tools_for(role);
     // A chat of the user's own can lead the project later. Codex and the permissions of the
     // others are told only once, at the start.
-    let later = match role {
-        Some(_) => &[],
-        None => adopted_tools(),
-    };
-    let later = later.iter().filter(|tool| !tools.contains(tool));
-    tools.iter().chain(later).map(|tool| tool.name())
+    let later = role.is_none().then_some(Audience::Leading);
+    let audiences = [Some(role.into()), later].into_iter().flatten();
+    let tools = Tool::ALL.iter().copied();
+    let tools = tools.filter(move |tool| audiences.clone().any(|it| lock::has_tool(it, *tool)));
+    tools.map(Tool::name)
 }
 
 /// The line that runs our program as the hook of `cli`, in words for a shell.

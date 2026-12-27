@@ -19,7 +19,7 @@ shows agents asks it.
 
 | Part | Crate | Owns | Must not |
 | --- | --- | --- | --- |
-| Contract | `agent_hub_client` | The calls (`protocol.rs`), what the hub says about a project (`project_state.rs`), the tree (`plan.rs`, `plan/`), roles with their tools and instructions (`role.rs`, `roles/`) | Decide anything |
+| Contract | `agent_hub_client` | The calls (`protocol.rs`), what the hub says about a project (`project_state.rs`), the tree (`plan.rs`, `plan/`), roles with their instructions (`role.rs`, `roles/`), who has which tool (`tool.rs`) | Decide anything |
 | Rules | `agent_hub`, `core` | Who may do what, delivery, running plans | Touch files, clock, processes, sockets |
 | Doing | `agent_hub`, the rest | Carrying out the `Effect`s of `core` | Decide anything |
 | Folders and git | `agent_worktrees` | Making, committing, joining and removing the folders of branches and steps | Know plans or agents |
@@ -41,6 +41,13 @@ An agent's **seat** says where it is in the tree: project manager, branch manage
 employee of a step, or none if it is the user's own. The hub knows it from the terminal that a call
 comes from and checks it on every call. The tools that an agent is offered follow from its `Role`,
 so a wrong call is rare, and it is refused all the same.
+
+**Each tool is declared once**, and one that is declared only in part does not build:
+
+- `Tool` in `agent_hub_client/src/tool.rs` has its name, the roles that have it and whether it only reads. The hub, the tool
+  server and the permissions that a CLI is started with all go by that.
+- `definition` in `agent_tools/src/tools/definitions.rs` ties it to its words and to an `Input`, by who asks (`Audience`). The
+  schema, reading the call and doing it (`Input::run`) all come from that one type.
 
 A chat of the user's own can take the seat of the project manager with `lead_project`, at once if it is empty, and with the
 user's answer in the window if it is not (`core/permissions.rs`). It is written down as adopted (`SavedHub::adopted`), and

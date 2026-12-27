@@ -71,6 +71,11 @@ impl Transform for Choices {
                     schema.insert("enum".into(), choices.into());
                 }
             }
+            if schema.remove("brief").is_some() {
+                let inside = schema.iter_mut();
+                let inside = inside.filter(|(name, _)| *name != "description");
+                inside.for_each(|(_, value)| without_descriptions(value));
+            }
         }
         transform_subschemas(self, schema);
     }
@@ -89,7 +94,7 @@ pub fn schema_of<T: JsonSchema>(choices: &Choices) -> Value {
     schema
 }
 
-pub fn without_descriptions(schema: &mut Value) {
+fn without_descriptions(schema: &mut Value) {
     match schema {
         Value::Object(fields) => {
             // A field of ours that is called so has a schema there, not text.

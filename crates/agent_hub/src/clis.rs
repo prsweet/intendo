@@ -45,7 +45,8 @@ impl Clis {
                 id: cli.id.to_owned(),
                 name: cli.name.to_owned(),
                 roles: Role::ALL
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .filter(|role| agent_launch::is_suited(cli, *role))
                     .collect(),
                 models: self.models.get(cli.id).cloned(),
