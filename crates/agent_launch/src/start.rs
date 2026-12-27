@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{FOLDER_VARIABLE, LOCK_VARIABLE, ROLE_VARIABLE, Role, Tool, adopted_tools};
+use agent_hub_client::{
+    FOLDER_VARIABLE, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ROLE_VARIABLE, Role, Tool, adopted_tools,
+};
 use anyhow::{Context as _, Result, bail};
 
 use crate::cli::Guard;
@@ -193,6 +195,8 @@ pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
         {
             environment.insert(FOLDER_VARIABLE.to_owned(), folder.to_owned());
         }
+    } else {
+        environment.insert(OWN_TOOLS_VARIABLE.to_owned(), "1".to_owned());
     }
     if is_locked(assignment) {
         environment.insert(LOCK_VARIABLE.to_owned(), "1".to_owned());

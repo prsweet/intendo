@@ -84,6 +84,16 @@ fn recall(role: Role, name: &str) {
     for fact in ["Use green", "Try Tuesday", "Keep this"] {
         assert_eq!(before.matches(fact).count(), 1, "{before}");
     }
+    if role == Role::ProjectManager {
+        let work = plan(&[branch(
+            "lighting",
+            &[write("sign", "The sign", &[first.into()])],
+        )]);
+        world.say(&address, &format!("> call propose_plan {work}"));
+        world.wait("a plan is proposed", |world| {
+            world.state.plans.first().map(|_| ())
+        });
+    }
     world.say(&address, concat!(
         "> call remember {\"fact\":\"\",\"instead_of\":\"Try Tuesday\",\"about\":\"yourself\",\"users_words\":\"none\"}\n",
         "> call remember {\"fact\":\"Use blue\",\"instead_of\":\"Use green\",\"about\":\"project\",\"users_words\":\"blue\"}\n",
@@ -109,6 +119,10 @@ fn recall(role: Role, name: &str) {
     assert!(after.contains(role.instructions().trim()), "{after}");
     if role == Role::ProjectManager {
         assert!(after.contains("Always plan in pairs"), "{after}");
+        assert!(
+            !before.contains("The work") && after.contains("The work"),
+            "{after}"
+        );
     }
     if role == Role::BranchManager {
         assert!(

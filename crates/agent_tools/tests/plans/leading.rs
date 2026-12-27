@@ -17,13 +17,13 @@ fn ask(world: &mut World, address: &str, tool: &str) -> String {
     })
 }
 
-fn own_chat(world: &mut World, name: &str) -> String {
+fn own_chat(world: &mut World, name: &str, cli: &str) -> String {
     let started = world
         .call(StartAgent {
             directory: Some(world.project.clone()),
             name: Some(name.into()),
             program: AgentProgram::Cli {
-                id: "claude".into(),
+                id: cli.into(),
                 model: None,
                 effort: None,
             },
@@ -62,7 +62,7 @@ fn an_existing_chat_leads_plans_hands_over_and_still_answers() {
     let mut world = World::new();
     let folder = world.core.folder("home/projects/shop");
     std::fs::write(folder.join("manager.md"), "Keep each order separate.").unwrap();
-    let first = own_chat(&mut world, "one");
+    let first = own_chat(&mut world, "one", "claude");
     let reply = ask(&mut world, &first, "lead_project");
     assert!(
         reply.contains("You are the project manager")
@@ -95,7 +95,7 @@ fn an_existing_chat_leads_plans_hands_over_and_still_answers() {
         "{rules}"
     );
 
-    let second = own_chat(&mut world, "two");
+    let second = own_chat(&mut world, "two", "opencode");
     let waiting = ask(&mut world, &second, "lead_project");
     assert!(waiting.contains("do not lead yet"), "{waiting}");
     let id = world.wait_need("change the manager", |need| match need {

@@ -1,10 +1,10 @@
 //! What finished work was checked with. Hardly any check is ever used twice, but most of
 //! them are made of the same few commands, which are how this project is built and tested.
 
-use agent_hub_client::{StepKind, StepState};
+use agent_hub_client::{BranchId, StepId, StepKind, StepState};
 
-use super::SavedPlan;
 use super::words::clip;
+use super::{SavedPlan, What};
 
 const SHOWN: usize = 4;
 /// What follows these depends on them, so a check with one of them stays in one piece.
@@ -14,13 +14,21 @@ const NEVER_ALONE: &[&str] = &[
 
 /// `plans` has the newest first.
 pub(super) fn usual(plans: &[&SavedPlan]) -> Option<String> {
-    let branches = plans.iter().flat_map(|saved| &saved.plan.branches);
-    let steps = branches.flat_map(|branch| &branch.steps);
+    let checks = plans.iter().flat_map(|saved| {
+        let branches = saved.plan.branches.iter();
+        let steps = branches.flat_map(|branch| branch.steps.iter().map(|step| (&branch.id, step)));
+        steps.filter_map(|(branch, step)| match &step.draft.kind {
+            StepKind::Write { check: Some(check) }
+                if matches!(step.state, StepState::Done { .. })
+                    && !was_accepted_as_it_was(saved, branch, &step.draft.id) =>
+            {
+                Some(check)
+            }
+            _ => None,
+        })
+    });
     let mut counted = Vec::<(&str, usize)>::new();
-    for step in steps.filter(|step| matches!(step.state, StepState::Done { .. })) {
-        let StepKind::Write { check: Some(check) } = &step.draft.kind else {
-            continue;
-        };
+    for check in checks {
         let mut commands = commands_in(check);
         commands.sort_unstable();
         commands.dedup();
@@ -39,6 +47,15 @@ pub(super) fn usual(plans: &[&SavedPlan]) -> Option<String> {
         .map(|(command, count)| format!("`{}` ({count} jobs)", clip(command, 110)))
         .collect::<Vec<_>>();
     (!shown.is_empty()).then(|| format!("Finished work was checked with: {}", shown.join(", ")))
+}
+
+/// Then its check was never run on it.
+fn was_accepted_as_it_was(saved: &SavedPlan, branch: &BranchId, step: &StepId) -> bool {
+    saved.past.iter().any(|moment| {
+        moment.branch.as_ref() == Some(branch)
+            && moment.step.as_ref() == Some(step)
+            && matches!(moment.what, What::Accepted)
+    })
 }
 
 fn commands_in(check: &str) -> Vec<&str> {
@@ -73,9 +90,10 @@ fn commands_in(check: &str) -> Vec<&str> {
         .filter(|command| !command.is_empty())
         .collect::<Vec<_>>();
     let is_one = quote.is_some()
+        || check.contains("<<")
         || commands.iter().any(|command| {
             let first = command.split_whitespace().next().unwrap_or_default();
-            NEVER_ALONE.contains(&first) || first.contains('=')
+            NEVER_ALONE.contains(&first) || first.contains('=') || first.starts_with('#')
         });
     if is_one {
         commands = vec![check.trim()];
@@ -101,6 +119,8 @@ fn a_check_is_taken_apart_only_where_its_commands_mean_the_same_alone() {
             &["for f in a b; do test -f $f; done"],
         ),
         ("a \\; b &", &["a \\; b &"]),
+        ("python3 <<PY\na\nPY", &["python3 <<PY\na\nPY"]),
+        ("# all of it\na", &["# all of it\na"]),
         ("a && 'b", &["a && 'b"]),
         ("&& a &&", &["a"]),
     ] {

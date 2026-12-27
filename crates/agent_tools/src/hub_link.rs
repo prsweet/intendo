@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use agent_hub_client::{
     Agent, Call, Chat, ChatTerminal, ChatTerminals, ClientKind, HubClient, HubEvent, HubEvents,
-    HubLocation, LOCK_VARIABLE, ProjectState, ROLE_VARIABLE, WatchProject,
+    HubLocation, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ProjectState, ROLE_VARIABLE, WatchProject,
 };
 use anyhow::{Context as _, Result, anyhow};
 use futures::StreamExt as _;
@@ -25,8 +25,11 @@ pub fn variable(name: &str) -> Option<String> {
 
 /// Who calls, from what surrounds this program.
 pub fn caller(client_name: &str) -> Result<ClientKind> {
+    let is_started_by_us = [ROLE_VARIABLE, OWN_TOOLS_VARIABLE]
+        .iter()
+        .any(|name| variable(name).is_some());
     if let Some(terminal) = variable("HC_TERMINAL_ID")
-        && (variable(ROLE_VARIABLE).is_some() || was_in_terminal() || is_in(&terminal))
+        && (is_started_by_us || was_in_terminal() || is_in(&terminal))
     {
         return Ok(ClientKind::AgentTools { terminal });
     }

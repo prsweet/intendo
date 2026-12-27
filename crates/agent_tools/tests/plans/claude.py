@@ -76,6 +76,8 @@ class ToolServer:
         self.process = subprocess.Popen(
             [config["command"], *config.get("args", [])], text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            # OpenCode does, so its tools can't tell from the system where they are.
+            start_new_session="OPENCODE_CONFIG_CONTENT" in os.environ,
             env={**os.environ, **config.get("env", {})})
         self.last_id = 0
         self.ask("initialize", protocolVersion="2025-03-26", capabilities={},

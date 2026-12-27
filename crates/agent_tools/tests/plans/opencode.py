@@ -24,8 +24,9 @@ def become_the_other(arguments):
     server = {"command": command, "args": more, "env": server["environment"]}
     claude = str(Path(__file__).with_name("claude"))
     line = [claude, "--mcp-config", json.dumps({"mcpServers": {"intendo": server}}),
-            "--allowedTools", "Write,Bash,mcp__intendo__*",
-            "--append-system-prompt-file", settings["instructions"][0]]
+            "--allowedTools", "Write,Bash,mcp__intendo__*"]
+    if "instructions" in settings:
+        line += ["--append-system-prompt-file", settings["instructions"][0]]
     if "--prompt" in arguments:
         line.append(arguments[arguments.index("--prompt") + 1])
     os.execv(claude, line)

@@ -52,7 +52,8 @@ the background, which has the variables of the chat that was opened first and go
 the user's own is in a terminal only if its tools run in the session of that terminal (`agent_tools/src/hub_link.rs`). All
 others are assistants: they may look things up, ask and propose. If one of them wants to lead, the user is asked in the
 terminal that shows it, and from then on that terminal belongs to that conversation (`core/chats.rs`), until the service or a
-chat in the terminal itself starts anew. What Intendo starts itself is believed, as it starts it without a service.
+chat in the terminal itself starts anew. What Intendo starts itself is believed, with a role or without one
+(`OWN_TOOLS_VARIABLE`), as its tools are for that chat alone.
 The seat itself belongs to the terminal: whichever chat the user starts there later leads too, as the window shows that
 terminal as the project manager.
 

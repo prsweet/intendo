@@ -24,7 +24,6 @@ impl Terminal {
             && started_by.is_none_or(|by| by == directory::STARTED_BY_USER)
             && ![
                 directory::SAVED_AS_LABEL,
-                seats::SESSION_LABEL,
                 seats::HUB_LABEL,
                 seats::SEAT_LABEL,
             ]

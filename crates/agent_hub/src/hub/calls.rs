@@ -334,6 +334,9 @@ impl Hub {
             if !rules.trim().is_empty() {
                 parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
             }
+            if role == Role::ProjectManager {
+                parts.extend(self.core.recent_work(Project::of(&root).id()));
+            }
         } else {
             let (_, project) = self.core.place_of(caller, None)?;
             parts.extend(self.known_of(&project)?);

@@ -2,9 +2,9 @@
 claude --model small --effort low --mcp-config /tmp/session/tools.json --settings /tmp/session/settings.json --allowedTools mcp__intendo__my_work,mcp__intendo__remember,mcp__intendo__lead_project,mcp__intendo__history,mcp__intendo__list_agents,mcp__intendo__ask_agent,mcp__intendo__check_request,mcp__intendo__reply,mcp__intendo__start_agent,mcp__intendo__stop_agent,mcp__intendo__propose_plan,mcp__intendo__change_plan,mcp__intendo__check_plan,mcp__intendo__try_out,mcp__intendo__tell,mcp__intendo__send_back -- 'Fix it'
 says what it begins with: true
 --- /tmp/session/tools.json
-{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_HOME":"/home/me/.intendo"},"alwaysLoad":true}}}
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_OWN_TOOLS":"1","INTENDO_HOME":"/home/me/.intendo"},"alwaysLoad":true}}}
 --- /tmp/session/settings.json
-{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook claude","timeout":600}]}],"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]}]}}
+{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_OWN_TOOLS=1 INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook claude","timeout":600}]}],"SessionStart":[{"hooks":[{"type":"command","command":"sh -c 'cat >> \"$0\"' /tmp/session/conversations.jsonl"}]}]}}
 === claude as project-manager
 claude --model small --effort low --permission-mode dontAsk --tools Read,Grep,Glob --mcp-config /tmp/session/tools.json --append-system-prompt-file /tmp/session/instructions.md --settings /tmp/session/settings.json --allowedTools mcp__intendo__my_work,mcp__intendo__history,mcp__intendo__list_agents,mcp__intendo__propose_plan,mcp__intendo__change_plan,mcp__intendo__check_plan,mcp__intendo__try_out,mcp__intendo__tell,mcp__intendo__send_back,mcp__intendo__remember --strict-mcp-config --no-chrome --disallowedTools SendMessage,ListAgents,RemoteTrigger,SendToProject,SendToProjectContext,mcp__easel -- 'Fix it'
 says what it begins with: true
@@ -84,7 +84,7 @@ says what it begins with: true
 --- /tmp/session/instructions.md
 Follow the rules.
 === codex as no role
-codex --model small --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config 'mcp_servers={"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["my_work","remember","lead_project","history","list_agents","ask_agent","check_request","reply","start_agent","stop_agent","propose_plan","change_plan","check_plan","try_out","tell","send_back"],omit_tools_from=["code_mode"]}}' -- 'Fix it'
+codex --model small --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config 'mcp_servers={"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_OWN_TOOLS"="1","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["my_work","remember","lead_project","history","list_agents","ask_agent","check_request","reply","start_agent","stop_agent","propose_plan","change_plan","check_plan","try_out","tell","send_back"],omit_tools_from=["code_mode"]}}' -- 'Fix it'
 says what it begins with: true
 === codex as project-manager
 codex --model small --sandbox read-only --ask-for-approval never --disable apps --disable plugins --disable hooks --config 'model_reasoning_effort="low"' --config check_for_update_on_startup=false --config agents.enabled=false --config 'developer_instructions="Follow the rules.'\\'n'\\'nThe folders of the branches and their steps are in `/trees`. You may read the files there, and never change them.'\\'n"' --config 'mcp_servers={"codex_tui"={command="none",enabled=false},"intendo"={command="/app/intendo-agents",env={"INTENDO_AGENTS_ROLE"="project-manager","INTENDO_AGENTS_SESSION"="/tmp/session","INTENDO_HOME"="/home/me/.intendo"},env_vars=["HC_TERMINAL_ID","HC_TERMINAL_SOCKET"],default_tools_approval_mode="approve",enabled_tools=["my_work","history","list_agents","propose_plan","change_plan","check_plan","try_out","tell","send_back","remember"],omit_tools_from=["code_mode"]},"node_repl"={enabled=false}}' -- 'Fix it'
@@ -135,9 +135,9 @@ says what it begins with: false
 --- /tmp/session/kit/.agents/plugins/intendo/plugin.json
 {"name":"intendo"}
 --- /tmp/session/kit/.agents/plugins/intendo/mcp_config.json
-{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_HOME":"/home/me/.intendo"}}}}
+{"mcpServers":{"intendo":{"command":"/app/intendo-agents","args":[],"env":{"INTENDO_AGENTS_OWN_TOOLS":"1","INTENDO_HOME":"/home/me/.intendo"}}}}
 --- /tmp/session/kit/.agents/plugins/intendo/hooks.json
-{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
+{"intendo":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"env INTENDO_AGENTS_OWN_TOOLS=1 INTENDO_HOME=/home/me/.intendo /app/intendo-agents hook agy","timeout":10}]}]}}
 --- /tmp/session/antigravity.json
 {"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/my_work)","mcp(intendo_intendo/remember)","mcp(intendo_intendo/lead_project)","mcp(intendo_intendo/history)","mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/ask_agent)","mcp(intendo_intendo/check_request)","mcp(intendo_intendo/reply)","mcp(intendo_intendo/start_agent)","mcp(intendo_intendo/stop_agent)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)","mcp(intendo_intendo/try_out)","mcp(intendo_intendo/tell)","mcp(intendo_intendo/send_back)"],"deny":[]}}
 === agy as project-manager
@@ -251,7 +251,7 @@ Follow the rules.
 --- /tmp/session/antigravity.json
 {"trustedWorkspaces":["/tmp/session/kit"],"permissions":{"allow":["mcp(intendo_intendo/my_work)","mcp(intendo_intendo/history)","mcp(intendo_intendo/list_agents)","mcp(intendo_intendo/ask_agent)","mcp(intendo_intendo/check_request)","mcp(intendo_intendo/reply)","mcp(intendo_intendo/start_agent)","mcp(intendo_intendo/stop_agent)","mcp(intendo_intendo/propose_plan)","mcp(intendo_intendo/change_plan)","mcp(intendo_intendo/check_plan)","mcp(intendo_intendo/remember)"],"deny":[]}}
 === opencode as no role
-env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"model":{"providerID":"tiny","model":"small","variant":"low"}}' opencode --standalone --session ses_0123456789abcdef0123456789 --prompt 'Fix it'
+env 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"intendo":{"type":"local","command":["/app/intendo-agents"],"environment":{"INTENDO_AGENTS_OWN_TOOLS":"1","INTENDO_HOME":"/home/me/.intendo"},"codemode":false}}},"model":{"providerID":"tiny","model":"small","variant":"low"}}' opencode --standalone --session ses_0123456789abcdef0123456789 --prompt 'Fix it'
 says what it begins with: true
 --- /tmp/session/conversations.jsonl
 {"session_id":"ses_0123456789abcdef0123456789","transcript_path":null}

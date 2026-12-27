@@ -36,6 +36,22 @@ fn a_new_chat_learns_what_finished_work_was_checked_with() {
 }
 
 #[test]
+fn work_that_was_accepted_as_it_was_says_nothing_about_checks() {
+    let steps = ["api", "ui"].map(|id| writes(id, Some("just test")));
+    let (mut world, plan) = approved(false, steps.into());
+    world.checks = [Err("broken".to_owned()), Err("broken".to_owned())].into();
+    for (address, step) in [("pr-1-api", "api"), ("pr-1-ui", "ui")] {
+        world.finish(address, "Done", None).unwrap();
+        world.decide_step(plan, step, StepDecision::Accept).unwrap();
+        let state = world.step_state(plan, "pr-1", step);
+        assert!(matches!(state, StepState::Done { .. }), "{state:?}");
+    }
+    let project = world.core.project_state(Path::new(ROOT)).project;
+    let known = world.core.recent_work(&project).unwrap();
+    assert!(!known.contains("Finished work"), "{known}");
+}
+
+#[test]
 fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
     let (mut world, plan) = approved(false, vec![writes("api", Some("cargo test"))]);
     world
