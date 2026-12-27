@@ -253,7 +253,18 @@ impl Core {
                     }
                     saved.plan.state = PlanState::Cancelled;
                 });
-                self.user_did(&plan.project, format!("The user stopped plan {id}."));
+                let mut news = format!("The user stopped plan {id}.");
+                for branch in &plan.branches {
+                    if let Some(place) = &branch.place
+                        && branch.steps.iter().any(|step| step.commit().is_some())
+                    {
+                        news.push_str(&format!(
+                            " Accepted work on `{}` was on `{}`. Stopping did not merge it into `{}`.",
+                            branch.id, place.git_branch, place.into
+                        ));
+                    }
+                }
+                self.user_did(&plan.project, news);
             }
         }
         self.advance(now_ms);

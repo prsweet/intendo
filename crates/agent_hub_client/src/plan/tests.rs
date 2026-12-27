@@ -198,6 +198,7 @@ fn a_branch_that_is_left_out_is_dropped_once_it_has_begun() {
     let waiting = Branch::new(branch("pr-2", vec![step("api", "a")]));
     let mut merged = Branch::new(branch("pr-3", vec![step("api", "a")]));
     merged.state = BranchState::Merged {
+        into: None,
         summary: String::new(),
         commit: None,
     };
@@ -215,6 +216,7 @@ fn a_branch_that_is_left_out_is_dropped_once_it_has_begun() {
             (
                 "pr-3",
                 &BranchState::Merged {
+                    into: None,
                     summary: String::new(),
                     commit: None,
                 }

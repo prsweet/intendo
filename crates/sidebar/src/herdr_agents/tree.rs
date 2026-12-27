@@ -318,6 +318,7 @@ mod tests {
         let mut failed = first.clone();
         let mut merged = branch("d", 1, &[]);
         merged.state = BranchState::Merged {
+            into: None,
             summary: String::new(),
             commit: None,
         };

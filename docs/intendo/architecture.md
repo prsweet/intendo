@@ -159,8 +159,13 @@ every agent may read there, it never becomes part of the branch, and git removes
 **What is new in a branch** is told by `BranchPlace::started_from`. It moves along when the branch takes in
 what the project got since, so that is not shown as the branch's own work.
 
-**The user merges** into the git branch that it came from, in their own project. That is a state of the
-ready branch (`Merging`), not the answer to a call, since it can take long:
+**Where a merge goes.** With a local Git branch in `starts_from`, the work goes back to that branch,
+even when the project has another one checked out. With a commit ID, tag, pull request or no base,
+it goes to the branch checked out when the folder is made. If the work builds on open branches with
+changes, it inherits the first one's destination instead. The hub tells the manager the resolved
+`BranchPlace::into` when the branch is ready and when it is merged. `check_plan` also shows it.
+
+**The user merges.** A merge can take time, so the ready branch records how far it is (`Merging`).
 
 1. `Checking`: the checks of all its steps run on what the merge would result in, in a folder
    `worktrees/<branch>/.trial` that is thrown away afterwards. A check that passed on this very work
@@ -179,8 +184,13 @@ branch goes too, as nobody added anything to it. A step that writes makes it a b
 A later branch gets what was found in its first message (`first_words.rs`), and never the files
 (`Plan::builds_on`): merging the repair would else merge the pull request as well.
 
-After a merge the folder, the git branch and the manager
-are gone; the branch keeps its report, its list of changed files and the commit of the merge, so the user can still read them. The plan is `Done` when all its branches are merged or closed.
+After a merge the folder, the git branch and the manager are gone. The branch keeps its report, its
+list of changed files, the destination and the merge commit. Older plans may lack the destination.
+The plan is `Done` when all its branches are merged or closed.
+
+**Stopping a plan** ends its open branches without merging them. For a dropped branch, `check_plan`
+shows the last accepted commit of each step. A step interrupted during a correction can still have
+an earlier accepted commit. Its unfinished edits are kept separately.
 
 ## What an agent knows
 

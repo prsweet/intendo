@@ -142,6 +142,9 @@ pub enum BranchState {
         /// What was reported when it was ready.
         #[serde(default)]
         summary: String,
+        /// The folder goes away after a merge. Older plans didn't keep the destination.
+        #[serde(default)]
+        into: Option<String>,
         /// Everything that it changed, in the git branch that it was merged into.
         #[serde(default)]
         commit: Option<String>,

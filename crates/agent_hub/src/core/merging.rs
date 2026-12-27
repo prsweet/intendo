@@ -126,9 +126,21 @@ impl Core {
     ) {
         match result {
             Ok(Done::Merged(Merge::Done(commit))) => {
-                leave(saved, id, |summary| BranchState::Merged { summary, commit });
-                let project = saved.plan.project.clone();
-                self.user_did(&project, format!("The user merged `{id}`."));
+                let place = saved
+                    .plan
+                    .branch(id)
+                    .and_then(|branch| branch.place.as_ref());
+                let into = place.map(|place| place.into.clone());
+                let news = match &into {
+                    Some(target) => format!("The user merged `{id}` into `{target}`."),
+                    None => format!("The user merged `{id}`."),
+                };
+                leave(saved, id, |summary| BranchState::Merged {
+                    summary,
+                    into,
+                    commit,
+                });
+                self.user_did(&saved.plan.project, news);
             }
             Ok(Done::Merged(Merge::Conflict(files))) => self.conflicts(saved, id, files),
             Ok(Done::Merged(Merge::Moved)) => set_merging(saved, id, Some(Merging::Checking)),

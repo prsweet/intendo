@@ -302,6 +302,7 @@ mod tests {
             Some("6 branches to merge")
         );
         plan.branches[0].state = BranchState::Merged {
+            into: None,
             summary: String::new(),
             commit: None,
         };
@@ -316,6 +317,7 @@ mod tests {
         };
         assert_eq!(left_for_user([&plan]), None);
         plan.branches[2].state = BranchState::Merged {
+            into: None,
             summary: String::new(),
             commit: None,
         };

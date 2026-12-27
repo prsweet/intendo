@@ -80,8 +80,11 @@ pub struct Branch {
     /// repair a pull request that was reviewed before, give `starts_from` here as well.
     #[serde(default)]
     pub after: Vec<String>,
-    /// A git branch, or a pull request such as `#12`. Leave it out to start from what
-    /// the project is on now.
+    /// A local git branch starts the work there AND merges it back there. To bring
+    /// saved work into the project's checked-out branch, use its commit ID instead.
+    /// A tag or pull request such as `#12` also merges into the checked-out branch.
+    /// Omit for the project itself. Work inherited from an open branch in `after`
+    /// takes precedence. Check the destination with check_plan once started.
     pub starts_from: Option<String>,
     /// How many employees may work at the same time. 3 if left out.
     #[schemars(range(min = 1))]

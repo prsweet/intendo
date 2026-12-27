@@ -55,6 +55,72 @@ fn real_world(folder: &Path) -> (World, PathBuf) {
 }
 
 #[test]
+fn a_new_plan_from_a_stopped_branch_names_where_its_work_goes() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    let manager = Caller::Agent(USER_AGENT.into());
+    let first = world
+        .propose(vec![branch("icons", false, vec![writes("draw", None)])])
+        .expect("propose");
+    world.approve(first);
+    world.writes_file("icons-draw", "cart", "icons\n");
+    world
+        .finish("icons-draw", "Added icons", None)
+        .expect("finish");
+    let note = "Try another icon".to_owned();
+    world
+        .decide_branch(first, "icons", BranchDecision::SendBack { note })
+        .expect("send back");
+    world.writes_file("icons-draw", "cart", "unfinished\n");
+    let stop = DecidePlan {
+        id: first,
+        decision: Decision::Cancel,
+    };
+    world
+        .core
+        .decide_plan(&Caller::Editor, stop, world.now_ms)
+        .expect("stop");
+    world.settle();
+    let news = world.core.hear_user(&manager).expect("news").join(" ");
+    assert!(
+        news.contains("intendo/icons") && news.contains("main"),
+        "{news}"
+    );
+    assert_eq!(git(&project, &["show", "intendo/icons:cart"]), "icons");
+
+    let mut next = branch("send", false, vec![writes("draw", None)]);
+    next.from = Base::Commit("intendo/icons".into());
+    let second = world.propose(vec![next]).expect("propose");
+    assert_eq!(world.state(second, "send"), BranchState::Waiting);
+    world.approve(second);
+    world.writes_file("send-draw", "cart", "plane\n");
+    world
+        .finish("send-draw", "Added a plane", None)
+        .expect("finish");
+    let ready = world.typed_to(USER_AGENT);
+    assert!(
+        ready.contains("Merging it updates `intendo/icons`"),
+        "{ready}"
+    );
+    world.merge(second, "send").expect("merge");
+    let news = world.core.hear_user(&manager).expect("news").join(" ");
+    assert!(
+        news.contains("merged `send` into `intendo/icons`"),
+        "{news}"
+    );
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&project, &["show", "intendo/icons:cart"]), "plane");
+    world.replace_hub();
+    assert_eq!(
+        world.core.plan(first).expect("plan").state,
+        PlanState::Cancelled
+    );
+    assert!(matches!(world.state(second, "send"),
+        BranchState::Merged { into: Some(target), .. } if target == "intendo/icons"));
+}
+
+#[test]
 fn two_branches_with_a_failing_check_and_a_conflict_end_up_in_a_clean_project() {
     let folder = tempfile::tempdir().expect("folder");
     let (mut world, project) = real_world(folder.path());

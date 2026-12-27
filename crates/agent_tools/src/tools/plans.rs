@@ -1,9 +1,9 @@
 //! Planning work, and doing a part of a plan.
 
 use agent_hub_client::{
-    About, AskManager, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan, DecideBranch,
-    DecideStep, Finish, HearUser, Plan, PlanId, PlanState, ProjectState, ProposePlan, Remember,
-    Role, Seat, Step, StepDecision, StepId, Tell, Tool, TryOut, Verdict,
+    About, AskManager, Base, Branch, BranchDecision, BranchId, ChangeBranch, ChangePlan,
+    DecideBranch, DecideStep, Finish, HearUser, Plan, PlanId, PlanState, ProjectState, ProposePlan,
+    Remember, Role, Seat, Step, StepDecision, StepId, Tell, Tool, TryOut, Verdict,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
@@ -31,7 +31,7 @@ impl Tools {
             "This is plan {}. The user sees it now and decides about it in the app. Nothing starts \
              before that. {}",
             plan.id,
-            self.what_comes(plan.id)
+            self.what_comes(&plan)
         )))
     }
 
@@ -76,22 +76,41 @@ impl Tools {
             why: input.why,
             branches,
         })?;
-        Ok(format!(
+        Ok(self.after_news(format!(
             "The user sees the change to plan {} now and decides about it in the app. Until then \
              everything goes on as it was planned. {}",
             plan.id,
-            self.what_comes(plan.id)
-        ))
+            self.what_comes(&plan)
+        )))
     }
 
-    fn what_comes(&self, plan: PlanId) -> String {
-        match self.hub.has_terminal() {
+    fn what_comes(&self, plan: &Plan) -> String {
+        let next = match self.hub.has_terminal() {
             true => "Everything in it is shown there, so don't describe it. End your turn now, \
                      with no more than what the user has to know or decide and can't see there. You \
                      get a message when there is something for you to do."
                 .to_owned(),
-            false => format!("Call check_plan with plan {plan} to see what was decided."),
+            false => format!("Call check_plan with plan {} to see what was decided.", plan.id),
+        };
+        let named_base = match &plan.change {
+            Some(change) => change.branches.iter().any(|branch| {
+                matches!(branch.from, Base::Commit(_))
+                    && plan
+                        .branch(&branch.id)
+                        .is_none_or(|old| old.from != branch.from)
+            }),
+            None => plan
+                .branches
+                .iter()
+                .any(|branch| matches!(branch.from, Base::Commit(_))),
+        };
+        if named_base {
+            return format!(
+                "When starts_from selects a local git branch, merging updates that branch alone. \
+                 Check the destination with check_plan once the branch starts. {next}"
+            );
         }
+        next
     }
 
     pub(super) fn check_plan(
@@ -285,9 +304,31 @@ fn running_branch<'a>(project: &'a ProjectState, id: &str) -> Result<(PlanId, &'
         (Some((first, _)), Some((second, _))) => {
             bail!("plan {first} and plan {second} both have a branch {id}")
         }
-        (None, _) => bail!(
-            "there is no branch \"{id}\" at work. There is: {}",
-            some_of(branches.map(|(_, branch)| branch.id.0.as_str()))
-        ),
+        (None, _) => {
+            let previous = project
+                .plans
+                .iter()
+                .rev()
+                .find(|plan| wanted.as_ref().is_some_and(|id| plan.branch(id).is_some()));
+            if let Some(plan) = previous {
+                let reason = match plan.state {
+                    PlanState::Cancelled => "was cancelled",
+                    PlanState::Proposed | PlanState::ChangesWanted { .. } => {
+                        "has not been approved"
+                    }
+                    PlanState::Running | PlanState::Done => "has closed this branch",
+                };
+                bail!(
+                    "branch \"{id}\" is not at work. Plan {} {reason}. Call check_plan with plan {} for details.",
+                    plan.id,
+                    plan.id
+                );
+            }
+            let names = some_of(branches.map(|(_, branch)| branch.id.0.as_str()));
+            if names.is_empty() {
+                bail!("there are no branches at work");
+            }
+            bail!("there is no branch \"{id}\" at work. There is: {names}");
+        }
     }
 }

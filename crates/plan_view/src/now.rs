@@ -340,6 +340,7 @@ mod tests {
         let plan = &mut project.plans[0];
         plan.state = PlanState::Done;
         plan.branches[0].state = BranchState::Merged {
+            into: None,
             summary: String::new(),
             commit: None,
         };

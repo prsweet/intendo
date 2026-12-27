@@ -108,6 +108,7 @@ pub fn example_project(example: Example) -> ProjectState {
             let mut plan = ready(&mut agents);
             if let BranchState::Ready { summary, .. } = &plan.branches[0].state {
                 plan.branches[0].state = BranchState::Merged {
+                    into: None,
                     summary: summary.clone(),
                     commit: Some("9c1b7e2".into()),
                 };

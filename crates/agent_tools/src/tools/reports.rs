@@ -1,7 +1,7 @@
 //! How plans stand, and what whoever asks could do now.
 
 use agent_hub_client::{
-    Agent, Branch, BranchState, InstalledCli, Merging, Plan, PlanId, PlanState, ProjectState,
+    Agent, Base, Branch, BranchState, InstalledCli, Merging, Plan, PlanId, PlanState, ProjectState,
     Refusal, Standing, Step, StepState, Tool, now_ms, tokens_in_words,
 };
 
@@ -27,9 +27,11 @@ pub fn open_plans(project: &ProjectState, tools: &[Tool]) -> String {
 pub fn report_plan(plan: &Plan, project: &ProjectState, tools: &[Tool]) -> String {
     let Plan { id, title, .. } = plan;
     let agents = &project.agents;
+    let has_open_branches = plan.branches.iter().any(|branch| !branch.state.is_over());
     let how = match &plan.state {
         PlanState::Proposed => "waits for the user to decide. Nothing has started",
         PlanState::ChangesWanted { .. } => "is not approved, because the user wants changes",
+        PlanState::Running if plan.change.is_some() && !has_open_branches => "has no work running",
         PlanState::Running => "is running",
         PlanState::Done => "is done",
         PlanState::Cancelled => "was cancelled",
@@ -40,7 +42,7 @@ pub fn report_plan(plan: &Plan, project: &ProjectState, tools: &[Tool]) -> Strin
     }
     let branches = plan.branches.iter();
     parts.extend(branches.map(|branch| branch_in_plan(plan.id, branch, agents)));
-    if plan.state == PlanState::Running {
+    if plan.state == PlanState::Running && has_open_branches {
         parts.extend(what_holds_it_back(plan, &project.clis, now_ms()));
     }
     if let Some(next) = next_in_plan(plan, agents, tools) {
@@ -79,6 +81,9 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
     let Branch { id, title, .. } = branch;
     let standing = in_words(branch.standing(plan, agents));
     let mut text = format!("- {id}, \"{title}\": {standing}");
+    if let Some(target) = destination(branch) {
+        text.push_str(&format!(", {target}"));
+    }
     match &branch.state {
         BranchState::Ready { summary: said, .. } | BranchState::Failed { reason: said } => {
             text.push_str(&format!(". {}", indented(said)));
@@ -95,6 +100,18 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
     }
     for note in &branch.notes {
         text.push_str(&format!("\n  - Note: {note}"));
+    }
+    // A stopped step keeps the state it was in when the user stopped it.
+    if branch.state == BranchState::Dropped {
+        for step in &branch.steps {
+            if let Some(commit) = step.commit() {
+                text.push_str(&format!(
+                    "\n  - Last accepted commit of `{}`: {commit}",
+                    step.draft.id
+                ));
+            }
+        }
+        return text;
     }
     for agent in agents {
         let is_here = agent.seat.as_ref();
@@ -114,6 +131,34 @@ fn branch_in_plan(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String {
         text.push_str(&format!("\n  - {}", indented(&step)));
     }
     text
+}
+
+fn destination(branch: &Branch) -> Option<String> {
+    if let BranchState::Merged { into, commit, .. } = &branch.state {
+        let mut text = match into {
+            Some(target) => format!("merged into `{target}`"),
+            None => "merged (destination not recorded)".to_owned(),
+        };
+        if let Some(commit) = commit {
+            text.push_str(&format!(" at {commit}"));
+        }
+        return Some(text);
+    }
+    if branch.state.is_over() || branch.only_looks() {
+        return None;
+    }
+    if let Some(place) = &branch.place {
+        return Some(format!(
+            "`{}` merges into `{}`",
+            place.git_branch, place.into
+        ));
+    }
+    match &branch.from {
+        Base::Commit(name) => Some(format!(
+            "starts_from `{name}` (a local branch is also the merge destination)"
+        )),
+        _ => None,
+    }
 }
 
 /// What there is to do for whoever proposed the plan.
@@ -167,6 +212,9 @@ pub fn report_branch(plan: PlanId, branch: &Branch, agents: &[Agent]) -> String 
         format!("Branch {id}, \"{title}\": {standing}."),
         format!("Goal: {}", branch.goal),
     ];
+    if let Some(target) = destination(branch) {
+        parts.push(format!("{target}."));
+    }
     let staffing = branch.staffing.iter();
     parts.extend(staffing.map(|staffing| format!("Who does the work: {staffing}")));
     let notes = branch.notes.iter();

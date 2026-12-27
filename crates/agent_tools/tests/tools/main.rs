@@ -144,6 +144,20 @@ fn a_plan_with_a_mistake_never_reaches_the_hub_and_the_right_one_does() {
 }
 
 #[test]
+fn a_proposal_from_a_local_branch_explains_where_a_merge_goes() {
+    let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
+    let mut manager = tools(&hub, Some(Role::ProjectManager));
+    let mut proposal = plan_with("maker");
+    proposal["branches"][0]["starts_from"] = json!("intendo/icons");
+    let (answer, is_error) = manager.call_tool(Tool::ProposePlan.name(), proposal);
+    assert!(!is_error, "{answer}");
+    assert!(
+        answer.contains("merging updates that branch alone"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn what_the_hub_refuses_is_told_as_it_is() {
     let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
     hub.refuse_next_plan("the branches wait for each other");

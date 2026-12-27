@@ -432,8 +432,6 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
         }
         match &branch.state {
             BranchState::Ready { summary, .. } if !record.is_told => {
-                let place = branch.place.as_ref();
-                let place = place.map(|it| format!("It is in `{}`.", it.folder.display()));
                 let ready =
                     format!("Branch `{name}` of plan {id} is ready for the user:\n{summary}");
                 news.parts.push(ready);
@@ -445,7 +443,14 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
                     record.changed.iter(),
                     SHOWN_IN_THE_CHAT,
                 ));
-                news.parts.extend(place);
+                if let Some(place) = &branch.place {
+                    news.parts
+                        .push(format!("It is in `{}`.", place.folder.display()));
+                    if !branch.only_looks() {
+                        news.parts
+                            .push(format!("Merging it updates `{}`.", place.into));
+                    }
+                }
                 let next = match branch.only_looks() {
                     true => READ_NEXT,
                     false => READY_NEXT,

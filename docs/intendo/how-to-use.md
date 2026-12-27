@@ -63,6 +63,15 @@ There is no download yet, so build it:
 
 You don't have to send small things: change the file yourself and save it. It becomes part of the branch, and the checks run again.
 
+## Where a merge goes
+
+Read the name on **Merge into …**. If you start from a saved local Git branch by name, the merge
+updates that branch. Your project may have a different branch open.
+
+Stopping a plan leaves accepted changes in Git. To continue that work in your current branch, tell
+the project manager to start a new plan from the saved commit ID and say where you want it merged.
+Check the name on the button before merging.
+
 ## If a branch is not merged
 
 Intendo tries the merge before it touches your project. If a check fails or both changed the same lines,

@@ -1,8 +1,8 @@
 use agent_hub_client::{
-    Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchState,
-    InstalledCli, Limit, Merging, Model, Need, NewAgent, Outcome, Overlap, Party, Plan, PlanId,
-    PlanState, ProjectState, Refusal, Request, RequestId, Role, Rules, SavedAgent, SavedTeam, Seat,
-    StepDraft, StepId, StepKind, StepState, Tool, Typical,
+    Account, Agent, AgentChoice, AgentStatus, Attempt, Base, Branch, BranchDraft, BranchId,
+    BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Outcome,
+    Overlap, Party, Plan, PlanId, PlanState, ProjectState, Refusal, Request, RequestId, Role,
+    Rules, SavedAgent, SavedTeam, Seat, StepDraft, StepId, StepKind, StepState, Tool, Typical,
 };
 use serde_json::{Value, json};
 
@@ -832,11 +832,92 @@ fn a_change_does_not_explain_again_what_a_proposal_does() {
         all[0]["inputSchema"].to_string()
     };
     let (proposal, change) = (length(Tool::ProposePlan), length(Tool::ChangePlan));
+    assert!(proposal.contains("merges it back there"), "{proposal}");
     assert!(change.len() * 2 < proposal.len(), "{change}");
     assert!(change.contains("Only what is new or different"), "{change}");
     for part in ["goal", "check", "reviews", "careful", "required"] {
         assert!(change.contains(part), "{change}");
     }
+}
+
+#[test]
+fn a_stopped_writer_is_not_reported_as_working_on_its_last_commit() {
+    let mut plan = running_plan();
+    plan.state = PlanState::Cancelled;
+    let branch = &mut plan.branches[0];
+    branch.state = BranchState::Dropped;
+    branch.steps[0].state = StepState::Working;
+    branch.steps[0].attempts.push(Attempt {
+        commit: Some("7e7698c".into()),
+        ..Default::default()
+    });
+    let report = reports::report_plan(
+        &plan,
+        &ProjectState::default(),
+        Role::ProjectManager.tools(),
+    );
+    assert!(report.contains("closed without merging"), "{report}");
+    assert!(
+        report.contains("Last accepted commit of `code`: 7e7698c"),
+        "{report}"
+    );
+    assert!(!report.contains("working"), "{report}");
+    let caller = ClientKind::AgentTools {
+        terminal: "t1".into(),
+    };
+    let manager = Tools::new(caller, Some(Role::ProjectManager), "manager");
+    let mut project = project();
+    project.plans = vec![plan];
+    let send = input::SendBack {
+        what: "pr-1".into(),
+        note: "Try another icon".into(),
+    };
+    let error = manager.send_back(send, &project).expect_err("stopped");
+    assert!(
+        error.to_string().contains("Plan 3 was cancelled"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_report_names_the_actual_destination_even_after_the_folder_goes() {
+    let mut plan = running_plan();
+    let project = ProjectState::default();
+    let report = |plan: &Plan| reports::report_plan(plan, &project, Role::ProjectManager.tools());
+    plan.branches[0].from = Base::Commit("intendo/icons".into());
+    assert!(report(&plan).contains("starts_from `intendo/icons`"));
+    let branch = &mut plan.branches[0];
+    branch.state = BranchState::ready("Ready");
+    branch.place = Some(BranchPlace {
+        git_branch: "intendo/send".into(),
+        into: "intendo/icons".into(),
+        started_from: "7e7698c".into(),
+        folder: "/work/send".into(),
+        pushed: None,
+    });
+    assert!(report(&plan).contains("`intendo/send` merges into `intendo/icons`"));
+    let branch = &mut plan.branches[0];
+    branch.place = None;
+    branch.state = BranchState::Merged {
+        summary: String::new(),
+        commit: Some("82d7f09".into()),
+        into: Some("intendo/icons".into()),
+    };
+    assert!(report(&plan).contains("merged into `intendo/icons` at 82d7f09"));
+    plan.change = Some(agent_hub_client::PlanChange {
+        by: plan.by.clone(),
+        why: "Change the buttons".into(),
+        branches: plan.branches.iter().map(Branch::draft).collect(),
+        proposed_ms: 1,
+    });
+    plan.branches.pop();
+    assert!(report(&plan).contains("has no work running"));
+
+    plan.branches[0].state = serde_json::from_value(json!({
+        "state": "merged", "commit": "82d7f09"
+    }))
+    .expect("an older plan");
+    assert!(report(&plan).contains("destination not recorded"));
 }
 
 #[test]

@@ -476,6 +476,7 @@ mod tests {
         assert!(cx.debug_bounds("finished-branch").is_none());
 
         state.plans[0].branches[0].state = BranchState::Merged {
+            into: None,
             summary: "Added".into(),
             commit: None,
         };
