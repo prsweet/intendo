@@ -1075,7 +1075,8 @@ impl Editor {
                     .border_color(icon_color.opacity(0.5))
             })
             .child(Icon::new(IconName::Plus).size(IconSize::Small))
-            .tooltip(Tooltip::text("Comment on this line, or drag for more") /* INTENDO */)
+            // INTENDO: the comment goes to the agent that wrote the line.
+            .tooltip(Tooltip::text("Comment on this line, or drag for more"))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |editor, _event: &gpui::MouseDownEvent, window, cx| {

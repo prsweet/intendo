@@ -1180,7 +1180,11 @@ impl GitStore {
             let setting = ProjectSettings::get_global(cx).git.diff_base;
             // INTENDO: `show_since` goes before the setting.
             let is_shown_since = this.shown_since.is_some();
-            let setting = if is_shown_since { GitDiffBaseSetting::DefaultBranch } else { setting };
+            let setting = if is_shown_since {
+                GitDiffBaseSetting::DefaultBranch
+            } else {
+                setting
+            };
             this.set_diff_base(setting, cx);
             this.activate_parked_repositories_where_parking_disabled(cx);
         }));

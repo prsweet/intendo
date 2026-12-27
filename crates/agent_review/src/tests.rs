@@ -584,6 +584,17 @@ async fn what_was_written_about_a_step_is_about_the_branch_once_that_is_done(
     });
     test.change(|state| state.plans[0].branches[0].steps[0].folder = None);
     assert_eq!(test.comments().read_with(test.cx, |it, _| it.written()), 1);
+
+    // If Intendo ends right now, it is still there the next time, and there once.
+    let agents = test.agents.clone();
+    let unfinished = test.cx.update(|_, cx| {
+        let work = UnfinishedWork::global(cx);
+        work.update(cx, |work, _| *work = Default::default());
+        look_for_saved(&agents, cx);
+        let plan = &agents.read(cx).plans()[0];
+        work.read(cx).of(plan.id, &plan.branches[0].id)
+    });
+    assert_eq!(unfinished.comments, 1);
     test.click("send-comments");
     assert_eq!(test.sent()[0].1, "Say why");
 }

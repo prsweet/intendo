@@ -131,6 +131,7 @@ impl BranchComments {
         let done = steps.iter().filter(|step| step.folder.is_none());
         let done = done.map(|step| step.draft.id.clone()).collect::<Vec<_>>();
         let work = UnfinishedWork::global(cx);
+        let mut taken_over = Vec::new();
         for step in done {
             let known = work.read(cx).of_step(self.plan, &self.branch, Some(&step));
             if known == Some(Unfinished::default()) {
@@ -143,11 +144,25 @@ impl BranchComments {
                 work.set(self.plan, &self.branch, Some(&step), nothing, cx)
             });
             if !saved.is_empty() {
-                forget(key, cx);
                 self.add_saved(saved, cx);
-                self.changed(cx);
+                taken_over.push(key);
             }
         }
+        if taken_over.is_empty() {
+            return;
+        }
+        cx.notify();
+        // Where they were is only forgotten once they are written down here.
+        let written = self.write_down(cx);
+        let store = KeyValueStore::global(cx);
+        let moved = cx.background_spawn(async move {
+            written.await?;
+            for key in taken_over {
+                store.delete_kvp(key).await?;
+            }
+            anyhow::Ok(())
+        });
+        moved.detach_and_log_err(cx);
     }
 
     fn find_again(&self, file: PathBuf, cx: &mut Context<Self>) {
