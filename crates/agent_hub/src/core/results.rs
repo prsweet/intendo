@@ -7,7 +7,9 @@ use agent_worktrees::{BroughtIn, Changed};
 
 use super::handover::{check_failed, fail_step, set_stage};
 use super::judging::{has_copied, outdated_tests};
-use super::records::{Handover, Leftover, LeftoverStep, Needs, SavedPlan, Stage, reviews_of};
+use super::records::{
+    Handover, Leftover, LeftoverStep, Needs, SAY_WHAT_IS_NEW, SavedPlan, Stage, reviews_of,
+};
 use super::run::{Running, names_of};
 use super::seats::session_of;
 use super::{Answer, Core, Done, Effect, Job, Ticket};
@@ -233,11 +235,11 @@ fn has_handled(
         ) => {
             if let Some((step, record)) = saved.step_mut(id, step_id) {
                 step.state = StepState::Working;
-                record.handover = None;
-                record
-                    .talk
-                    .letters
-                    .push(format!("{} Then call `finish` again.", sort_out(&files)));
+                record.take_back();
+                record.talk.letters.push(format!(
+                    "{} Then call `finish` again. {SAY_WHAT_IS_NEW}",
+                    sort_out(&files)
+                ));
             }
         }
         Ok(Done::Passed) => set_stage(saved, id, step_id, Stage::Review),
@@ -315,11 +317,6 @@ fn accepted(
     let Some((step, record)) = saved.step_mut(id, step_id) else {
         return;
     };
-    step.state = if record.talk.letters.is_empty() {
-        StepState::done(handover.answer)
-    } else {
-        StepState::Waiting
-    };
     step.agent = None;
     let commit = attempt.commit.clone();
     step.attempts.push(Attempt {
@@ -336,6 +333,12 @@ fn accepted(
     record.is_told = false;
     record.changed.extend(changed);
     record.talk.end();
+    step.state = if record.talk.letters.is_empty() {
+        StepState::done(handover.answer)
+    } else {
+        record.talk.said.push(handover.answer);
+        StepState::Waiting
+    };
     let leftovers = left.into_iter().map(|step| Leftover {
         branch: id.clone(),
         place: place.clone(),

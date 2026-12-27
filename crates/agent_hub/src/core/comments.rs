@@ -117,9 +117,14 @@ impl Core {
         let Some(corrected) = record.corrected.take() else {
             return;
         };
-        let answers = corrected.steps.iter().filter_map(|step| {
+        let answers = corrected.steps.iter().filter_map(|(step, before)| {
             let answer = branch.step(step)?.state.answer()?;
-            Some(answer.trim())
+            Some(
+                answer
+                    .strip_prefix(before.as_str())
+                    .unwrap_or(answer)
+                    .trim(),
+            )
         });
         let answers = answers.collect::<Vec<_>>().join("\n\n");
         let summary = corrected.summary;
@@ -140,8 +145,8 @@ impl Core {
 pub(super) struct Corrected {
     /// What was said about it when it was ready.
     pub(super) summary: String,
-    /// The steps that had comments.
-    pub(super) steps: Vec<StepId>,
+    /// The steps that had comments, with what they had said until then.
+    pub(super) steps: BTreeMap<StepId, String>,
 }
 
 fn take_comments(
@@ -189,15 +194,17 @@ fn begin_correction(
     if let BranchState::Ready { summary, .. } = &branch.state {
         record.corrected = Some(Corrected {
             summary: summary.clone(),
-            steps: Vec::new(),
+            steps: BTreeMap::new(),
         });
         branch.state = BranchState::Working;
     }
     if let Some(corrected) = &mut record.corrected {
         for step in steps {
-            if !corrected.steps.contains(&step) {
-                corrected.steps.push(step);
-            }
+            let said = record.steps.get(&step).map(|it| it.talk.said.join("\n\n"));
+            corrected
+                .steps
+                .entry(step)
+                .or_insert(said.unwrap_or_default());
         }
     }
 }

@@ -4,7 +4,7 @@
 use agent_hub_client::{BranchId, Seat, StepId, StepKind, StepState};
 use agent_worktrees::StepPlace;
 
-use super::records::{SavedPlan, Stage, is_done, reviews_of};
+use super::records::{SAY_WHAT_IS_NEW, SavedPlan, Stage, is_done, reviews_of};
 use super::{Core, Effect, Job};
 
 /// How often work is sent back before its step counts as failed.
@@ -166,7 +166,7 @@ pub(super) fn set_stage(saved: &mut SavedPlan, branch: &BranchId, step: &StepId,
 pub(super) fn fail_step(saved: &mut SavedPlan, branch: &BranchId, step: &StepId, reason: String) {
     if let Some((step, record)) = saved.step_mut(branch, step) {
         step.state = StepState::Failed { reason };
-        record.handover = None;
+        record.take_back();
         record.is_told = false;
     }
     // Now there is something to decide, for whoever leads the branch.
@@ -224,10 +224,9 @@ pub(super) fn send_back(saved: &mut SavedPlan, id: &BranchId, step_id: &StepId, 
         return fail_step(saved, id, step_id, reason);
     }
     step.state = StepState::Working;
-    record.handover = None;
+    record.take_back();
     record.talk.is_reminded = false;
-    record
-        .talk
-        .letters
-        .push(format!("{found}\n\nSort it out, then call `finish` again."));
+    record.talk.letters.push(format!(
+        "{found}\n\nSort it out, then call `finish` again. {SAY_WHAT_IS_NEW}"
+    ));
 }

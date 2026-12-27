@@ -219,6 +219,71 @@ fn a_busy_writer_gets_waiting_comments_at_finish_even_after_a_restart() {
 }
 
 #[test]
+fn what_was_said_is_kept_when_more_comes_in_before_it_is_taken() {
+    let mut world = World::new();
+    let plan = ready(&mut world);
+    let summary = |world: &World| match world.state(plan, "pr-1") {
+        BranchState::Ready { summary, .. } => summary,
+        state => panic!("it is not ready: {state:?}"),
+    };
+    let before = summary(&world);
+    let drawn = said_by_icons(&world, plan);
+    world
+        .comments(plan, vec![comment("icons", "Make it blue")])
+        .expect("comment");
+    world.working("pr-1-icons");
+    world
+        .comments(plan, vec![comment("icons", "Mention it in the readme")])
+        .expect("another");
+    let finish = world.finish("pr-1-icons", "They are blue", None);
+    assert_refused(finish, "Say only what is new");
+    world.replace_hub();
+    world
+        .finish("pr-1-icons", "The readme has it", None)
+        .expect("finish");
+    let after = "After your comments:\n\nThey are blue\n\nThe readme has it";
+    assert_eq!(summary(&world), format!("{before}\n\n{after}"));
+    let all = format!("{drawn}\n\nThey are blue\n\nThe readme has it");
+    assert_eq!(said_by_icons(&world, plan), all);
+}
+
+fn said_by_icons(world: &World, plan: PlanId) -> String {
+    let step = world.step_of(plan, "icons");
+    step.state.answer().expect("an answer").to_owned()
+}
+
+#[test]
+fn what_was_said_is_kept_when_a_check_or_the_user_sends_the_work_back() {
+    let steps = vec![writes("icons", Some("test"))];
+    let (mut world, plan) = super::sentences::approved(false, steps);
+    world.holds = |job| matches!(job, Job::Check { .. });
+    world
+        .finish("pr-1-icons", "Drew the icons", None)
+        .expect("finish");
+    world.holds = |_| false;
+    let failed = Err("one test failed".to_owned());
+    world.core.done(world.held[0], failed, world.now_ms);
+    world.settle();
+    assert_eq!(world.step_of(plan, "icons").state, StepState::Working);
+    world
+        .finish("pr-1-icons", "The test passes", None)
+        .expect("finish");
+    assert_eq!(
+        said_by_icons(&world, plan),
+        "Drew the icons\n\nThe test passes"
+    );
+
+    let note = "The case is too dark".to_owned();
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
+        .expect("send back");
+    // Some say all of it again.
+    let all = "Drew the icons\n\nThe test passes\n\nIt is brighter";
+    world.finish("pr-1-icons", all, None).expect("finish");
+    assert_eq!(said_by_icons(&world, plan), all);
+}
+
+#[test]
 fn a_delivery_without_confirmation_is_still_waiting_at_finish() {
     for reply in [Sent::Refused("cannot type".into()), Sent::Unknown] {
         let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);

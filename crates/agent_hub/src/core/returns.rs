@@ -1,10 +1,10 @@
 //! Work that is in the branch already and has to be done again.
 
-use agent_hub_client::{Branch, BranchId, BranchState, Merging, StepId, StepKind, StepState};
+use agent_hub_client::{Branch, BranchId, BranchState, Merging, Step, StepId, StepKind, StepState};
 use anyhow::{Context as _, Result, bail};
 
 use super::handover::RETURN_LIMIT;
-use super::records::{BranchRecord, SavedPlan, reviewed_by};
+use super::records::{BranchRecord, SAY_WHAT_IS_NEW, SavedPlan, StepRecord, reviewed_by};
 
 /// To its manager, who plans what has to be done. Without one, whoever wrote last does
 /// their step again. So does whoever wrote what does not go together with what is new
@@ -117,13 +117,13 @@ pub(super) fn go_back(
         StepState::Working | StepState::Checking | StepState::InReview { .. } => {
             step.state = StepState::Working;
         }
-        StepState::Done { answer, .. } => {
-            letter.push_str(&format!("\n\nWhat was said last time:\n{answer}"));
+        StepState::Done { .. } => {
+            say_what_was_said(step, record, &mut letter);
             step.state = StepState::Waiting;
         }
         StepState::Failed { .. } => step.begin_again(),
     }
-    record.handover = None;
+    record.take_back();
     record.is_told = false;
     record.talk.is_reminded = false;
     record.talk.question = None;
@@ -143,12 +143,23 @@ fn do_again(branch: &mut Branch, record: &mut BranchRecord, id: &StepId, mut let
     if !matches!(step.draft.kind, StepKind::Write { .. }) {
         letter.push_str("\n\nYou have answered already, so answer again with this in mind.");
     }
-    if let Some(former) = step.state.answer() {
-        letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
-    }
+    say_what_was_said(step, record, &mut letter);
     step.state = StepState::Waiting;
     record.talk.letters.push(letter);
     record.is_told = false;
+}
+
+/// Whoever judges says it all again. What was written is still there, and so is what was
+/// said about it.
+fn say_what_was_said(step: &Step, record: &mut StepRecord, letter: &mut String) {
+    let Some(former) = step.state.answer() else {
+        return;
+    };
+    letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
+    if matches!(step.draft.kind, StepKind::Write { .. }) {
+        letter.push_str(&format!("\n\nCall `finish` again then. {SAY_WHAT_IS_NEW}"));
+        record.talk.said.push(former.to_owned());
+    }
 }
 
 fn review_again(branch: &mut Branch, id: &StepId) {

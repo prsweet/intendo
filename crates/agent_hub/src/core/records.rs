@@ -113,6 +113,10 @@ pub(super) struct CopyOfWork {
 /// How many of the letters to a seat are kept once they are given.
 const GIVEN_KEPT: usize = 5;
 
+/// For whoever has said something about its work and then does more.
+pub(super) const SAY_WHAT_IS_NEW: &str =
+    "Say only what is new there: what was said before is kept.";
+
 /// What passes between the hub and whoever has a seat.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Talk {
@@ -131,6 +135,9 @@ pub(super) struct Talk {
     pub(super) question: Option<Question>,
     /// Whether it was told that it stopped without handing in its work.
     pub(super) is_reminded: bool,
+    /// What was said about work that then went on, the oldest first.
+    #[serde(default)]
+    pub(super) said: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +219,14 @@ impl Leftover {
     }
 }
 
+impl StepRecord {
+    /// Work that was handed in goes on, and what was said about it stays true.
+    pub(super) fn take_back(&mut self) {
+        let handover = self.handover.take();
+        self.talk.said.extend(handover.map(|it| it.answer));
+    }
+}
+
 impl LeftoverStep {
     /// Takes its folder away from a step, if it has one.
     pub(super) fn of(step: &mut Step, record: &mut StepRecord) -> Option<Self> {
@@ -263,6 +278,15 @@ impl Talk {
         self.given.extend(given);
         let excess = self.given.len().saturating_sub(GIVEN_KEPT);
         self.given.drain(..excess);
+    }
+
+    /// The last answer with all that was said before, as others read nothing but that.
+    pub(super) fn said_in_all(&mut self, answer: String) -> String {
+        let mut said = std::mem::take(&mut self.said);
+        // Some say all of it again.
+        said.retain(|before| !answer.contains(before.as_str()));
+        said.push(answer);
+        said.join("\n\n")
     }
 
     /// Whoever was here is gone. The next one gets what this one was not told.

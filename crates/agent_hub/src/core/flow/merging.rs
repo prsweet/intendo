@@ -221,7 +221,7 @@ fn a_check_that_fails_on_the_result_goes_back_with_what_it_printed_and_what_is_n
     for part in [
         "Please sort it out",
         "the check of `api`",
-        "`api`: sorted out",
+        "`api`: done\n\nsorted out",
         "You know of `look`, `docs` already",
     ] {
         assert!(told.contains(part), "{told}");

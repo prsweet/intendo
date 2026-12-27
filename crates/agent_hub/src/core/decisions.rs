@@ -110,6 +110,10 @@ impl Core {
             .answer()
             .map(str::to_owned)
             .or_else(|| record.handover.as_ref().map(|it| it.answer.clone()))
+            .or_else(|| {
+                let said = &record.talk.said;
+                (!said.is_empty()).then(|| said.join("\n\n"))
+            })
             .unwrap_or_else(|| ACCEPTED.to_owned());
         record.talk.question = None;
         record.is_told = false;

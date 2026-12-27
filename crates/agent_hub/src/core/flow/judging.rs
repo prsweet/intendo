@@ -106,7 +106,7 @@ fn a_reviewer_looks_again_once_its_copy_has_what_is_new() {
     for words in [
         "The work was changed. Your folder has it as it is now",
         "What is new since then:\n\n```diff\nnew.rs\n+// new\n```",
-        "Its answer:\nfixed the empty cart",
+        "Its answer:\ndone\n\nfixed the empty cart",
         "the verdict `good` or `needs_changes`",
     ] {
         assert!(told.contains(words), "{words} is not in: {told}");

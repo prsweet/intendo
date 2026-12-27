@@ -6,7 +6,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
-use super::records::{Handover, Needs, Question, SavedPlan, Stage, is_done};
+use super::records::{Handover, Needs, Question, SAY_WHAT_IS_NEW, SavedPlan, Stage, is_done};
 use super::returns::go_back;
 use super::terminals::Activity;
 use super::{Caller, Core};
@@ -60,9 +60,8 @@ impl Core {
             bail!("the answer is empty: say what you did or found");
         }
         self.change_plan_of(plan, |core, saved| {
-            if let Some(talk) = saved.talk_mut(&seat)
-                && !talk.letters.is_empty()
-            {
+            let talk = saved.talk_mut(&seat);
+            if let Some(talk) = talk.filter(|talk| !talk.letters.is_empty()) {
                 if let Caller::Agent(address) = caller
                     && let Some(terminal) = core.terminals.get_mut(address)
                 {
@@ -72,8 +71,10 @@ impl Core {
                 talk.has_given(talk.letters.len());
                 talk.is_reminded = false;
                 talk.question = None;
+                talk.said.push(answer);
                 bail!(
-                    "This came in while you worked. Do it as well, then call `finish` again.\n\n{letters}"
+                    "This came in while you worked. Do it as well, then call `finish` again. \
+                     {SAY_WHAT_IS_NEW}\n\n{letters}"
                 );
             }
             match &seat {
@@ -295,6 +296,7 @@ fn finish_step(
     }
     record.talk.question = None;
     record.talk.is_reminded = false;
+    let answer = record.talk.said_in_all(answer);
     if matches!(step.draft.kind, StepKind::Write { .. }) {
         step.state = StepState::Checking;
         record.handover = Some(Handover {
@@ -328,7 +330,7 @@ fn finish_branch(
         BranchState::Working | BranchState::Ready { .. } | BranchState::Failed { .. } => {}
         _ => bail!("your branch is closed"),
     }
-    branch.state = BranchState::ready(summary);
+    branch.state = BranchState::ready(record.talk.said_in_all(summary));
     record.talk.question = None;
     record.talk.is_reminded = false;
     record.is_told = false;
