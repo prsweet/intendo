@@ -37,6 +37,8 @@ pub(crate) struct Drafted {
     pub id: CommentId,
     pub text: String,
     about: Subject,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screen: Option<PathBuf>,
     /// Who Intendo thinks this is for. `None` until git has said who wrote it.
     pub suggested: Option<Author>,
     /// Who the user gave it to instead.
@@ -88,6 +90,7 @@ pub(crate) enum Sending {
 
 /// The comments that one agent gets.
 pub(crate) struct ForOne<'a> {
+    current_screen: Option<&'a Path>,
     /// `None` if the user has to say who.
     pub step: Option<&'a Step>,
     /// With the number that each one has wherever it is shown.
@@ -107,6 +110,7 @@ pub(crate) struct BranchComments {
     comments: Vec<Drafted>,
     /// Those that agents have, until they are done and others are sent.
     sent: Vec<SentComment>,
+    drawing: HashSet<CommentId>,
     last_id: usize,
     writing: Option<Writing>,
     sending: Sending,
@@ -144,6 +148,7 @@ impl BranchComments {
             project,
             comments: Vec::new(),
             sent: Vec::new(),
+            drawing: HashSet::default(),
             last_id: 0,
             writing: None,
             sending: Sending::Idle,
@@ -218,30 +223,6 @@ impl BranchComments {
 
     fn comment_mut(&mut self, id: CommentId) -> Option<&mut Drafted> {
         self.comments.iter_mut().find(|comment| comment.id == id)
-    }
-
-    /// Those that are written, by who gets them.
-    pub fn by_agent<'a>(&'a self, cx: &'a App) -> Vec<ForOne<'a>> {
-        let written = self.comments.iter().filter(|it| self.is_written(it));
-        let mut written = written.map(|it| (it, self.is_for(it, cx)));
-        let mut written = written.by_ref().collect::<Vec<_>>();
-        written.sort_by_key(|(comment, _)| comment.position(cx));
-        let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
-        let somebody = steps.iter().map(Some).chain([None]);
-        let mut number = 0;
-        let by_agent = somebody.map(|step| {
-            let id = |step: Option<&Step>| step.map(|step| step.draft.id.clone());
-            let its = written.iter().filter(|(_, its)| id(*its) == id(step));
-            let its = its.map(|(comment, _)| {
-                number += 1;
-                (number, *comment)
-            });
-            ForOne {
-                step,
-                comments: its.collect(),
-            }
-        });
-        by_agent.filter(|it| !it.comments.is_empty()).collect()
     }
 
     /// Also the one that is being written now: what the user has typed is meant to be sent.
@@ -466,6 +447,7 @@ impl Drafted {
             id,
             text: String::new(),
             about,
+            screen: None,
             suggested: None,
             chosen: None,
             sent_as: None,

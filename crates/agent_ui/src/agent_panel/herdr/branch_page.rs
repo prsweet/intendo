@@ -1,7 +1,9 @@
 //! The page of a branch: its employees side by side, and on the right what the user
 //! can do with the branch, above whoever leads it.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
 use agent_hub_client::{Branch, Plan};
 use agent_hub_store::branch_terminals;
@@ -26,6 +28,7 @@ struct BranchPanel {
     /// Between the report and the actions, once they fill the page.
     files: Entity<ChangedFiles>,
     is_page: bool,
+    width: Rc<Cell<Pixels>>,
     _subscription: Subscription,
 }
 
@@ -156,14 +159,18 @@ impl AgentPanel {
             plan.is_some_and(|plan| plan.state.is_open())
         });
         panels.entry((plan, branch.clone())).or_insert_with(|| {
+            let screens = cx.try_global::<BranchScreens>().map(|factory| factory.0);
+            let screens =
+                screens.map(|show| show(agents.clone(), plan, branch.clone(), window, cx));
             let actions = cx.new(|cx| BranchActions::new(agents.clone(), plan, branch, cx));
             BranchPanel {
                 _subscription: cx.subscribe_in(&actions, window, |this, _, event, window, cx| {
                     this.handle_plan_event(event, window, cx)
                 }),
                 actions,
-                files: cx.new(|_| ChangedFiles::default()),
+                files: cx.new(|_| ChangedFiles::new(screens)),
                 is_page: false,
+                width: Default::default(),
             }
         });
     }
@@ -181,20 +188,30 @@ impl AgentPanel {
             true => self.render_tiles(&page, cx),
             false => self.render_nobody_works(plan, branch, cx),
         };
-        let actions = self.herdr.project.as_ref().and_then(|project| {
-            let panel = project.branch_panels.0.get(&(plan, branch.clone()))?;
-            Some(panel.actions.clone())
-        });
+        let panel = self
+            .herdr
+            .project
+            .as_ref()
+            .and_then(|project| project.branch_panels.0.get(&(plan, branch.clone())));
+        let actions = panel.map(|panel| panel.actions.clone());
         let finished = self.branch(plan, branch, cx).filter(|it| {
             let project = self.herdr.project_state(cx);
             let has_employees =
                 project.is_some_and(|it| it.employees(plan, branch).next().is_some());
             is_finished(it, has_employees || has_tiles)
         });
+        let has_screen = finished.is_some_and(|branch| !branch.screens.is_empty());
+        let width = panel
+            .filter(|_| has_screen)
+            .map(|panel| panel.width.clone());
+        // GPUI has no container queries. The previous frame's width tells us if the terminal and a readable picture fit side by side.
+        let together = px(890.);
+        let stacked = width.as_ref().is_some_and(|width| width.get() < together);
         let finished_title = finished.map(|it| SharedString::from(it.title.clone()));
         let leader_terminal = self.branch_manager_terminal(&page, cx);
-        let header = leader_terminal.and_then(|id| self.render_leader_header(plan, branch, id, cx));
-        let leader = leader_terminal.map(|terminal_id| self.render_terminal(terminal_id, cx));
+        let mut header =
+            leader_terminal.and_then(|id| self.render_leader_header(plan, branch, id, cx));
+        let mut leader = leader_terminal.map(|terminal_id| self.render_terminal(terminal_id, cx));
         let border = cx.theme().colors().border;
         let (main, side_actions) = match finished_title {
             Some(title) => {
@@ -208,11 +225,20 @@ impl AgentPanel {
                     .child(
                         v_flex()
                             .w_full()
-                            // As wide as the column of the actions below it.
-                            .max_w(rems(35.))
+                            .max_w(if has_screen { rems(42.) } else { rems(35.) })
                             .gap_3()
                             .child(Headline::new(title).size(HeadlineSize::Medium))
-                            .children(actions),
+                            .children(actions)
+                            .when(stacked && leader.is_some(), |this| {
+                                this.child(
+                                    v_flex()
+                                        .h(px(340.))
+                                        .flex_none()
+                                        .w_full()
+                                        .children(header.take())
+                                        .child(div().flex_1().min_h_0().children(leader.take())),
+                                )
+                            }),
                     );
                 (result.into_any_element(), None)
             }
@@ -260,7 +286,23 @@ impl AgentPanel {
                 )
         });
         let content = h_flex()
+            .relative()
             .size_full()
+            .when_some(width, |this, width| {
+                this.child(
+                    gpui::canvas(
+                        move |bounds, window, _| {
+                            let before = width.replace(bounds.size.width);
+                            if (before < together) != (bounds.size.width < together) {
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .child(div().flex_1().min_w_0().h_full().child(main))
             .children(side)
             .on_drag_move(

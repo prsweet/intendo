@@ -79,6 +79,7 @@ impl CommentBox {
             return Some(format!("did step {number}, you chose it"));
         }
         Some(match suggested.reason {
+            AuthorReason::HandedInScreen => format!("handed in this screen in step {number}"),
             AuthorReason::WroteTheLines if comment.is_about_a_screen() => {
                 format!("wrote these words in step {number}")
             }

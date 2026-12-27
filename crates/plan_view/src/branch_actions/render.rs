@@ -95,7 +95,9 @@ impl Render for BranchActions {
             // The buttons stay in view, however long the report is.
             .when(!is_page && !is_above_manager, |this| this.max_h_full())
             // About seventy characters.
-            .when(is_page, |this| this.max_w(rems(35.)))
+            .when(is_page && branch.branch.screens.is_empty(), |this| {
+                this.max_w(rems(35.))
+            })
             .gap_2()
             .when(!is_refused, |this| {
                 this.child(

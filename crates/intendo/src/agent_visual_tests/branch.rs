@@ -102,7 +102,7 @@ impl BranchFolder {
     }
 
     /// A project in which the first branch is this one.
-    fn project(&self, root: &Path) -> Result<ProjectState> {
+    pub(super) fn project(&self, root: &Path) -> Result<ProjectState> {
         let mut state = example_project(Example::Ready);
         state.root = root.to_owned();
         let plan = state.plans.first_mut().context("there is no plan")?;
@@ -330,7 +330,7 @@ impl OpenApp {
         Ok(())
     }
 
-    fn press(&self, key: &str, cx: &mut VisualTestAppContext) {
+    pub(super) fn press(&self, key: &str, cx: &mut VisualTestAppContext) {
         cx.simulate_keystrokes(self.window.into(), key);
         settle(cx);
     }

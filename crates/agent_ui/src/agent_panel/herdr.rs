@@ -47,8 +47,8 @@ use crate::{ShowManager, ShowSwarm};
 pub use branch_terminal::run_in_branch;
 pub use running::{edit_agent_labels, is_agent, running_agent_status, running_agent_title};
 pub use tile::{
-    OpenBranchFiles, ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, reviewed_branch,
-    terminal_agent_status,
+    BranchScreens, OpenBranchFiles, ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit,
+    reviewed_branch, terminal_agent_status,
 };
 
 /// What of the agents the panel shows, so that the sidebar can mark its row.

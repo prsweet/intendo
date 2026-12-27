@@ -1,7 +1,8 @@
 //! How the comments get to the agents, together with what the user has edited.
 
 use agent_hub_client::{
-    Comment, SendComments, Standing, Step, StepId, StepState, comments_in_words, now_ms,
+    Comment, ScreenTime, SendComments, Standing, Step, StepId, StepState, Subject,
+    comments_in_words, now_ms,
 };
 use agent_hub_store::{Unfinished, UnfinishedWork};
 use anyhow::{Context as _, Result};
@@ -56,6 +57,35 @@ pub(crate) struct SentToOne<'a> {
 }
 
 impl BranchComments {
+    /// Those that are written, by who gets them.
+    pub fn by_agent<'a>(&'a self, cx: &'a App) -> Vec<ForOne<'a>> {
+        let written = self.comments.iter().filter(|it| self.is_written(it));
+        let mut written = written.map(|it| (it, self.is_for(it, cx)));
+        let mut written = written.by_ref().collect::<Vec<_>>();
+        written.sort_by_key(|(comment, _)| comment.position(cx));
+        let branch = self.branch(cx);
+        let current_screen = branch
+            .and_then(|it| it.current_screen())
+            .map(|it| it.file.as_path());
+        let steps = branch.map_or(&[][..], |branch| &branch.steps);
+        let somebody = steps.iter().map(Some).chain([None]);
+        let mut number = 0;
+        let by_agent = somebody.map(|step| {
+            let id = |step: Option<&Step>| step.map(|step| step.draft.id.clone());
+            let its = written.iter().filter(|(_, its)| id(*its) == id(step));
+            let its = its.map(|(comment, _)| {
+                number += 1;
+                (number, *comment)
+            });
+            ForOne {
+                current_screen,
+                step,
+                comments: its.collect(),
+            }
+        });
+        by_agent.filter(|it| !it.comments.is_empty()).collect()
+    }
+
     /// What the agents have, by who has it.
     pub fn sent<'a>(&'a self, cx: &'a App) -> Vec<SentToOne<'a>> {
         let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
@@ -121,6 +151,9 @@ impl BranchComments {
             None => Some("Nothing is known about this branch right now."),
             Some(branch) if branch.state.is_over() => Some("This branch is closed."),
             Some(branch) if branch.is_merging() => Some("The branch is being merged."),
+            Some(_) if self.comments.iter().any(|it| self.drawing.contains(&it.id)) => {
+                Some("The picture is still being drawn.")
+            }
             Some(_) if has_nobody() => Some("Choose who gets each comment."),
             Some(_) => None,
         }
@@ -302,6 +335,15 @@ impl ForOne<'_> {
         let comments = step.map(|step| {
             self.comments.iter().map(move |(_, comment)| {
                 let suggested = comment.suggested.as_ref().map(|it| &it.step);
+                // A correction can finish between writing the comment and sending it.
+                let mut about = comment.as_it_is_now(cx);
+                if let Subject::Screen { when, .. } = &mut about
+                    && *when == ScreenTime::Current
+                    && comment.screen.is_some()
+                    && comment.screen.as_deref() != self.current_screen
+                {
+                    *when = ScreenTime::Earlier;
+                }
                 let for_the_agent = Comment {
                     id: comment
                         .sent_as
@@ -309,12 +351,47 @@ impl ForOne<'_> {
                         .map_or_else(String::new, |it| it.id.clone()),
                     step: step.clone(),
                     text: comment.text.trim().to_owned(),
-                    about: comment.as_it_is_now(cx),
+                    about,
                     is_moved: suggested != Some(&step),
                 };
                 (comment.id, for_the_agent)
             })
         });
         comments.into_iter().flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::comments::{Drafted, Place};
+    use plan_view::{Example, example_project};
+
+    #[gpui::test]
+    fn a_draft_still_refers_to_the_screen_that_was_marked(cx: &mut gpui::TestAppContext) {
+        let project = example_project(Example::Ready);
+        let step = &project.plans[0].branches[0].steps[0];
+        let about = Subject::Screen {
+            command: "run".into(),
+            text: "before".into(),
+            commit: Some("abc".into()),
+            when: ScreenTime::Current,
+            picture: None,
+            written_in: None,
+        };
+        let mut comment = Drafted::new(CommentId(1), about, Place::Unknown);
+        comment.screen = Some("first".into());
+        let draft = serde_json::to_vec(&comment).unwrap();
+        let restored: Drafted = serde_json::from_slice(&draft).unwrap();
+        cx.update(|cx| {
+            let mut letter = ForOne {
+                step: Some(step),
+                current_screen: Some("first".as_ref()),
+                comments: vec![(1, &restored)],
+            };
+            assert!(letter.letter(cx).contains("From commit abc."));
+            letter.current_screen = Some("second".as_ref());
+            assert!(letter.letter(cx).contains("at commit abc, not now."));
+        });
     }
 }

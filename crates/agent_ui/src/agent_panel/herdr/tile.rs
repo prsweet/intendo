@@ -69,6 +69,13 @@ pub struct ReviewedBranch(pub fn(&Workspace, &App) -> Option<(PlanId, BranchId)>
 
 impl Global for ReviewedBranch {}
 
+/// `agent_review` supplies the view so that the branch page can show it without depending on the editor.
+pub struct BranchScreens(
+    pub fn(Entity<ProjectAgents>, PlanId, BranchId, &mut Window, &mut App) -> gpui::AnyView,
+);
+
+impl Global for BranchScreens {}
+
 pub fn reviewed_branch(workspace: &Workspace, cx: &App) -> Option<(PlanId, BranchId)> {
     (cx.try_global::<ReviewedBranch>()?.0)(workspace, cx)
 }

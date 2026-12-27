@@ -388,6 +388,14 @@ fn about_in_words(comment: &Drafted, cx: &App) -> String {
         }
         Subject::Screen {
             command,
+            commit: Some(commit),
+            ..
+        } => format!(
+            "Picture of {command} · {}",
+            commit.chars().take(8).collect::<String>()
+        ),
+        Subject::Screen {
+            command,
             written_in,
             ..
         } => match written_in {
@@ -403,7 +411,7 @@ fn guessed(comment: &Drafted) -> Option<&'static str> {
         return None;
     }
     match comment.suggested.as_ref()?.reason {
-        AuthorReason::WroteTheLines => None,
+        AuthorReason::WroteTheLines | AuthorReason::HandedInScreen => None,
         AuthorReason::ChangedTheFile => Some("A guess: it changed the file, not these lines"),
         AuthorReason::WorkedLast => Some("A guess: it worked here last"),
     }

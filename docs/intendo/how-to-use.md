@@ -51,6 +51,8 @@ There is no download yet, so build it:
   itself where checks alone don't say much, such as for a command or a page.
 - An agent that makes a program for the terminal can start it and see its screen and colours, before you do. It does so by
   itself. "Look at it with 80 columns too" in your request makes it try that size as well.
+- What it saw last is on the page of the finished branch, with one picture for every version. Left and right switch between
+  them, a click makes it large. **Comment on this** works there too, also on an earlier version.
 - You can say who should do it: "let Codex write it", "use Haiku for all of them".
 - Is your computer too slow while a plan runs? Let fewer agents work at once, below the chart.
 

@@ -8,7 +8,10 @@ mod in_editor;
 mod open_branch;
 mod program_panel;
 mod room;
+mod saved_screens;
 mod screen;
+#[cfg(feature = "test-support")]
+pub use saved_screens::Screens as SavedScreens;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -55,6 +58,7 @@ struct Review {
 pub fn init(cx: &mut App) {
     cx.set_global(Reviews::default());
     cx.set_global(ReviewedBranch(open_branch::branch_in));
+    cx.set_global(agent_ui::BranchScreens(saved_screens::view));
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(open_review);
         workspace.register_action(open_branch::open_files);

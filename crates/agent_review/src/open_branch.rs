@@ -188,7 +188,13 @@ fn show_as_branch(
         if before == 0 && added > 0 {
             workspace.open_panel::<CommentsPanel>(window, cx);
             let this = cx.entity();
-            window.defer(cx, move |window, cx| make_room(&this, window, cx));
+            window.defer(cx, move |window, cx| {
+                if let Some(root) = window.root::<MultiWorkspace>().flatten()
+                    && root.read(cx).workspace() == &this
+                {
+                    make_room(&this, window, cx);
+                }
+            });
         }
         before = added;
     })
@@ -252,6 +258,47 @@ pub(crate) fn workspace_of(
             }
             None => multi_workspace.open_project(vec![folder], OpenMode::Activate, window, cx),
         }
+    })
+}
+
+/// The same drafts and unsaved buffers as in the editor, without leaving the branch page.
+pub(crate) fn comments_for(
+    agents: Entity<ProjectAgents>,
+    folder: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<Entity<BranchComments>>> {
+    let Some(root) = window.root::<MultiWorkspace>().flatten() else {
+        return Task::ready(Err(anyhow!("this window has no projects")));
+    };
+    let opened = root.update(cx, |root, cx| {
+        let shown = root
+            .workspaces()
+            .find(|workspace| {
+                workspace
+                    .read(cx)
+                    .root_paths(cx)
+                    .iter()
+                    .any(|path| **path == *folder)
+            })
+            .cloned();
+        if let Some(shown) = shown {
+            return Task::ready(Ok(shown));
+        }
+        let paths = workspace::PathList::new(std::slice::from_ref(&folder));
+        root.find_or_create_local_workspace(paths, None, None, OpenMode::Add, None, window, cx)
+    });
+    window.spawn(cx, async move |cx| {
+        let workspace = opened.await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            if let Some(comments) = comments_in(workspace, cx) {
+                return Ok(comments);
+            }
+            let opened = Opened::in_folder(&folder, agents.read(cx).plans())
+                .context("the branch is no longer open")?;
+            show_as_branch(workspace, &agents, opened, folder.into(), window, cx);
+            comments_in(workspace, cx).context("opening the branch comments")
+        })?
     })
 }
 

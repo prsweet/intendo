@@ -389,7 +389,8 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   there can't be a second. Where there is no lock at all, there is no such tool.
 - **What a writer or tester saw last goes along with `finish`** (`look/capture.rs`), without a word to the model. The hub
   keeps it in a file beside its database, and `Branch::screens` says whose it is, of which commit, and whether something that
-  git would commit was changed after it.
+  git would commit was changed after it. `agent_review/src/saved_screens.rs` draws them on the page of the branch, which
+  gets that view through `BranchScreens`, as `agent_ui` doesn't know the editor.
 - OpenCode runs with a server of its own (`--standalone`), as the shared one would be outside the lock. Intendo
   chooses the id of its conversation, and asks OpenCode by that id what was used.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts

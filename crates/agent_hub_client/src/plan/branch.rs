@@ -313,6 +313,15 @@ impl Branch {
         }
     }
 
+    /// A later hand-in can have no screen of its own.
+    pub fn current_screen(&self) -> Option<&BranchScreen> {
+        let latest = self.screens.iter().max_by_key(|screen| screen.done_ms)?;
+        let mut attempts = self.steps.iter().flat_map(|step| &step.attempts);
+        let changed =
+            attempts.any(|attempt| attempt.commit.is_some() && attempt.done_ms > latest.done_ms);
+        (!latest.outdated && !changed).then_some(latest)
+    }
+
     /// A new task may reuse the id of a step that was taken out.
     pub fn screens_for(&self, steps: &[Step]) -> Vec<BranchScreen> {
         self.screens

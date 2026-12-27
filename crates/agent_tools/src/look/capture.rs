@@ -162,7 +162,16 @@ pub(super) fn encode(terminal: &Term<impl EventListener>) -> Option<String> {
                 (cell.fg, NamedColor::Foreground, 38),
                 (cell.bg, NamedColor::Background, 48),
             ] {
-                if color != Color::Named(default) || colors[default].is_some() {
+                let index = match color {
+                    Color::Named(name) => Some(name as usize),
+                    Color::Indexed(index) => Some(usize::from(index)),
+                    Color::Spec(_) => None,
+                };
+                if let Some(index @ 0..=15) = index
+                    && colors[index].is_none()
+                {
+                    write!(text, ";{code};5;{index}").ok()?;
+                } else if color != Color::Named(default) || colors[default].is_some() {
                     let [red, green, blue] = resolve(color, colors);
                     write!(text, ";{code};2;{red};{green};{blue}").ok()?;
                 }
@@ -227,6 +236,40 @@ pub(super) mod tests {
         let replayed = terminal(&ansi);
         assert!(describe(&term) == describe(&replayed), "{ansi:?}");
         assert!(encode(&terminal("")).is_none());
+    }
+
+    #[test]
+    fn basic_colours_still_belong_to_the_terminal_after_replay() {
+        let mut input = String::new();
+        for index in 0..16 {
+            write!(input, "\x1b[38;5;{index};48;5;{}mx", 15 - index).unwrap();
+        }
+        input.push_str("\x1b[97;44my\x1b[33;107mz");
+        let encoded = encode(&terminal(&input)).unwrap();
+        let replayed = terminal(&encoded);
+        let mut cells = replayed.grid().display_iter();
+        for index in 0..16 {
+            let cell = cells.next().unwrap();
+            assert_eq!(cell.fg, Color::Indexed(index));
+            assert_eq!(cell.bg, Color::Indexed(15 - index));
+        }
+        for (foreground, background) in [(15, 4), (3, 15)] {
+            let cell = cells.next().unwrap();
+            assert_eq!(cell.fg, Color::Indexed(foreground));
+            assert_eq!(cell.bg, Color::Indexed(background));
+        }
+        assert_eq!(encode(&replayed).unwrap(), encoded);
+    }
+
+    #[test]
+    fn the_programs_own_palette_and_extended_colours_are_absolute() {
+        let input = "\x1b]4;4;rgb:12/34/56\x07\x1b[34;48;5;4mx\x1b[38;5;196;48;2;1;2;3my";
+        let encoded = encode(&terminal(input)).unwrap();
+        assert!(
+            encoded.contains("38;2;18;52;86;48;2;18;52;86"),
+            "{encoded:?}"
+        );
+        assert!(encoded.contains("38;2;255;0;0;48;2;1;2;3"), "{encoded:?}");
     }
 
     fn size() -> WindowSize {

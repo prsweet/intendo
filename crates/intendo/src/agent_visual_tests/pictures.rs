@@ -1,3 +1,5 @@
+mod screens;
+
 use std::collections::BTreeMap;
 
 use agent_hub_client::{BranchId, ProjectState};
@@ -48,6 +50,9 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
         own_terminal: None,
         suffix: format!("{width}_{suffix}"),
     };
+    if std::env::var_os("AGENT_PICTURES_SCREENS").is_some() {
+        return shown.screens(&branch, &folder, cx);
+    }
     if std::env::var_os("AGENT_PICTURES_BRANCH").is_none() {
         shown.take_all(is_narrow, cx)?;
     }

@@ -40,7 +40,7 @@ fn both_screens_survive_a_correction_and_a_new_hub() {
     let before = read(path);
     assert_eq!((before.columns, before.rows), (80, 18));
     assert!(!saved.outdated);
-    assert!(before.ansi.contains("First") && before.ansi.contains("38;2;205;0;0"));
+    assert!(before.ansi.contains("38;5;1mFirst"));
     world
         .call(SendComments {
             plan: proposed.id,
@@ -75,7 +75,7 @@ fn both_screens_survive_a_correction_and_a_new_hub() {
     assert_eq!(both.screens[1].commit.as_deref(), both.steps[0].commit());
     assert!(both.screens[1].done_ms >= saved.done_ms);
     let after = read(&both.screens[1].file);
-    assert!(after.ansi.contains("Second") && after.ansi.contains("38;2;0;205;0"));
+    assert!(after.ansi.contains("38;5;2mSecond"));
     assert_ne!(saved.commit, both.screens[1].commit);
 }
 

@@ -1,21 +1,20 @@
 //! The program that runs in the folder of a branch, below its files. The user marks what
 //! they mean on its screen, and says what should be different.
 
-use agent_hub_client::now_ms;
 use agent_hub_store::branch_terminals;
 use agent_ui::run_in_branch;
 use anyhow::Result;
 use gpui::{
     Action, Anchor, Bounds, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, Subscription, Task, WeakEntity, actions,
-    anchored, canvas, deferred, outline,
+    anchored, deferred,
 };
 use hc_terminal::HcTerminals;
 use menu::{Cancel, Confirm};
-use settings::{IntoGpui as _, Settings as _};
-use terminal::{TerminalBounds, terminal_settings::TerminalSettings};
+#[cfg(any(test, feature = "test-support"))]
+use settings::Settings as _;
+use terminal::TerminalBounds;
 use terminal_view::TerminalView;
-use theme_settings::ThemeSettings;
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -25,7 +24,7 @@ use workspace::{
 
 use crate::comment_box::CommentBox;
 use crate::comments::{BranchComments, CommentId, Seen};
-use crate::screen::{Marked, Screen};
+use crate::screen::{Marked, Screen, font, frame};
 
 actions!(
     branch,
@@ -241,7 +240,7 @@ impl ProgramPanel {
         let command = program.command.to_string();
         let content = view.read(cx).terminal().read(cx).last_content();
         let area = marked.bounds(&content.terminal_bounds);
-        let screen = Screen::of(content, cx.theme());
+        let screen = Screen::of(content, cx);
         let text = screen.text(&marked);
         let font = font(cx);
         let mark = cx.theme().colors().text_accent.into();
@@ -249,6 +248,7 @@ impl ProgramPanel {
         let picture =
             cx.background_spawn(async move { screen.picture(&marked, &font, mark, &renderer) });
         let seen = Seen {
+            saved: None,
             command,
             text,
             picture,
@@ -369,29 +369,6 @@ impl ProgramPanel {
     }
 }
 
-/// Around what is marked.
-fn frame(area: Bounds<Pixels>, cx: &App) -> impl IntoElement + use<> {
-    let color = cx.theme().colors().text_accent;
-    canvas(
-        |_, _, _| {},
-        move |_, _, window, _| {
-            let around = area.dilate(px(3.));
-            window.paint_quad(outline(around, color, gpui::BorderStyle::Solid));
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
-/// The one that the user reads terminals in.
-fn font(cx: &App) -> String {
-    let its_own = TerminalSettings::get_global(cx).font_family.clone();
-    match its_own {
-        Some(family) => family.into_gpui().to_string(),
-        None => ThemeSettings::get_global(cx).buffer_font.family.to_string(),
-    }
-}
-
 impl Focusable for ProgramPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.view() {
@@ -484,7 +461,7 @@ impl ProgramPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = TerminalSettings::get_global(cx).clone();
+        let settings = terminal::terminal_settings::TerminalSettings::get_global(cx).clone();
         let builder = terminal::TerminalBuilder::new_display_only(
             settings.cursor_shape,
             settings.alternate_scroll,
@@ -500,7 +477,7 @@ impl ProgramPanel {
         self.program = Some(Program {
             key: String::new(),
             command: command.to_owned().into(),
-            started_ms: now_ms(),
+            started_ms: agent_hub_client::now_ms(),
             view: None,
             _open: Task::ready(()),
         });

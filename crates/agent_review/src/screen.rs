@@ -4,12 +4,25 @@
 
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
+use agent_hub_client::TerminalScreen;
 use anyhow::{Context as _, Result};
-use gpui::{Bounds, DevicePixels, Pixels, Point, Rgba, SvgRenderer, SvgSize, point, size};
-use terminal::{Content, TerminalBounds, is_default_background_color};
+use gpui::{
+    App, AppContext as _, Bounds, DevicePixels, Hsla, IntoElement, Pixels, Point, Rgba,
+    Styled as _, SvgRenderer, SvgSize, Window, canvas, outline, point, px, size,
+};
+use settings::{IntoGpui as _, Settings as _};
+use terminal::terminal_settings::{AlternateScroll, TerminalSettings};
+use terminal::{
+    Color, Content, MouseInputMode, TerminalBounds, TerminalBuilder, is_app_chosen_exact_color,
+    is_default_background_color,
+};
 use terminal_view::terminal_element::convert_color;
-use theme::Theme;
+use theme::{ActiveTheme as _, Theme};
+use theme_settings::ThemeSettings;
+use ui::utils::ensure_minimum_contrast;
+use util::paths::PathStyle;
 
 /// Of one letter in the picture. What it is on the user's screen doesn't matter.
 const WIDTH: f32 = 8.4;
@@ -89,7 +102,37 @@ impl Marked {
 }
 
 impl Screen {
-    pub fn of(content: &Content, theme: &Theme) -> Self {
+    pub fn replay(saved: &TerminalScreen, window: &mut Window, cx: &mut App) -> Screen {
+        let bounds = TerminalBounds::new(
+            px(18.),
+            px(8.),
+            Bounds {
+                origin: Default::default(),
+                size: size(px(8. * saved.columns as f32), px(18. * saved.rows as f32)),
+            },
+        );
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only_with_bounds(
+                Default::default(),
+                AlternateScroll::On,
+                Some(0),
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+                bounds,
+            )
+            .subscribe(cx)
+        });
+        terminal.update(cx, |term, cx| {
+            term.write_output(saved.ansi.as_bytes(), cx);
+            term.sync(MouseInputMode::ReportToTerminal, window, cx);
+            Screen::of(term.last_content(), cx)
+        })
+    }
+
+    pub fn of(content: &Content, cx: &App) -> Self {
+        let theme = cx.theme();
+        let minimum_contrast = TerminalSettings::get_global(cx).minimum_contrast;
         let letters = content.cells.iter().filter_map(|cell| {
             let row = cell.point.line + content.display_offset as i32;
             let (mut color, mut background) = (cell.foreground(), cell.background());
@@ -106,7 +149,7 @@ impl Screen {
                 text.push(cell.character());
                 text.extend(cell.zerowidth().into_iter().flatten());
             }
-            let mut color = convert_color(&color, theme);
+            let mut color = readable(color, background, minimum_contrast, theme);
             if cell.is_dim() {
                 color.a *= 0.7;
             }
@@ -152,8 +195,7 @@ impl Screen {
         lines.trim_matches('\n').to_owned()
     }
 
-    /// With a line around what is marked.
-    fn svg(&self, marked: &Marked, font: &str, mark: Rgba) -> Result<String> {
+    fn svg(&self, font: &str, selection: Option<(&Marked, Rgba)>) -> Result<String> {
         let (width, height) = (self.columns as f32 * WIDTH, self.rows as f32 * HEIGHT);
         let mut svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\">\
@@ -191,6 +233,10 @@ impl Screen {
                 "<text x=\"{x}\" y=\"{y}\"{weight} {painted}>{text}</text>"
             )?;
         }
+        let Some((marked, mark)) = selection else {
+            svg.push_str("</g></svg>");
+            return Ok(svg);
+        };
         let (x, y) = (
             marked.columns.start as f32 * WIDTH - 2.,
             marked.rows.start as f32 * HEIGHT - 2.,
@@ -206,6 +252,28 @@ impl Screen {
         Ok(svg)
     }
 
+    pub fn image(
+        &self,
+        font: &str,
+        renderer: &SvgRenderer,
+        selection: Option<(&Marked, Rgba)>,
+    ) -> Result<Arc<gpui::RenderImage>> {
+        let svg = self.svg(font, selection)?;
+        let parsed = renderer.parse_svg(svg.as_bytes());
+        let parsed = parsed.context("reading the drawn screen")?;
+        let (width, height) = (self.columns as f32 * WIDTH, self.rows as f32 * HEIGHT);
+        let scale = if selection.is_some() {
+            (MAX_WIDTH / width).min(1.5)
+        } else {
+            (2880. / width.max(height)).min(4.)
+        };
+        let pixels = |length: f32| DevicePixels((length * scale).round() as i32);
+        let size = SvgSize::ExactSize(size(pixels(width), pixels(height)));
+        renderer
+            .render_parsed(&parsed, size)
+            .context("drawing the screen")
+    }
+
     /// A PNG file.
     pub fn picture(
         &self,
@@ -214,16 +282,7 @@ impl Screen {
         mark: Rgba,
         renderer: &SvgRenderer,
     ) -> Result<Vec<u8>> {
-        let svg = self.svg(marked, font, mark)?;
-        let parsed = renderer.parse_svg(svg.as_bytes());
-        let parsed = parsed.context("reading the drawn screen")?;
-        let (width, height) = (self.columns as f32 * WIDTH, self.rows as f32 * HEIGHT);
-        let scale = (MAX_WIDTH / width).min(1.5);
-        let pixels = |length: f32| DevicePixels((length * scale).round() as i32);
-        let size = SvgSize::ExactSize(size(pixels(width), pixels(height)));
-        let image = renderer
-            .render_parsed(&parsed, size)
-            .context("drawing the screen")?;
+        let image = self.image(font, renderer, Some((marked, mark)))?;
         let (width, height) = (image.size(0).width.0, image.size(0).height.0);
         let mut bytes = image.as_bytes(0).context("nothing was drawn")?.to_vec();
         for pixel in bytes.chunks_exact_mut(4) {
@@ -235,6 +294,40 @@ impl Screen {
         image.write_to(&mut png, image::ImageFormat::Png)?;
         Ok(png.into_inner())
     }
+}
+
+/// Around what is marked.
+pub(crate) fn frame(area: Bounds<Pixels>, cx: &App) -> impl IntoElement + use<> {
+    let color = cx.theme().colors().text_accent;
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let around = area.dilate(px(3.));
+            window.paint_quad(outline(around, color, gpui::BorderStyle::Solid));
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The one that the user reads terminals in.
+pub(crate) fn font(cx: &App) -> String {
+    let its_own = TerminalSettings::get_global(cx).font_family.clone();
+    match its_own {
+        Some(family) => family.into_gpui().to_string(),
+        None => ThemeSettings::get_global(cx).buffer_font.family.to_string(),
+    }
+}
+
+/// As a terminal shows it: a colour of the theme never disappears in another one. What the
+/// program chose exactly stays as bad as it is, since that is for the user to see.
+fn readable(color: Color, background: Color, minimum_contrast: f32, theme: &Theme) -> Hsla {
+    let chosen = is_app_chosen_exact_color(color);
+    let color = convert_color(&color, theme);
+    if chosen || minimum_contrast <= 0. {
+        return color;
+    }
+    ensure_minimum_contrast(color, convert_color(&background, theme), minimum_contrast)
 }
 
 fn painted(color: Rgba) -> String {
@@ -314,6 +407,26 @@ mod tests {
             letters: letters.collect(),
             background: Rgba::default(),
         }
+    }
+
+    #[gpui::test]
+    fn only_what_the_program_chose_itself_can_be_unreadable(cx: &mut gpui::TestAppContext) {
+        use terminal::{NamedColor, Rgb};
+        use ui::utils::apca_contrast;
+
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            let theme = cx.theme();
+            let on_itself = |color| {
+                let drawn = readable(color, color, 45., theme);
+                apca_contrast(drawn, convert_color(&color, theme)).abs()
+            };
+            assert!(on_itself(Color::Named(NamedColor::Blue)) >= 45.);
+            assert!(on_itself(Color::Indexed(15)) >= 45.);
+            assert_eq!(on_itself(Color::Spec(Rgb { r: 9, g: 9, b: 90 })), 0.);
+        });
     }
 
     #[test]

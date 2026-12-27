@@ -23,6 +23,7 @@ pub(super) fn is_finished(branch: &Branch, has_tiles: bool) -> bool {
 /// folder is gone.
 #[derive(Default)]
 pub(super) struct ChangedFiles {
+    screens: Option<gpui::AnyView>,
     /// The folder, the commit it started from and the state it was read in.
     read_for: Option<(PathBuf, String, BranchState)>,
     files: Vec<LinesChanged>,
@@ -31,6 +32,13 @@ pub(super) struct ChangedFiles {
 }
 
 impl ChangedFiles {
+    pub(super) fn new(screens: Option<gpui::AnyView>) -> Self {
+        Self {
+            screens,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn read(&mut self, branch: &Branch, cx: &mut Context<Self>) {
         let Some(place) = &branch.place else {
             return;
@@ -69,6 +77,7 @@ impl Render for ChangedFiles {
         let border = cx.theme().colors().border_variant;
         v_flex()
             .debug_selector(|| "changed-files".into())
+            .children(self.screens.clone())
             .w_full()
             .children(
                 self.error

@@ -1,13 +1,13 @@
 //! Comments on what a program shows.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent_changes::changed_since;
-use agent_hub_client::{Author, AuthorReason, Subject};
+use agent_hub_client::{Author, AuthorReason, BranchScreen, ScreenTime, Subject};
 use anyhow::{Context as _, Result};
 use gpui::{AppContext as _, AsyncApp, Context, EntityId, Task, WeakEntity};
-use util::ResultExt as _;
+use util::{ResultExt as _, command::new_command};
+use uuid::Uuid;
 
 use super::{BranchComments, Chosen, CommentId, Drafted, Place, Writing};
 use crate::screen::written_in;
@@ -18,6 +18,7 @@ const PICTURES: &str = "intendo-pictures";
 
 /// What the user marked on the screen of a program.
 pub(crate) struct Seen {
+    pub saved: Option<BranchScreen>,
     pub command: String,
     pub text: String,
     /// It is drawn while the user begins to write.
@@ -33,42 +34,86 @@ impl BranchComments {
     ) -> CommentId {
         self.finish(cx);
         let id = self.next_id();
+        let writer = seen.saved.as_ref().and_then(|saved| {
+            let step = self.branch(cx)?.step(&saved.step)?;
+            step.can_be_corrected().then(|| Author {
+                step: saved.step.clone(),
+                reason: AuthorReason::HandedInScreen,
+            })
+        });
+        let screen = seen.saved.as_ref().map(|saved| saved.file.clone());
+        let when = if seen.saved.as_ref().is_some_and(|saved| saved.outdated) {
+            ScreenTime::BeforeChanges
+        } else {
+            ScreenTime::Current
+        };
         let about = Subject::Screen {
+            commit: seen.saved.and_then(|saved| saved.commit),
+            when,
             command: seen.command,
             text: seen.text.clone(),
             picture: None,
             written_in: None,
         };
-        self.comments.push(Drafted::new(id, about, Place::Unknown));
+        let mut draft = Drafted::new(id, about, Place::Unknown);
+        let needs_writer = writer.is_none();
+        draft.screen = screen;
+        draft.suggested = writer;
+        self.comments.push(draft);
         self.writing = Some(Writing {
             comment: id,
             editor: shown_in,
             previous: None,
         });
         self.keep_picture(id, seen.picture, cx);
-        self.look_up_words(id, seen.text, cx);
+        if needs_writer {
+            self.look_up_words(id, seen.text, cx);
+        }
         cx.notify();
         id
     }
 
-    fn keep_picture(&self, id: CommentId, picture: Task<Result<Vec<u8>>>, cx: &mut Context<Self>) {
+    fn keep_picture(
+        &mut self,
+        id: CommentId,
+        picture: Task<Result<Vec<u8>>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.drawing.insert(id);
         let folder = self.pictures(cx);
+        let branch = self.folder.clone();
         let fs = self.project.read(cx).fs().clone();
         let kept = cx.background_spawn(async move {
-            let folder = folder.context("the branch is not in a git repository")?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
-            let path = folder.join(format!("{}.png", now.as_millis()));
+            // The branch page can be the first to open the folder, before the editor has
+            // found its repository. Git already knows where this worktree keeps its files.
+            let folder = match folder {
+                Some(folder) => folder,
+                None => {
+                    let found = new_command("git")
+                        .current_dir(&branch)
+                        .args(["rev-parse", "--absolute-git-dir"])
+                        .output()
+                        .await?;
+                    anyhow::ensure!(found.status.success(), "the branch has no git folder");
+                    let directory = String::from_utf8(found.stdout)?;
+                    let directory = Path::new(directory.trim_end_matches(['\r', '\n']));
+                    anyhow::ensure!(directory.is_absolute(), "git returned no folder");
+                    directory.join(PICTURES)
+                }
+            };
+            let path = folder.join(format!("{}.png", Uuid::new_v4()));
             fs.create_dir(&folder).await?;
             fs.write(&path, &picture.await?).await?;
             anyhow::Ok(path)
         });
         cx.spawn(async move |this, cx| {
             // The text of the screen says most of it, so a comment goes without one too.
-            let Some(path) = kept.await.context("drawing the screen").log_err() else {
-                return;
-            };
+            let path = kept.await.context("drawing the screen").log_err();
             this.update(cx, |this, cx| {
-                if let Some(comment) = this.comment_mut(id)
+                this.drawing.remove(&id);
+                cx.notify();
+                if let Some(path) = path
+                    && let Some(comment) = this.comment_mut(id)
                     && let Subject::Screen { picture, .. } = &mut comment.about
                 {
                     *picture = Some(path);

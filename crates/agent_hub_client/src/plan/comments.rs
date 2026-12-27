@@ -57,6 +57,10 @@ pub enum Subject {
     Screen {
         /// What was run.
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default)]
+        when: ScreenTime,
         /// The part of it that the user marked, as text.
         text: String,
         /// The same as a picture.
@@ -66,6 +70,16 @@ pub enum Subject {
         #[serde(default)]
         written_in: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenTime {
+    #[default]
+    Current,
+    Earlier,
+    /// There were changes between the look and the commit itself.
+    BeforeChanges,
 }
 
 /// What an agent reads that gets these comments. The user can look at it before.
@@ -107,11 +121,27 @@ impl Subject {
             }
             Self::Screen {
                 command,
+                commit,
+                when,
                 text,
                 picture,
                 written_in,
             } => {
                 let mut words = format!("On the screen of `{command}`:{}", quoted(text));
+                if let Some(commit) = commit {
+                    let note = match when {
+                        ScreenTime::Current => format!("From commit {commit}."),
+                        ScreenTime::Earlier => {
+                            format!("This is how it looked at commit {commit}, not now.")
+                        }
+                        ScreenTime::BeforeChanges => format!(
+                            "This is how it looked before the last changes in commit {commit}. The commit may look different."
+                        ),
+                    };
+                    words.push_str(&format!("\n   {note}"));
+                } else if *when != ScreenTime::Current {
+                    words.push_str("\n   This is an earlier screen. The revision is unknown.");
+                }
                 if let Some(file) = written_in {
                     let file = file.display();
                     words.push_str(&format!("\n   These words are probably from {file}"));
@@ -144,6 +174,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_screen_can_be_from_an_older_version_of_intendo_or_of_the_branch() {
+        let old: Subject =
+            serde_json::from_str(r#"{"subject":"screen","command":"shop","text":"one"}"#).unwrap();
+        assert_eq!(old.in_words(), "On the screen of `shop`:\n   > one");
+        let screen = |when| Subject::Screen {
+            command: "shop".into(),
+            text: "two".into(),
+            picture: None,
+            written_in: None,
+            commit: Some("abc".into()),
+            when,
+        };
+        assert!(
+            screen(ScreenTime::Earlier)
+                .in_words()
+                .contains("This is how it looked at commit abc, not now.")
+        );
+        assert!(
+            screen(ScreenTime::BeforeChanges)
+                .in_words()
+                .contains("before the last changes in commit abc")
+        );
+    }
+
+    #[test]
     fn comments_read_like_a_numbered_list() {
         let comment = |text: &str, about| Comment {
             step: StepId("a".into()),
@@ -167,6 +222,8 @@ mod tests {
                 "It is cut off",
                 Subject::Screen {
                     command: "cargo run".into(),
+                    commit: None,
+                    when: ScreenTime::Current,
                     text: "Signed i".into(),
                     picture: Some("/tmp/1.png".into()),
                     written_in: Some("src/status.rs".into()),
