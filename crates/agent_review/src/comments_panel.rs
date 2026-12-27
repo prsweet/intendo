@@ -167,6 +167,7 @@ impl CommentsPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let id = comment.id;
+        let is_on_its_way = self.comments.read(cx).is_on_its_way(id);
         let about = about_in_words(comment, cx);
         let is_outdated = comment.is_outdated(cx);
         let guess = guessed(comment)
@@ -199,6 +200,7 @@ impl CommentsPanel {
             IconButton::new((name, number), icon)
                 .icon_size(IconSize::XSmall)
                 .tab_index(0_isize)
+                .disabled(is_on_its_way)
                 .aria_label(tip)
                 .tooltip(Tooltip::text(tip))
         };

@@ -62,11 +62,12 @@ There is no download yet, so build it:
 4. The list on the right says who gets what. **Show what they get** shows the exact words. Then press **Send**.
 
 You don't have to send small things: change the file yourself and save it. It becomes part of the branch, and the checks run again.
+A new file does too, once you have saved it.
 
 ## Where a merge goes
 
 Read the name on **Merge into …**. If you start from a saved local Git branch by name, the merge
-updates that branch. Your project may have a different branch open.
+updates that branch. If your project has a different branch open, that is said below the button.
 
 Stopping a plan leaves accepted changes in Git. To continue that work in your current branch, tell
 the project manager to start a new plan from the saved commit ID and say where you want it merged.

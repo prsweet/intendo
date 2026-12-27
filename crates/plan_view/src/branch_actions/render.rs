@@ -155,7 +155,8 @@ impl BranchActions {
     fn render_goes_elsewhere(&self, branch: &TreeBranch) -> Option<impl IntoElement + use<>> {
         let can_merge = is_ready(&branch.branch) && !branch.branch.only_looks();
         let place = branch.branch.place.as_ref().filter(|_| can_merge)?;
-        let text = Label::new(self.goes_elsewhere(place)?).size(LabelSize::Small);
+        let text = Label::new(self.goes_elsewhere(place)?);
+        let text = text.size(LabelSize::Small).color(Color::Warning);
         // It may take several lines.
         let text = div().min_w_0().child(text);
         Some(text.debug_selector(|| "goes-elsewhere".into()))
@@ -188,7 +189,7 @@ impl BranchActions {
                 this.update(cx, |this, cx| this.ask_or_decide(Decides::Merge, cx))
             };
             // The button to finish that is the strong one then.
-            if self.unfinished.is_empty() {
+            if self.unfinished(cx).is_nothing() {
                 let (button, sending) = (Decides::Merge, &self.sending);
                 primary("merge-branch", label, button, sending, merge, cx).into_any_element()
             } else {

@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use agent_hub_client::{Attempt, BranchState, Merging, ProjectState, Refusal, StepId, StepState};
-use agent_hub_store::{AgentHubStore, branch_terminal_labels, test_hub::TestHub};
+use agent_hub_store::{
+    AgentHubStore, Unfinished, UnfinishedWork, branch_terminal_labels, test_hub::TestHub,
+};
 use anyhow::anyhow;
 use gpui::{
     Bounds, KeyBinding, KeyUpEvent, Keystroke, Modifiers, PinchEvent, ScrollDelta, ScrollEvent,
@@ -679,8 +681,15 @@ fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
     as_toolbar(ToolbarOf::Changes, &mut test);
     assert!(!test.is_shown("review-branch"));
 
-    actions.update(test.cx, |actions, cx| {
-        actions.set_unfinished(vec!["2 comments are not sent yet.".into()], cx)
+    // Whoever writes them is in another window, maybe.
+    test.cx.update(|_, cx| {
+        let work = UnfinishedWork::global(cx);
+        let comments = Unfinished {
+            comments: 2,
+            files: 0,
+        };
+        let branch = BranchId("sessions".into());
+        work.update(cx, |work, cx| work.set(PlanId(4), &branch, comments, cx));
     });
     test.cx.run_until_parked();
     test.click("merge-branch");
@@ -690,23 +699,31 @@ fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn it_says_when_a_merge_does_not_reach_the_project(cx: &mut TestAppContext) {
-    let mut test = Test::of(Example::Ready, cx);
-    test.open("sessions");
-    let actions = test.view.read_with(test.cx, |view, _| {
-        let actions = view.detail.as_ref().unwrap().actions.clone();
-        actions.downcast::<BranchActions>().unwrap()
-    });
-    let is_said = |on: Option<&'static str>, test: &mut Test| {
-        actions.update(test.cx, |actions, cx| {
-            actions.set_project_is_on(on.map(Into::into), cx)
+async fn it_says_when_a_merge_does_not_reach_the_project(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (is_on, is_said) in [("main", false), ("cleanup", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join(".git");
+        for folder in ["objects", "refs"] {
+            std::fs::create_dir_all(git.join(folder)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{is_on}\n")).unwrap();
+
+        // The window shows another folder, as it does for the files of a branch.
+        let mut state = example_project(Example::Ready);
+        state.root = root.path().to_owned();
+        let mut test = Test::new(state, cx);
+        test.open("sessions");
+        let actions = test.view.read_with(test.cx, |view, _| {
+            let actions = view.detail.as_ref().unwrap().actions.clone();
+            actions.downcast::<BranchActions>().unwrap()
         });
+        test.cx
+            .condition(&actions, |actions, _| actions.project_is_on().is_some())
+            .await;
         test.cx.run_until_parked();
-        test.is_shown("goes-elsewhere")
-    };
-    assert!(!is_said(Some("main"), &mut test));
-    assert!(is_said(Some("cleanup"), &mut test));
-    assert!(!is_said(None, &mut test), "nothing is known");
+        assert_eq!(test.is_shown("goes-elsewhere"), is_said, "{is_on}");
+    }
 }
 
 #[gpui::test]

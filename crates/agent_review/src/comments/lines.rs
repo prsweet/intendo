@@ -1,5 +1,6 @@
 //! Which lines a comment is about, now and after they have moved.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -9,8 +10,20 @@ use editor::Editor;
 use gpui::{App, Entity};
 use language::{Buffer, BufferSnapshot, Point};
 use multi_buffer::{MultiBufferRow, ToPoint as _};
+use serde::{Deserialize, Serialize};
 
 use super::{Drafted, Place};
+
+/// How many lines are kept from each side of a comment.
+const SURROUNDINGS: usize = 2;
+
+/// The lines next to a comment. A file has many lines like `return false;`, and this tells
+/// one from another.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Surroundings {
+    above: Vec<String>,
+    below: Vec<String>,
+}
 
 /// Lines of a file that the user has chosen in an editor.
 #[derive(Clone)]
@@ -132,6 +145,19 @@ impl Drafted {
         about
     }
 
+    /// What is next to it by now.
+    pub(super) fn surroundings_now(&self, cx: &App) -> Surroundings {
+        match self.place() {
+            Some((buffer, range)) => {
+                let buffer = buffer.read(cx).snapshot();
+                let text = buffer.text();
+                let lines = text.split('\n').collect::<Vec<_>>();
+                Surroundings::of(&rows_of(&buffer, range), &lines)
+            }
+            None => self.surroundings.clone(),
+        }
+    }
+
     /// In the order of the files, and of the lines in each. What is about no line comes
     /// last.
     pub fn position(&self, cx: &App) -> (bool, PathBuf, u32) {
@@ -147,7 +173,8 @@ impl Drafted {
         };
         let found = buffer.and_then(|buffer| {
             let snapshot = buffer.read(cx).snapshot();
-            let rows = nearest(&snapshot.text(), code, first.saturating_sub(1))?;
+            let row = first.saturating_sub(1);
+            let rows = found_again(&snapshot.text(), code, row, &self.surroundings)?;
             Some(Place::Found(buffer.clone(), anchored(&snapshot, &rows)))
         });
         self.place = found.unwrap_or(Place::Gone);
@@ -173,26 +200,89 @@ fn text_of(buffer: &BufferSnapshot, rows: &Range<u32>) -> String {
         .collect()
 }
 
-/// The lines that read like `code`, as near as possible to where they were.
-fn nearest(text: &str, code: &str, row: u32) -> Option<Range<u32>> {
+impl Surroundings {
+    fn of(rows: &Range<u32>, lines: &[&str]) -> Self {
+        // A bracket is next to everything.
+        let says_something = |line: &&&str| line.chars().any(char::is_alphanumeric);
+        let some = |lines: &mut dyn Iterator<Item = &&str>| {
+            let lines = lines.filter(says_something).take(SURROUNDINGS);
+            lines.map(|line| line.trim().to_owned()).collect()
+        };
+        let above = lines.get(..rows.start as usize).unwrap_or_default();
+        let below = lines.get(rows.end as usize..).unwrap_or_default();
+        Self {
+            above: some(&mut above.iter().rev()),
+            below: some(&mut below.iter()),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.above.len() + self.below.len()
+    }
+
+    /// How many of these lines are still there.
+    fn kept_in(&self, other: &Self) -> usize {
+        let above = self.above.iter().filter(|line| other.above.contains(line));
+        let below = self.below.iter().filter(|line| other.below.contains(line));
+        above.count() + below.count()
+    }
+}
+
+/// The lines that read like `code` in the same surroundings, as near as possible to where
+/// they were. Not all of these have to be the same, as somebody may have worked there.
+fn found_again(
+    text: &str,
+    code: &str,
+    row: u32,
+    surroundings: &Surroundings,
+) -> Option<Range<u32>> {
     let lines = text.split('\n').collect::<Vec<_>>();
     let code = code.split('\n').collect::<Vec<_>>();
-    let found = lines.windows(code.len()).enumerate();
-    let found = found.filter(|(_, window)| *window == code);
-    let (start, _) = found.min_by_key(|(start, _)| start.abs_diff(row as usize))?;
-    Some(start as u32..(start + code.len()) as u32)
+    let same = lines.windows(code.len()).enumerate();
+    let same = same.filter(|(_, window)| *window == code);
+    let same = same.map(|(start, _)| {
+        let rows = start as u32..(start + code.len()) as u32;
+        let kept = surroundings.kept_in(&Surroundings::of(&rows, &lines));
+        (rows, kept)
+    });
+    let found = same.filter(|(_, kept)| kept * 2 >= surroundings.len());
+    let (rows, _) = found.min_by_key(|(rows, kept)| (Reverse(*kept), rows.start.abs_diff(row)))?;
+    Some(rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn next_to(rows: Range<u32>, text: &str) -> Surroundings {
+        Surroundings::of(&rows, &text.split('\n').collect::<Vec<_>>())
+    }
+
     #[test]
     fn lines_are_found_again_where_they_are_now() {
-        let text = "a\n}\nb\nc\n}\nd";
-        assert_eq!(nearest(text, "b\nc", 0), Some(2..4));
-        assert_eq!(nearest(text, "}", 1), Some(1..2));
-        assert_eq!(nearest(text, "}", 5), Some(4..5));
-        assert_eq!(nearest(text, "b\nd", 2), None);
+        let before = "a\nb\nc\nd";
+        let next_to_b = next_to(1..2, before);
+        assert_eq!(found_again(before, "b", 1, &next_to_b), Some(1..2));
+        assert_eq!(found_again("0\n0\na\nb\nc", "b", 1, &next_to_b), Some(3..4));
+        assert_eq!(found_again("a\nb\nother", "b", 1, &next_to_b), None);
+        assert_eq!(found_again("a\nc\nd", "b", 1, &next_to_b), None);
+        assert_eq!(
+            found_again("b", "b", 0, &Surroundings::default()),
+            Some(0..1)
+        );
+    }
+
+    #[test]
+    fn the_same_words_elsewhere_are_not_meant() {
+        let text = "fn paid() {\n    if late {\n        return false;\n    }\n    true\n}\n\n\
+                    fn sent() {\n    if lost {\n        return false;\n    }\n    found()\n}\n";
+        let code = "        return false;";
+        let in_paid = next_to(2..3, text);
+        assert_eq!(found_again(text, code, 2, &in_paid), Some(2..3));
+        // Somebody has written much above it.
+        let moved = format!("{}{text}", "use this;\n".repeat(20));
+        assert_eq!(found_again(&moved, code, 2, &in_paid), Some(22..23));
+        let changed = text.replacen("return false;", "return is_paid;", 1);
+        assert_eq!(found_again(&changed, code, 2, &in_paid), None);
     }
 }

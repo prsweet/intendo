@@ -33,19 +33,13 @@ impl BranchComments {
     ) -> CommentId {
         self.finish(cx);
         let id = self.next_id();
-        self.comments.push(Drafted {
-            id,
-            text: String::new(),
-            about: Subject::Screen {
-                command: seen.command,
-                text: seen.text.clone(),
-                picture: None,
-                written_in: None,
-            },
-            suggested: None,
-            chosen: None,
-            place: Place::Unknown,
-        });
+        let about = Subject::Screen {
+            command: seen.command,
+            text: seen.text.clone(),
+            picture: None,
+            written_in: None,
+        };
+        self.comments.push(Drafted::new(id, about, Place::Unknown));
         self.writing = Some(Writing {
             comment: id,
             editor: shown_in,
@@ -93,7 +87,8 @@ impl BranchComments {
         Some(its.repository_dir_abs_path.join(PICTURES))
     }
 
-    /// Whoever wrote the words that are on the screen is likely to be the one to ask.
+    /// Whoever wrote the words that are on the screen is likely to be the one to ask. If the
+    /// branch has none of them, only the user can know who it is.
     fn look_up_words(&self, id: CommentId, text: String, cx: &mut Context<Self>) {
         let (folder, since) = (self.folder.clone(), self.since.clone());
         cx.spawn(async move |this, cx| {
@@ -104,12 +99,14 @@ impl BranchComments {
                 None => None,
             };
             this.update(cx, |this, cx| {
-                let last = || {
-                    let step = this.branch(cx)?.last_writer()?.draft.id.clone();
-                    let reason = AuthorReason::WorkedLast;
-                    Some(Author { step, reason })
-                };
-                let author = author.or_else(last);
+                let author = author.or_else(|| {
+                    let mut writers = this.writers(cx);
+                    let only = writers.next().filter(|_| writers.next().is_none())?;
+                    Some(Author {
+                        step: only.draft.id.clone(),
+                        reason: AuthorReason::WorkedLast,
+                    })
+                });
                 if let Some(comment) = this.comment_mut(id) {
                     comment.suggested = author;
                     if let Subject::Screen { written_in, .. } = &mut comment.about {

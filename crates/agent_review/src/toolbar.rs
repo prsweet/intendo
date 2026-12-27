@@ -53,16 +53,15 @@ impl BranchToolbar {
         let shown = comments.read(cx);
         let (agents, plan) = (shown.agents().clone(), shown.plan);
         let branch = shown.branch.clone();
-        let (of, unfinished) = (self.of, unfinished(shown, cx));
+        let of = self.of;
         let actions = shown.step.is_none().then(|| {
             cx.new(|cx| {
                 let mut actions = BranchActions::new(agents, plan, branch, cx);
                 actions.show_as_toolbar(of, cx);
-                actions.set_unfinished(unfinished, cx);
                 actions
             })
         });
-        let mut subscriptions = vec![cx.observe(&comments, Self::comments_changed)];
+        let mut subscriptions = vec![cx.observe(&comments, |_, _, cx| cx.notify())];
         if let Some(actions) = &actions {
             subscriptions.push(cx.subscribe_in(actions, window, Self::handle));
         }
@@ -72,15 +71,6 @@ impl BranchToolbar {
             _subscriptions: subscriptions,
         });
         cx.emit(ToolbarItemEvent::ChangeLocation(self.location()));
-        cx.notify();
-    }
-
-    fn comments_changed(&mut self, comments: Entity<BranchComments>, cx: &mut Context<Self>) {
-        let unfinished = unfinished(comments.read(cx), cx);
-        let shown = self.shown.as_ref();
-        if let Some(actions) = shown.and_then(|shown| shown.actions.as_ref()) {
-            actions.update(cx, |actions, cx| actions.set_unfinished(unfinished, cx));
-        }
         cx.notify();
     }
 
@@ -216,19 +206,4 @@ fn why_read_only(branch: &Branch, comments: &BranchComments, cx: &App) -> Option
         }
         _ => None,
     }
-}
-
-/// What the user would lose if the branch were merged now.
-fn unfinished(comments: &BranchComments, cx: &App) -> Vec<SharedString> {
-    let unsent = match comments.written() {
-        0 => None,
-        1 => Some("1 comment is not sent yet.".into()),
-        count => Some(format!("{count} comments are not sent yet.").into()),
-    };
-    let unsaved = match comments.unsaved(cx).len() {
-        0 => None,
-        1 => Some("1 file is not saved yet.".into()),
-        count => Some(format!("{count} files are not saved yet.").into()),
-    };
-    unsent.into_iter().chain(unsaved).collect()
 }

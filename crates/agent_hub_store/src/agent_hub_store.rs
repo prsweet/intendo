@@ -5,6 +5,7 @@ mod branch_terminals;
 mod project_agents;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hub;
+mod unfinished;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ pub use branch_terminals::{
     runs,
 };
 pub use project_agents::{ProjectAgents, ProjectAgentsEvent};
+pub use unfinished::{Unfinished, UnfinishedWork};
 pub use words::{merging_in_words, need_in_words};
 
 /// The program that is the hub, and also the tools inside each agent. It ships

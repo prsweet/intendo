@@ -140,7 +140,8 @@ only told.
 - Every try at a step is kept as an `Attempt`: its commit, its agent and its conversation. Who wrote a line is what
   `git blame` says, looked up in those commits. No line numbers are kept, as they are wrong after the next change.
 - If that finds nobody, it is whoever changed the file, or else whoever wrote last. `AuthorReason` says which, so the
-  user sees when it is a guess, and can choose somebody else.
+  user sees when it is a guess, and can choose somebody else. For a picture whose words nobody in the branch wrote, the
+  user has to choose, unless only one agent has written anything there.
 - `Plan::goes_on_with` decides whether the agent goes on with its conversation, which is cheap only while it is short, or
   begins anew with the comments and its own change. The user sees which, and about what it takes.
 - Each time is a `Correction` with what was expected, what it used, how long it took, and how many comments the user had
@@ -149,8 +150,14 @@ only told.
   again before a merge.
 
 **The files of a branch** are a workspace like any other. `agent_review` finds the branch by the folder, so it doesn't
-matter how that was opened. Comments are kept by the editor until they are sent (`BranchComments`), and are still there
-after a restart. While agents work in the folder its files can be read and commented on, and not edited.
+matter how that was opened. While agents work in the folder its files can be read and commented on, and not edited.
+
+- Comments are kept by the editor until they are sent (`BranchComments`), and are still there after a restart. A comment
+  finds its lines again by the lines around them, as a file has many that read the same. If those are gone too, it says
+  that the code has changed.
+- A comment keeps its id until its words change (`Comment::id`), so one that is sent again after a crash arrives once.
+- What the user has begun in a branch and not sent or saved is known to every window (`UnfinishedWork`), as it can be
+  merged from another one.
 
 **A picture of a program** is drawn from the letters in its terminal (`agent_review::screen`) and not taken from the screen
 of the user. It needs no permission, and has nothing in it but that program. It is in the folder that git has for the branch:

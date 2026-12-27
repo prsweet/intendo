@@ -1,7 +1,8 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use agent_hub_client::{BranchState, ProjectState, StepId};
-use agent_hub_store::test_hub::TestHub;
+use agent_hub_store::{UnfinishedWork, test_hub::TestHub};
 use git::Oid;
 use git::blame::{Blame, BlameEntry};
 use git::repository::repo_path;
@@ -13,7 +14,7 @@ use settings::SettingsStore;
 use util::{path, rel_path::rel_path};
 
 use super::*;
-use crate::comments::{BranchComments, Opened};
+use crate::comments::{BranchComments, Opened, look_for_saved};
 use crate::open_branch::comments_in;
 
 const FOLDER: &str = path!("/intendo/sessions");
@@ -21,6 +22,7 @@ const BEFORE: &str = "one\nthree\nfour\n";
 const NOW: &str = "one\ntwo\nthree\nfour\n";
 
 struct Test<'a> {
+    fs: Arc<FakeFs>,
     workspace: Entity<Workspace>,
     agents: Entity<ProjectAgents>,
     hub: TestHub,
@@ -76,6 +78,8 @@ impl<'a> Test<'a> {
         let hub = cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
+            // Every test has a branch of the same name.
+            cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             intendo_modes::init(cx);
@@ -102,7 +106,7 @@ impl<'a> Test<'a> {
         );
         let blame = written_by(commit_of(0));
         fs.set_blame_for_repo(&git, vec![(repo_path("session.rs"), blame)]);
-        let project = Project::test(fs, [FOLDER.as_ref()], cx).await;
+        let project = Project::test(fs.clone(), [FOLDER.as_ref()], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         cx.simulate_resize(size(px(1400.), px(900.)));
@@ -114,6 +118,7 @@ impl<'a> Test<'a> {
         agents.update(cx, |agents, cx| agents.set_state(Some(ready_project()), cx));
         cx.run_until_parked();
         Self {
+            fs,
             workspace,
             agents,
             hub,
@@ -174,6 +179,38 @@ impl<'a> Test<'a> {
         let bounds = bounds.unwrap_or_else(|| panic!("{selector} is not shown"));
         self.cx.simulate_click(bounds.center(), Modifiers::none());
         self.cx.run_until_parked();
+    }
+
+    /// The comments on the same folder in the next Intendo.
+    fn opened_again(&mut self) -> Entity<BranchComments> {
+        self.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        self.cx.run_until_parked();
+        let project = self
+            .workspace
+            .read_with(self.cx, |it, _| it.project().clone());
+        let agents = self.agents.clone();
+        let again = self.cx.update(|_, cx| {
+            let opened = Opened::in_folder(FOLDER.as_ref(), agents.read(cx).plans()).unwrap();
+            cx.new(|cx| BranchComments::new(agents, opened, Path::new(FOLDER).into(), project, cx))
+        });
+        self.cx.run_until_parked();
+        again
+    }
+
+    fn send(&mut self, comments: &Entity<BranchComments>) {
+        comments.update(self.cx, |comments, cx| comments.send(cx));
+        self.cx.run_until_parked();
+    }
+
+    /// The ids of those that were sent since the last time.
+    fn sent_ids(&self) -> Vec<String> {
+        let calls = self.hub.take_calls().into_iter();
+        let comments = calls.flat_map(|(_, call)| call["comments"].as_array().unwrap().clone());
+        comments
+            .map(|it| it["id"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     /// Those that the agents get, as `(step, text, first line, moved)`.
@@ -280,12 +317,6 @@ async fn nothing_is_lost_when_it_can_not_be_sent_or_intendo_is_closed(cx: &mut T
 
     test.comment_on(&editor, 3..=3);
     test.cx.simulate_input("Half a sen");
-    test.cx
-        .executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    test.cx.run_until_parked();
-
-    // The same folder, as if it were opened by the next Intendo.
     editor.update_in(test.cx, |editor, window, cx| {
         editor.edit(
             [(language::Point::zero()..language::Point::zero(), "zero\n")],
@@ -293,15 +324,12 @@ async fn nothing_is_lost_when_it_can_not_be_sent_or_intendo_is_closed(cx: &mut T
         );
         window.focus(&editor.focus_handle(cx), cx);
     });
-    let project = test
-        .workspace
-        .read_with(test.cx, |it, _| it.project().clone());
-    let agents = test.agents.clone();
-    let again = test.cx.update(|_, cx| {
-        let opened = Opened::in_folder(FOLDER.as_ref(), agents.read(cx).plans()).unwrap();
-        cx.new(|cx| BranchComments::new(agents, opened, Path::new(FOLDER).into(), project, cx))
+    // More of the project was brought into the branch.
+    test.change(|state| {
+        let place = state.plans[0].branches[0].place.as_mut();
+        place.unwrap().started_from = "another".into();
     });
-    test.cx.run_until_parked();
+    let again = test.opened_again();
     let found = again.read_with(test.cx, |comments, cx| {
         let by_agent = comments.by_agent(cx);
         let comments = by_agent.iter().flat_map(|it| &it.comments);
@@ -338,6 +366,155 @@ async fn a_comment_says_so_when_its_code_has_changed(cx: &mut TestAppContext) {
     test.click("send-comments");
     let is_dirty = editor.read_with(test.cx, |it, cx| it.buffer().read(cx).is_dirty(cx));
     assert!(!is_dirty, "the agent gets to see the edit");
+}
+
+#[gpui::test]
+async fn what_is_being_written_is_sent_as_well(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    test.comment_on(&editor, 3..=3);
+    test.cx.simulate_input("And here");
+    test.cx.run_until_parked();
+    test.click("send-comments");
+    let texts = test.sent().into_iter().map(|(_, text, ..)| text);
+    assert_eq!(texts.collect::<Vec<_>>(), ["Say why", "And here"]);
+    assert!(!test.is_shown("comment-box"));
+}
+
+#[gpui::test]
+async fn a_comment_that_may_have_arrived_is_sent_as_the_same_one(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    test.hub.answer(|_| Err(anyhow!("nobody answered")));
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    test.click("send-comments");
+    let first = test.sent_ids();
+    assert!(!first[0].is_empty());
+
+    let again = test.opened_again();
+    test.send(&again);
+    assert_eq!(test.sent_ids(), first);
+
+    let id = again.read_with(test.cx, |it, cx| it.by_agent(cx)[0].ids()[0]);
+    again.update(test.cx, |it, cx| {
+        it.set_text(id, "Say it better".into(), cx)
+    });
+    test.send(&again);
+    let changed = test.sent_ids();
+    assert_ne!(changed, first, "it is not what was sent before");
+
+    // Until the answer is there, nobody knows which words the agent has.
+    again.update(test.cx, |it, cx| {
+        it.send(cx);
+        it.edit(id, cx.entity_id(), cx);
+        assert_eq!(it.written_in(cx.entity_id()), None);
+        it.remove(id, cx);
+        assert_eq!(it.written(), 1);
+    });
+}
+
+#[gpui::test]
+async fn a_new_file_goes_along_when_the_comments_are_sent(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let path = Path::new(FOLDER).join("new.rs");
+    test.fs.insert_file(&path, b"new\n".to_vec()).await;
+    test.cx.run_until_parked();
+    let is_in_git = |test: &Test| {
+        let git = Path::new(FOLDER).join(".git");
+        let known = test.fs.with_git_state(&git, false, |state| {
+            state.index_contents.contains_key(&repo_path("new.rs"))
+        });
+        known.unwrap()
+    };
+    let editor = test.open("new.rs").await;
+    let write = |test: &mut Test| {
+        editor.update(test.cx, |editor, cx| {
+            let start = language::Point::zero()..language::Point::zero();
+            editor.edit([(start, "really ")], cx);
+        });
+        test.cx.run_until_parked();
+    };
+    write(&mut test);
+    test.comment_on(&editor, 1..=1);
+    test.type_and_add("Use this");
+    assert!(!is_in_git(&test), "a program may have left it there");
+    test.click("send-comments");
+    assert_eq!(test.sent().len(), 1);
+    assert!(is_in_git(&test));
+}
+
+#[gpui::test]
+async fn a_new_file_that_is_saved_by_itself_is_in_the_branch(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let path = Path::new(FOLDER).join("new.rs");
+    test.fs.insert_file(&path, b"new\n".to_vec()).await;
+    test.cx.run_until_parked();
+    let editor = test.open("new.rs").await;
+    let saved = test.workspace.update(test.cx, |workspace, cx| {
+        let file = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
+        file.update(cx, |file, cx| file.edit([(0..0, "really ")], None, cx));
+        workspace
+            .project()
+            .update(cx, |project, cx| project.save_buffer(file, cx))
+    });
+    saved.await.unwrap();
+    test.cx.run_until_parked();
+    let git = Path::new(FOLDER).join(".git");
+    let known = test.fs.with_git_state(&git, false, |state| {
+        state.index_contents.contains_key(&repo_path("new.rs"))
+    });
+    assert!(known.unwrap());
+}
+
+#[gpui::test]
+async fn every_window_knows_what_is_not_sent_yet(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let (plan, branch) = test
+        .comments()
+        .read_with(test.cx, |it, _| (it.plan, it.branch.clone()));
+    let unfinished = |test: &mut Test| {
+        test.cx.update(|_, cx| {
+            let work = UnfinishedWork::global(cx);
+            let unfinished = work.read(cx).of(plan, &branch).unwrap();
+            (unfinished.comments, unfinished.files)
+        })
+    };
+    assert_eq!(unfinished(&mut test), (0, 0));
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    editor.update(test.cx, |editor, cx| {
+        editor.edit(
+            [(language::Point::zero()..language::Point::zero(), "0\n")],
+            cx,
+        );
+    });
+    test.cx.run_until_parked();
+    assert_eq!(unfinished(&mut test), (1, 1));
+
+    // The next Intendo, in which only the project itself is open.
+    test.opened_again();
+    let agents = test.agents.clone();
+    let forget = |test: &mut Test| {
+        test.cx.update(|_, cx| {
+            UnfinishedWork::global(cx).update(cx, |work, _| *work = Default::default())
+        })
+    };
+    forget(&mut test);
+    test.cx.update(|_, cx| look_for_saved(&agents, cx));
+    assert_eq!(unfinished(&mut test), (1, 0));
+
+    // Nobody will ever send them once the branch is closed.
+    test.agents.update(test.cx, |agents, cx| {
+        let mut state = agents.state().unwrap().clone();
+        state.plans[0].branches[0].state = BranchState::Dropped;
+        agents.set_state(Some(state), cx);
+    });
+    test.cx.update(|_, cx| look_for_saved(&agents, cx));
+    assert_eq!(unfinished(&mut test), (0, 0));
 }
 
 #[gpui::test]
@@ -411,7 +588,14 @@ async fn the_user_marks_what_they_mean_on_a_screen(cx: &mut TestAppContext) {
     assert!(test.is_shown("comment-1"));
     assert!(!test.is_shown("comment-box"));
 
-    // Nothing in the branch says who wrote that, so it is whoever worked last.
+    // Nothing in the branch says who wrote that, and two could have.
+    test.click("send-comments");
+    assert_eq!(test.hub.take_calls(), []);
+    test.comments().update(test.cx, |comments, cx| {
+        let ids = comments.by_agent(cx)[0].ids();
+        comments.give_to(&ids, &StepId("docs".into()), cx);
+    });
+    test.cx.run_until_parked();
     test.click("send-comments");
     let calls = test.hub.take_calls();
     let comment = &calls[0].1["comments"][0];

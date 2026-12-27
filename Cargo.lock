@@ -529,6 +529,7 @@ dependencies = [
  "db",
  "editor",
  "fs",
+ "futures 0.3.34",
  "git",
  "git_ui",
  "gpui",
@@ -550,6 +551,7 @@ dependencies = [
  "theme_settings",
  "ui",
  "util",
+ "uuid",
  "workspace",
 ]
 
@@ -13523,6 +13525,7 @@ dependencies = [
  "semver",
  "serde_json",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "ui",

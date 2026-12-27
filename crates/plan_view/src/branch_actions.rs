@@ -4,7 +4,9 @@ use agent_hub_client::{
     AgentStatus, Branch, BranchDecision, BranchId, BranchPlace, BranchState, DecideBranch, Merging,
     Plan, PlanId, RunCommand, SaveRunCommand,
 };
-use agent_hub_store::{BranchTerminal, ProjectAgents, branch_terminals, end_terminals};
+use agent_hub_store::{
+    BranchTerminal, ProjectAgents, Unfinished, UnfinishedWork, branch_terminals, end_terminals,
+};
 use gpui::{AnyView, DismissEvent, Entity, EventEmitter, Subscription, Task};
 use hc_terminal::HcTerminals;
 use markdown::Markdown;
@@ -30,8 +32,7 @@ pub struct BranchActions {
     sending: Sending<Decides>,
     page_content: Option<AnyView>,
     toolbar: Option<ToolbarOf>,
-    /// What the user has begun elsewhere and would lose with the branch.
-    unfinished: Vec<SharedString>,
+    unfinished: Entity<UnfinishedWork>,
     /// What the project has checked out, once it can be merged.
     project_is_on: Option<SharedString>,
     look_what_project_is_on: Task<()>,
@@ -87,8 +88,11 @@ impl BranchActions {
         branch: BranchId,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions =
-            vec![cx.observe(&project, |this: &mut Self, _, cx| this.project_changed(cx))];
+        let unfinished = UnfinishedWork::global(cx);
+        let mut subscriptions = vec![
+            cx.observe(&project, |this: &mut Self, _, cx| this.project_changed(cx)),
+            cx.observe(&unfinished, |_, _, cx| cx.notify()),
+        ];
         if let Some(terminals) = HcTerminals::try_global(cx) {
             subscriptions.push(cx.observe(&terminals, |this, _, cx| this.terminals_changed(cx)));
         }
@@ -105,7 +109,7 @@ impl BranchActions {
             sending: Sending::Idle,
             page_content: None,
             toolbar: None,
-            unfinished: Vec::new(),
+            unfinished,
             project_is_on: None,
             look_what_project_is_on: Task::ready(()),
             terminals: Vec::new(),
@@ -130,12 +134,10 @@ impl BranchActions {
         cx.notify();
     }
 
-    /// Each is a sentence for the user. They are asked before they merge without it.
-    pub fn set_unfinished(&mut self, unfinished: Vec<SharedString>, cx: &mut Context<Self>) {
-        if self.unfinished != unfinished {
-            self.unfinished = unfinished;
-            cx.notify();
-        }
+    /// The user is asked before they merge without it.
+    fn unfinished(&self, cx: &App) -> Unfinished {
+        let unfinished = self.unfinished.read(cx).of(self.plan, &self.branch);
+        unfinished.unwrap_or_default()
     }
 
     fn project_changed(&mut self, cx: &mut Context<Self>) {
@@ -166,24 +168,27 @@ impl BranchActions {
     }
 
     fn look_what_project_is_on(&mut self, cx: &mut Context<Self>) {
-        let folder = self.project.read(cx).directory().to_owned();
+        // Not the folder that the window shows, as that can be the one of the branch.
+        let Some(state) = self.project.read(cx).state() else {
+            return;
+        };
+        let folder = state.root.clone();
         let found = cx.background_spawn(async move { agent_changes::checked_out(&folder).await });
         self.look_what_project_is_on = cx.spawn(async move |this, cx| {
             let found = found.await.log_err().flatten();
-            this.update(cx, |this, cx| this.set_project_is_on(found, cx))
-                .log_err();
+            this.update(cx, |this, cx| {
+                if this.project_is_on != found {
+                    this.project_is_on = found;
+                    cx.notify();
+                }
+            })
+            .log_err();
         });
     }
 
-    pub(crate) fn set_project_is_on(
-        &mut self,
-        branch: Option<SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.project_is_on != branch {
-            self.project_is_on = branch;
-            cx.notify();
-        }
+    #[cfg(test)]
+    pub(crate) fn project_is_on(&self) -> Option<&SharedString> {
+        self.project_is_on.as_ref()
     }
 
     /// Said if a merge doesn't reach what the user has before them. A branch that began
@@ -274,7 +279,7 @@ impl BranchActions {
                     && (agent.status == AgentStatus::Working || agent.status.needs_user())
             })
             .count();
-        let unfinished = self.unfinished.iter().map(|it| it.to_string());
+        let unfinished = self.unfinished(cx).in_words().into_iter();
         let stops = stopped(at_work, self.terminals.len());
         let stops = unfinished.chain(stops).collect::<Vec<_>>();
         let decision = match button {

@@ -21,7 +21,7 @@ use workspace::{
     ItemHandle, MultiWorkspace, OpenMode, OpenOptions, Workspace, notifications::NotifyTaskExt as _,
 };
 
-use crate::comments::{BranchComments, CommentId, Opened};
+use crate::comments::{BranchComments, CommentId, Opened, keep_unfinished, look_for_saved};
 use crate::comments_panel::{CommentOnLines, CommentsPanel, SendComments, ToggleComments};
 use crate::in_editor;
 use crate::program_panel::{CommentOnProgram, ProgramPanel, ToggleProgram};
@@ -118,16 +118,26 @@ impl Finder {
         cx: &mut Context<Self>,
     ) {
         let Some(opened) = Opened::in_folder(folder, agents.read(cx).plans()) else {
+            look_for_saved(agents, cx);
             return;
         };
         self.workspace
-            .update(cx, |workspace, cx| {
-                if comments_in(workspace, cx).is_none() {
-                    show_as_branch(workspace, agents, opened, folder.clone(), window, cx);
+            .update(cx, |workspace, cx| match comments_in(workspace, cx) {
+                None => show_as_branch(workspace, agents, opened, folder.clone(), window, cx),
+                Some(comments) => {
+                    show_since(workspace, &opened, cx);
+                    comments.update(cx, |comments, cx| comments.begins_at(opened.since, cx));
                 }
             })
             .log_err();
     }
+}
+
+/// What the project had when the branch began is not new in it.
+fn show_since(workspace: &Workspace, opened: &Opened, cx: &mut Context<Workspace>) {
+    let git_store = workspace.project().read(cx).git_store().clone();
+    let since = SharedString::from(opened.since.clone());
+    git_store.update(cx, |git_store, cx| git_store.show_since(since, cx));
 }
 
 fn show_as_branch(
@@ -138,17 +148,15 @@ fn show_as_branch(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    show_since(workspace, &opened, cx);
     let project = workspace.project().clone();
-    let git_store = project.read(cx).git_store().clone();
-    let since = SharedString::from(opened.since.clone());
-    git_store.update(cx, |git_store, cx| git_store.show_since(since, cx));
-
     let comments = cx.new(|cx| BranchComments::new(agents.clone(), opened, folder, project, cx));
     let this = cx.weak_entity();
     let panel = cx.new(|cx| CommentsPanel::new(comments.clone(), this, cx));
     workspace.add_panel(panel, window, cx);
-    // What one step does can't be run apart from the rest.
+    // What one step does can't be run or merged apart from the rest.
     if comments.read(cx).step.is_none() {
+        keep_unfinished(&comments, cx);
         let this = cx.weak_entity();
         let panel = cx.new(|cx| ProgramPanel::new(comments.clone(), this, window, cx));
         workspace.add_panel(panel, window, cx);
@@ -163,11 +171,12 @@ fn show_as_branch(
     }
     cx.subscribe_in(&cx.entity(), window, {
         let comments = comments.clone();
-        move |workspace, _, event, window, cx| match event {
+        move |_, _, event, window, cx| match event {
             workspace::Event::ItemAdded { item } => attach(&**item, &comments, window, cx),
             workspace::Event::UserSavedItem { item, .. } => {
                 if let Some(item) = item.upgrade() {
-                    add_to_git(workspace, &*item, cx);
+                    let files = item.project_paths(cx);
+                    comments.update(cx, |comments, cx| comments.has_saved(files, cx));
                 }
             }
             _ => {}
@@ -175,15 +184,15 @@ fn show_as_branch(
     })
     .detach();
     // The list opens with the first comment, and stays as the user leaves it after that.
-    let mut before = comments.read(cx).written();
+    let mut before = comments.read(cx).added();
     cx.observe_in(&comments, window, move |workspace, comments, window, cx| {
-        let written = comments.read(cx).written();
-        if before == 0 && written > 0 {
+        let added = comments.read(cx).added();
+        if before == 0 && added > 0 {
             workspace.open_panel::<CommentsPanel>(window, cx);
             let this = cx.entity();
             window.defer(cx, move |window, cx| make_room(&this, window, cx));
         }
-        before = written;
+        before = added;
     })
     .detach();
     cx.notify();
@@ -202,28 +211,6 @@ fn attach(
     let is_elsewhere = file.is_some_and(|file| comments.read(cx).file_of(&file, cx).is_none());
     if !is_elsewhere {
         in_editor::attach(&editor, comments, window, cx);
-    }
-}
-
-/// A new file belongs to the branch once the user has saved it. What programs leave behind
-/// in the folder does not.
-fn add_to_git(workspace: &Workspace, item: &dyn ItemHandle, cx: &mut Context<Workspace>) {
-    let git_store = workspace.project().read(cx).git_store().clone();
-    for path in item.project_paths(cx) {
-        let entry = workspace.project().read(cx).entry_for_path(&path, cx);
-        if entry.is_none_or(|entry| entry.is_ignored) {
-            continue;
-        }
-        let found = git_store
-            .read(cx)
-            .repository_and_path_for_project_path(&path, cx);
-        if let Some((repository, path)) = found {
-            repository
-                .update(cx, |repository, cx| {
-                    repository.stage_entries(vec![path], cx)
-                })
-                .detach_and_log_err(cx);
-        }
     }
 }
 

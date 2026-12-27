@@ -1,33 +1,31 @@
 //! What the user has to say about a branch, until it is sent. It is kept on disk, so that
 //! nothing is lost when the window is closed in the middle of it.
 
+mod drafts;
 mod lines;
 mod screens;
+mod sending;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use agent_hub_client::{
-    Author, Branch, BranchId, BranchState, Comment, Plan, PlanId, SendComments, Step, StepId,
-    Subject, comments_in_words,
+    Author, Branch, BranchId, BranchState, Plan, PlanId, Step, StepId, Subject,
 };
 use agent_hub_store::ProjectAgents;
-use anyhow::Context as _;
 use collections::{HashMap, HashSet};
-use db::kvp::KeyValueStore;
-use gpui::{App, AppContext as _, Context, Entity, EntityId, SharedString, Subscription, Task};
+use gpui::{App, Context, Entity, EntityId, SharedString, Subscription, Task};
 use language::{Buffer, BufferEvent, BufferId};
-use project::Project;
+use project::{Project, ProjectPath};
 use serde::{Deserialize, Serialize};
 use util::ResultExt as _;
 
+pub(crate) use drafts::look_for_saved;
 pub(crate) use lines::Chosen;
+use lines::Surroundings;
 pub(crate) use screens::Seen;
-
-/// Typing would write to disk with every key otherwise.
-const SAVE_DELAY: Duration = Duration::from_millis(100);
+pub(crate) use sending::keep_unfinished;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct CommentId(usize);
@@ -42,6 +40,10 @@ pub(crate) struct Drafted {
     pub suggested: Option<Author>,
     /// Who the user gave it to instead.
     pub chosen: Option<StepId>,
+    /// See [`agent_hub_client::Comment::id`]. `None` until it is sent, and again once the
+    /// user has changed it.
+    sent_as: Option<String>,
+    surroundings: Surroundings,
     #[serde(skip)]
     place: Place,
 }
@@ -95,6 +97,8 @@ pub(crate) struct BranchComments {
     writing: Option<Writing>,
     sending: Sending,
     save: Option<Task<()>>,
+    /// What the user has saved and git may not know yet.
+    new_files: HashSet<ProjectPath>,
     buffers: HashMap<BufferId, Subscription>,
     _subscription: Subscription,
 }
@@ -122,6 +126,7 @@ impl BranchComments {
             writing: None,
             sending: Sending::Idle,
             save: None,
+            new_files: HashSet::default(),
             buffers: HashMap::default(),
             _subscription: subscription,
         };
@@ -139,6 +144,14 @@ impl BranchComments {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// It is another commit once more of the project was brought into the branch.
+    pub fn begins_at(&mut self, since: String, cx: &mut Context<Self>) {
+        if self.since != since {
+            self.since = since;
+            cx.notify();
+        }
     }
 
     pub fn plan<'a>(&self, cx: &'a App) -> Option<&'a Plan> {
@@ -207,19 +220,25 @@ impl BranchComments {
         by_agent.filter(|it| !it.comments.is_empty()).collect()
     }
 
+    /// Also the one that is being written now: what the user has typed is meant to be sent.
     fn is_written(&self, comment: &Drafted) -> bool {
-        let is_open = self.writing.as_ref();
-        match is_open.filter(|it| it.comment == comment.id) {
-            // It keeps its place and its number while it is changed.
-            Some(writing) => writing.previous.is_some(),
-            None => !comment.text.trim().is_empty(),
-        }
+        let writing = self.writing.as_ref();
+        // It keeps its place and its number while it is changed.
+        let is_changed =
+            writing.is_some_and(|it| it.comment == comment.id && it.previous.is_some());
+        is_changed || !comment.text.trim().is_empty()
     }
 
     /// How many could be sent.
     pub fn written(&self) -> usize {
         let comments = self.comments.iter();
         comments.filter(|it| self.is_written(it)).count()
+    }
+
+    /// Without the one that is being written.
+    pub fn added(&self) -> usize {
+        let comments = self.comments.iter().filter(|it| self.is_written(it));
+        comments.filter(|it| !self.is_new(it.id)).count()
     }
 
     /// The comment that is being written in this editor.
@@ -241,14 +260,7 @@ impl BranchComments {
         self.finish(cx);
         let id = self.next_id();
         let (about, place) = chosen.described(file, cx);
-        self.comments.push(Drafted {
-            id,
-            text: String::new(),
-            about,
-            suggested: None,
-            chosen: None,
-            place,
-        });
+        self.comments.push(Drafted::new(id, about, place));
         self.writing = Some(Writing {
             comment: id,
             editor,
@@ -260,6 +272,9 @@ impl BranchComments {
     }
 
     pub fn edit(&mut self, id: CommentId, editor: EntityId, cx: &mut Context<Self>) {
+        if self.is_on_its_way(id) {
+            return;
+        }
         self.finish(cx);
         let Some(comment) = self.comment(id) else {
             return;
@@ -307,100 +322,29 @@ impl BranchComments {
             && comment.text != text
         {
             comment.text = text;
+            comment.sent_as = None;
             self.changed(cx);
         }
     }
 
     pub fn give_to(&mut self, ids: &[CommentId], step: &StepId, cx: &mut Context<Self>) {
-        for comment in self.comments.iter_mut().filter(|it| ids.contains(&it.id)) {
-            comment.chosen = Some(step.clone());
+        for id in ids {
+            if self.is_on_its_way(*id) {
+                continue;
+            }
+            if let Some(comment) = self.comment_mut(*id) {
+                comment.chosen = Some(step.clone());
+                comment.sent_as = None;
+            }
         }
         self.changed(cx);
     }
 
     pub fn remove(&mut self, id: CommentId, cx: &mut Context<Self>) {
-        self.comments.retain(|comment| comment.id != id);
-        self.changed(cx);
-    }
-
-    pub fn sending(&self) -> &Sending {
-        &self.sending
-    }
-
-    /// Why nothing can be sent now, for the user.
-    pub fn cannot_send(&self, cx: &App) -> Option<&'static str> {
-        let branch = self.branch(cx);
-        let has_nobody = || self.by_agent(cx).iter().any(|it| it.step.is_none());
-        match branch {
-            None => Some("Nothing is known about this branch right now."),
-            Some(branch) if branch.state.is_over() => Some("This branch is closed."),
-            Some(branch) if branch.is_merging() => Some("The branch is being merged."),
-            Some(_) if has_nobody() => Some("Choose who gets each comment."),
-            Some(_) => None,
+        if !self.is_on_its_way(id) {
+            self.comments.retain(|comment| comment.id != id);
+            self.changed(cx);
         }
-    }
-
-    /// The files of the branch that the user has edited and not saved.
-    pub fn unsaved(&self, cx: &App) -> HashSet<Entity<Buffer>> {
-        let files = self.project.read(cx).opened_buffers(cx).into_iter();
-        let edited = files.filter(|file| file.read(cx).is_dirty());
-        edited
-            .filter(|file| self.file_of(file, cx).is_some())
-            .collect()
-    }
-
-    pub fn send(&mut self, cx: &mut Context<Self>) {
-        if self.sending == Sending::Sent || self.cannot_send(cx).is_some() {
-            return;
-        }
-        // One that is new and not added yet stays open.
-        if self
-            .writing
-            .as_ref()
-            .is_some_and(|it| it.previous.is_some())
-        {
-            self.finish(cx);
-        }
-        let for_all = self.by_agent(cx);
-        let sent = for_all.iter().flat_map(|it| it.for_the_agent(cx));
-        let (ids, comments): (HashSet<_>, Vec<_>) = sent.unzip();
-        if comments.is_empty() {
-            return;
-        }
-        let call = SendComments {
-            plan: self.plan,
-            branch: self.branch.clone(),
-            comments,
-        };
-        // The agents go on from what the user sees, also where it is not saved yet.
-        let unsaved = self.unsaved(cx);
-        let saved = self
-            .project
-            .update(cx, |project, cx| project.save_buffers(unsaved, cx));
-        self.sending = Sending::Sent;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let reply = match saved.await.context("saving your edits") {
-                Ok(()) => cx.update(|cx| agent_hub_store::call(call, cx)).await,
-                Err(error) => Err(error),
-            };
-            this.update(cx, |this, cx| {
-                match reply {
-                    Ok(_) => {
-                        this.sending = Sending::Idle;
-                        this.comments.retain(|comment| !ids.contains(&comment.id));
-                        this.changed(cx);
-                    }
-                    // They stay until somebody has them.
-                    Err(error) => {
-                        this.sending = Sending::Failed(format!("{error:#}").into());
-                        cx.notify();
-                    }
-                };
-            })
-            .log_err();
-        })
-        .detach();
     }
 
     fn next_id(&mut self) -> CommentId {
@@ -485,87 +429,20 @@ impl BranchComments {
             })
         });
     }
+}
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        self.save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_DELAY).await;
-            let save = this.update(cx, |this, cx| this.write_down(cx));
-            if let Some(save) = save.log_err() {
-                save.await.log_err();
-            }
-        }));
-    }
-
-    /// A branch that begins at another commit in the same folder is another one.
-    fn saved_as(&self) -> String {
-        format!("comments on {} since {}", self.folder.display(), self.since)
-    }
-
-    fn write_down(&mut self, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
-        let comments = self.comments.iter();
-        let comments = comments.filter(|comment| !comment.text.trim().is_empty());
-        let comments = comments.map(|comment| Drafted {
-            about: comment.as_it_is_now(cx),
-            ..comment.clone()
-        });
-        let saved = serde_json::to_string(&comments.collect::<Vec<_>>());
-        let (store, key) = (KeyValueStore::global(cx), self.saved_as());
-        let is_empty = self.comments.is_empty();
-        cx.background_spawn(async move {
-            match is_empty {
-                true => store.delete_kvp(key).await,
-                false => store.write_kvp(key, saved?).await,
-            }
-        })
-    }
-
-    fn read_saved(&mut self, cx: &mut Context<Self>) {
-        let saved = KeyValueStore::global(cx).read_kvp(&self.saved_as());
-        let Some(saved) = saved.log_err().flatten() else {
-            return;
-        };
-        let comments = serde_json::from_str::<Vec<Drafted>>(&saved).log_err();
-        self.comments = comments.unwrap_or_default();
-        let mut files = HashSet::default();
-        for index in 0..self.comments.len() {
-            let id = self.next_id();
-            let comment = &mut self.comments[index];
-            comment.id = id;
-            if let Subject::Lines { file, .. } = &comment.about {
-                files.insert(file.clone());
-            }
+impl Drafted {
+    fn new(id: CommentId, about: Subject, place: Place) -> Self {
+        Self {
+            id,
+            text: String::new(),
+            about,
+            suggested: None,
+            chosen: None,
+            sent_as: None,
+            surroundings: Surroundings::default(),
+            place,
         }
-        for file in files {
-            self.find_again(file, cx);
-        }
-    }
-
-    fn find_again(&self, file: PathBuf, cx: &mut Context<Self>) {
-        let path = self.folder.join(&file);
-        let opened = self.project.update(cx, |project, cx| {
-            let path = project.find_project_path(&path, cx)?;
-            Some(project.open_buffer(path, cx))
-        });
-        cx.spawn(async move |this, cx| {
-            let buffer = match opened {
-                Some(opened) => opened.await.log_err(),
-                None => None,
-            };
-            this.update(cx, |this, cx| {
-                if let Some(buffer) = &buffer {
-                    this.follow(buffer, cx);
-                }
-                for comment in &mut this.comments {
-                    if matches!(&comment.about, Subject::Lines { file: its, .. } if *its == file) {
-                        comment.find(buffer.as_ref(), cx);
-                    }
-                }
-                cx.notify();
-            })
-            .log_err();
-        })
-        .detach();
     }
 }
 
@@ -598,37 +475,5 @@ impl Opened {
                 })
             })
         })
-    }
-}
-
-impl ForOne<'_> {
-    pub fn ids(&self) -> Vec<CommentId> {
-        self.comments
-            .iter()
-            .map(|(_, comment)| comment.id)
-            .collect()
-    }
-
-    /// Word for word what the agent reads about them.
-    pub fn letter(&self, cx: &App) -> String {
-        let comments = self.for_the_agent(cx).map(|(_, comment)| comment);
-        comments_in_words(&comments.collect::<Vec<_>>())
-    }
-
-    fn for_the_agent<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (CommentId, Comment)> + 'a {
-        let step = self.step.map(|step| step.draft.id.clone());
-        let comments = step.map(|step| {
-            self.comments.iter().map(move |(_, comment)| {
-                let suggested = comment.suggested.as_ref().map(|it| &it.step);
-                let for_the_agent = Comment {
-                    step: step.clone(),
-                    text: comment.text.trim().to_owned(),
-                    about: comment.as_it_is_now(cx),
-                    is_moved: suggested != Some(&step),
-                };
-                (comment.id, for_the_agent)
-            })
-        });
-        comments.into_iter().flatten()
     }
 }
