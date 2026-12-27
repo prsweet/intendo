@@ -254,16 +254,17 @@ impl Core {
                  one sentence, or keep only what others would get wrong without it"
             );
         }
-        let fact = match remember.is_decided && !fact.is_empty() {
-            true => agent_files::decided(&fact, &super::history::day(now_ms)),
-            false => fact,
+        let fact = agent_files::undecided(&fact);
+        let fact = match remember.users_words.trim() {
+            words if fact.is_empty() || words.is_empty() => fact.to_owned(),
+            words => agent_files::decided(fact, &super::history::day(now_ms), words),
         };
         if remember.about != About::Branch {
             return Ok(fact);
         }
         let seat = match caller {
             Caller::Agent(address) => self.plan_of_seat(address),
-            Caller::Editor | Caller::Assistant(..) => None,
+            Caller::Editor | Caller::Assistant { .. } => None,
         };
         let leads = matches!(seat, Some((_, Seat::BranchManager { .. })));
         let Some((plan, Seat::BranchManager { branch, .. } | Seat::Employee { branch, .. })) = seat

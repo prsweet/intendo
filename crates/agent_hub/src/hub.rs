@@ -412,7 +412,9 @@ impl Hub {
 
     fn leave_if_idle(&mut self) {
         let now_ms = now_ms();
-        if !self.clients.is_empty() || self.core.is_needed() || !self.core.is_all_saved() {
+        // Without Herdr nothing goes on. What is open is saved, and the next hub takes it up.
+        let is_needed = self.herdr.is_some() && self.core.is_needed();
+        if !self.clients.is_empty() || is_needed || !self.core.is_all_saved() {
             self.idle_since_ms = now_ms;
         } else if now_ms >= self.idle_since_ms + IDLE_LIMIT_MS {
             log::info!("nobody needs the hub any more");

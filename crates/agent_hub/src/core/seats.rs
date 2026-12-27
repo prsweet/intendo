@@ -115,7 +115,7 @@ impl Core {
         let role = match caller {
             Caller::Editor => return Ok(()),
             Caller::Agent(address) => self.role_of(address),
-            Caller::Assistant(..) => None,
+            Caller::Assistant { .. } => None,
         };
         let tools = if self.adopted_manager(caller) {
             agent_hub_client::adopted_tools()

@@ -85,8 +85,8 @@ fn recall(role: Role, name: &str) {
         assert_eq!(before.matches(fact).count(), 1, "{before}");
     }
     world.say(&address, concat!(
-        "> call remember {\"fact\":\"\",\"instead_of\":\"Try Tuesday\",\"about\":\"yourself\",\"decided_by_user\":false}\n",
-        "> call remember {\"fact\":\"Use blue\",\"instead_of\":\"Use green\",\"about\":\"project\",\"decided_by_user\":true}\n",
+        "> call remember {\"fact\":\"\",\"instead_of\":\"Try Tuesday\",\"about\":\"yourself\",\"users_words\":\"none\"}\n",
+        "> call remember {\"fact\":\"Use blue\",\"instead_of\":\"Use green\",\"about\":\"project\",\"users_words\":\"blue\"}\n",
         "> call my_work",
     ));
     let after = world.wait("the second recall", |world| {
@@ -124,7 +124,7 @@ fn an_outside_chat_shares_what_is_known_and_nothing_of_a_saved_agents_own() {
     let world = World::new();
     let project = world.core.folder("home/projects/shop");
     let private = world.core.folder("home/projects/shop/agents/writer");
-    let decided = "- Use green (decided by the user, 2026-12-27)\n";
+    let decided = "- Use green (decided by the user, 2026-12-27: \"green\")\n";
     std::fs::write(project.join("memory.md"), decided).unwrap();
     std::fs::write(private.join("memory.md"), "- Try Tuesday\n").unwrap();
     let mut outside = McpClient::start(world.core.program(&world.project));
@@ -133,7 +133,8 @@ fn an_outside_chat_shares_what_is_known_and_nothing_of_a_saved_agents_own() {
     assert!(known.contains(decided.trim()), "{known}");
     assert!(!known.contains("Tuesday"), "{known}");
 
-    let fact = json!({ "fact": "Use blue", "instead_of": "Use green", "decided_by_user": true });
+    let fact =
+        json!({ "fact": "Use blue", "instead_of": "Use green", "users_words": "blue, please" });
     let (answer, is_error) = outside.call_tool("remember", fact);
     assert!(!is_error, "{answer}");
     let kept = std::fs::read_to_string(project.join("memory.md")).unwrap();
@@ -143,7 +144,7 @@ fn an_outside_chat_shares_what_is_known_and_nothing_of_a_saved_agents_own() {
     );
     assert_eq!(kept.lines().count(), 1, "{kept}");
 
-    let private = json!({ "fact": "Mine", "about": "yourself", "decided_by_user": false });
+    let private = json!({ "fact": "Mine", "about": "yourself", "users_words": "none" });
     let (answer, is_error) = outside.call_tool("remember", private);
     assert!(is_error, "{answer}");
 }

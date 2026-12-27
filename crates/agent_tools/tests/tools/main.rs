@@ -196,7 +196,7 @@ fn whatever_scope_a_role_is_offered_for_a_fact_is_taken() {
         assert_eq!(about["enum"], json!(expected), "{role:?}");
         for scope in expected {
             let fact = json!({
-                "fact": "Tests are slow", "about": scope, "decided_by_user": false,
+                "fact": "Tests are slow", "about": scope, "users_words": "none",
             });
             let (answer, is_error) = agent.call_tool(Tool::Remember.name(), fact);
             assert!(!is_error, "{role:?}: {answer}");

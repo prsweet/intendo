@@ -12,6 +12,30 @@ impl World {
 }
 
 #[test]
+fn a_new_chat_learns_what_finished_work_was_checked_with() {
+    let (mut world, _) = approved(
+        false,
+        vec![
+            writes("api", Some("just build && just test api")),
+            writes("ui", Some("just build && just lint")),
+            writes("docs", Some("just build && just docs")),
+        ],
+    );
+    let recent = |world: &mut World| {
+        let project = world.core.project_state(Path::new(ROOT)).project;
+        world.core.recent_work(&project).unwrap()
+    };
+    world.finish("pr-1-api", "Done", None).unwrap();
+    assert!(!recent(&mut world).contains("Finished work"));
+    world.finish("pr-1-ui", "Done", None).unwrap();
+    let known = recent(&mut world);
+    assert!(
+        known.contains("Finished work was checked with: `just build` (2 jobs)\n"),
+        "{known}"
+    );
+}
+
+#[test]
 fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
     let (mut world, plan) = approved(false, vec![writes("api", Some("cargo test"))]);
     world
@@ -356,7 +380,7 @@ fn a_new_chat_learns_that_the_user_decided_it_and_what_they_asked_for() {
     let commit = plan.branches[0].steps[0].commit().unwrap().to_owned();
     let facts = "\
 - Mail goes out at night\n\
-- Every greeting is lower case and has no exclamation mark (decided by the user, 2026-12-27)\n\
+- Every greeting is lower case and has no exclamation mark (decided by the user, 2026-12-27: \"no shouting\")\n\
 - The lower tests are slow";
     let ask = |request: History, evidence| world.core.history(project, &request, evidence, facts);
     let line = History::Line {
@@ -374,7 +398,7 @@ fn a_new_chat_learns_that_the_user_decided_it_and_what_they_asked_for() {
         "{answer}"
     );
     assert!(
-        answer.contains("(decided by the user, 2026-12-27)"),
+        answer.contains("(decided by the user, 2026-12-27: \"no shouting\")"),
         "{answer}"
     );
     assert!(

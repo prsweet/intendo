@@ -26,7 +26,7 @@ pub fn variable(name: &str) -> Option<String> {
 /// Who calls, from what surrounds this program.
 pub fn caller(client_name: &str) -> Result<ClientKind> {
     if let Some(terminal) = variable("HC_TERMINAL_ID")
-        && (variable(ROLE_VARIABLE).is_some() || is_in(&terminal))
+        && (variable(ROLE_VARIABLE).is_some() || was_in_terminal() || is_in(&terminal))
     {
         return Ok(ClientKind::AgentTools { terminal });
     }
@@ -34,6 +34,14 @@ pub fn caller(client_name: &str) -> Result<ClientKind> {
         name: client_name.to_owned(),
         directory: std::env::current_dir().context("finding the current folder")?,
     })
+}
+
+/// Told to the newer version that takes the place of this program, which keeps its number.
+/// Herdr can be replaced at the same moment, and could not be asked.
+pub const IN_TERMINAL: &str = "INTENDO_IN_TERMINAL";
+
+fn was_in_terminal() -> bool {
+    variable(IN_TERMINAL) == Some(std::process::id().to_string())
 }
 
 /// Whether this program runs in that terminal. The variable alone doesn't say so for a chat

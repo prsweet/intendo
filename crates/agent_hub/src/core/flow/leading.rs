@@ -14,7 +14,7 @@ fn request(world: &mut World, caller: &Caller) -> u64 {
     assert!(
         world
             .core
-            .lead_project(caller, None, None, world.now_ms)
+            .lead_project(caller, None, world.now_ms)
             .unwrap()
             .is_some()
     );
@@ -38,7 +38,7 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     assert!(
         world
             .core
-            .lead_project(&first, None, None, world.now_ms)
+            .lead_project(&first, None, world.now_ms)
             .unwrap()
             .is_none()
     );
@@ -71,10 +71,7 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
 fn a_refusal_expiry_or_a_different_manager_leaves_the_chat_alone() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world
-        .core
-        .lead_project(&first, None, None, world.now_ms)
-        .unwrap();
+    world.core.lead_project(&first, None, world.now_ms).unwrap();
     let second = chat(&mut world, "second");
     let third = chat(&mut world, "third");
     let id = request(&mut world, &second);
@@ -115,14 +112,11 @@ fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
     assert!(
         world
             .core
-            .lead_project(&writer, None, None, world.now_ms)
+            .lead_project(&writer, None, world.now_ms)
             .is_err()
     );
     let first = Caller::Agent(USER_AGENT.into());
-    world
-        .core
-        .lead_project(&first, None, None, world.now_ms)
-        .unwrap();
+    world.core.lead_project(&first, None, world.now_ms).unwrap();
     world
         .core
         .terminal_updated(USER_AGENT, world.now_ms, |r| r.created_ms += 1);
@@ -133,10 +127,7 @@ fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
 fn a_cli_known_only_through_mcp_can_ask_without_being_typed_into() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world
-        .core
-        .lead_project(&first, None, None, world.now_ms)
-        .unwrap();
+    world.core.lead_project(&first, None, world.now_ms).unwrap();
     let second = chat(&mut world, "unknown");
     world
         .core
@@ -164,10 +155,7 @@ fn only_the_user_ends_a_chat_that_has_led() {
     world.core.terminal_updated(USER_AGENT, world.now_ms, |r| {
         r.parent = Some("second".into())
     });
-    world
-        .core
-        .lead_project(&first, None, None, world.now_ms)
-        .unwrap();
+    world.core.lead_project(&first, None, world.now_ms).unwrap();
     let name = world.core.terminals[USER_AGENT].party().name;
     assert!(world.core.stop(&second, &name).is_err());
     assert!(!world.core.terminals[USER_AGENT].is_ending);
@@ -188,7 +176,19 @@ fn display(world: &mut World, address: &str, title: &str) {
 }
 
 fn service() -> Caller {
-    Caller::Assistant("OpenCode".into(), ROOT.into())
+    outside("OpenCode", None)
+}
+
+fn from_chat(name: &str) -> Caller {
+    outside("OpenCode", Some(name))
+}
+
+fn outside(cli: &str, chat: Option<&str>) -> Caller {
+    Caller::Assistant {
+        name: cli.into(),
+        directory: ROOT.into(),
+        chat: chat.map(conversation),
+    }
 }
 
 fn conversation(name: &str) -> agent_hub_client::Chat {
@@ -201,7 +201,7 @@ fn conversation(name: &str) -> agent_hub_client::Chat {
 fn lead(world: &mut World, choice: Option<&str>) -> String {
     world
         .core
-        .lead_project(&service(), Some(conversation("one")), choice, world.now_ms)
+        .lead_project(&from_chat("one"), choice, world.now_ms)
         .unwrap()
         .unwrap()
 }
@@ -280,19 +280,57 @@ fn a_single_display_still_needs_a_yes_and_belongs_to_that_chat_alone() {
     assert_eq!(world.core.seat_of("t2"), None);
     allow(&mut world, "t2");
     world.replace_hub();
-    let identity = |world: &mut World, chat: Option<&agent_hub_client::Chat>| {
-        world.core.caller_of_chat(service(), chat)
-    };
-    assert_eq!(
-        identity(&mut world, Some(&conversation("one"))),
-        Caller::Agent("t2".into())
-    );
-    assert_eq!(identity(&mut world, Some(&conversation("two"))), service());
-    assert_eq!(identity(&mut world, None), service());
+    assert_eq!(identity(&mut world, "one"), Caller::Agent("t2".into()));
+    assert_eq!(identity(&mut world, "two"), from_chat("two"));
+    assert_eq!(world.core.caller_of_chat(service(), None), service());
     world
         .core
         .terminal_updated("t2", world.now_ms, |r| r.created_ms += 1);
-    assert_eq!(identity(&mut world, Some(&conversation("one"))), service());
+    assert_eq!(identity(&mut world, "one"), from_chat("one"));
+}
+
+fn identity(world: &mut World, name: &str) -> Caller {
+    world
+        .core
+        .caller_of_chat(service(), Some(conversation(name)))
+}
+
+#[test]
+fn a_chat_replaces_and_changes_only_what_it_proposed_itself() {
+    let mut world = World::new();
+    let propose = |world: &mut World, name: &str| {
+        let proposal = ProposePlan {
+            title: name.into(),
+            asked: String::new(),
+            why_team: String::new(),
+            branches: vec![branch("pr-1", false, vec![writes("api", None)])],
+        };
+        let plan = world.core.propose(&from_chat(name), proposal, world.now_ms);
+        plan.unwrap().id
+    };
+    let first = propose(&mut world, "one");
+    let other = propose(&mut world, "two");
+    let state = |world: &World, id| world.core.plan(id).unwrap().state.clone();
+    assert_eq!(state(&world, first), PlanState::Proposed);
+    let again = propose(&mut world, "one");
+    assert_eq!(state(&world, first), PlanState::Cancelled);
+    assert_eq!(state(&world, other), PlanState::Proposed);
+
+    world.approve(again);
+    let change = |world: &mut World, name: &str| {
+        let change = ChangePlan {
+            id: again,
+            asked: String::new(),
+            why: "It is not needed".into(),
+            branches: vec![branch("pr-1", false, vec![writes("web", None)])],
+        };
+        world
+            .core
+            .change_plan(&from_chat(name), change, world.now_ms)
+            .is_ok()
+    };
+    assert!(!change(&mut world, "two"));
+    assert!(change(&mut world, "one"));
 }
 
 fn allow(world: &mut World, address: &str) {
@@ -312,13 +350,11 @@ fn a_terminal_with_tools_of_its_own_speaks_for_itself() {
     display(&mut world, "t2", "Cases");
     lead(&mut world, None);
     allow(&mut world, "t2");
-    let chat = conversation("one");
-    let identity = |world: &mut World| world.core.caller_of_chat(service(), Some(&chat));
-    assert_eq!(identity(&mut world), Caller::Agent("t2".into()));
+    assert_eq!(identity(&mut world, "one"), Caller::Agent("t2".into()));
 
     world.core.speaks_for_itself("t2");
     world.core.tools_connected("t2", world.now_ms);
-    assert_eq!(identity(&mut world), service());
+    assert_eq!(identity(&mut world, "one"), from_chat("one"));
     assert!(world.core.adopted_manager(&Caller::Agent("t2".into())));
     assert!(lead(&mut world, None).contains("resume this conversation"));
     assert!(lead(&mut world, Some("t2")).contains("resume this conversation"));
@@ -331,11 +367,10 @@ fn an_expired_service_cannot_take_the_lead_on_a_late_yes() {
     world.core.terminal_updated("t2", world.now_ms, |r| {
         r.foreground.as_mut().unwrap().name = "codex".into()
     });
-    let caller = Caller::Assistant("codex-mcp-client".into(), ROOT.into());
-    let chat = conversation("thread");
+    let caller = outside("codex-mcp-client", Some("thread"));
     world
         .core
-        .lead_project(&caller, Some(chat), None, world.now_ms)
+        .lead_project(&caller, None, world.now_ms)
         .unwrap();
     let id = card(&mut world, "t2").id;
     world.core.service_left("first", world.now_ms);

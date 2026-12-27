@@ -249,15 +249,19 @@ impl Tools {
         fact: String,
         instead_of: Option<String>,
         about: Option<About>,
-        is_decided: bool,
+        users_words: String,
     ) -> Result<String> {
         let about = about.unwrap_or_default();
         let is_only_taken_back = fact.trim().is_empty();
+        let users_words = match users_words.trim() {
+            words if words.eq_ignore_ascii_case("none") => String::new(),
+            words => words.to_owned(),
+        };
         self.hub.call(Remember {
             fact,
             instead_of,
             about,
-            is_decided,
+            users_words,
         })?;
         Ok(match about {
             _ if is_only_taken_back => "Nobody who starts from now on is told that any more.",

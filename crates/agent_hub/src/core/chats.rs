@@ -1,11 +1,11 @@
 //! A terminal confirmed by the user belongs to one conversation of one tool server.
 
-use agent_hub_client::{Chat, ChatTerminal};
+use agent_hub_client::{Chat, ChatTerminal, Party};
 use agent_launch::is_same_name;
 use serde::{Deserialize, Serialize};
 
 use super::terminals::Terminal;
-use super::{Caller, Core, Effect, directory, seats};
+use super::{Caller, Core, Effect, SavedPlan, directory, seats};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Link {
@@ -115,13 +115,16 @@ impl Core {
     }
 
     pub(crate) fn chat_terminals(&mut self, caller: &Caller, program: &str) -> Vec<ChatTerminal> {
-        let Caller::Assistant(name, folder) = caller else {
+        let Caller::Assistant {
+            name, directory, ..
+        } = caller
+        else {
             return Vec::new();
         };
         if !self.is_connected || self.hub.chats.is_empty() {
             return Vec::new();
         }
-        let project = self.projects.of(folder);
+        let project = self.projects.of(directory);
         self.hub
             .chats
             .iter()
@@ -143,11 +146,31 @@ impl Core {
             .collect()
     }
 
-    pub(crate) fn caller_of_chat(&mut self, caller: Caller, chat: Option<&Chat>) -> Caller {
-        let Some(chat) = chat else { return caller };
-        self.chat_terminals(&caller, &chat.program)
-            .into_iter()
-            .find(|entry| entry.conversation == chat.conversation)
-            .map_or(caller, |entry| Caller::Agent(entry.terminal))
+    /// Who calls, if a call from `caller` is made in this chat.
+    pub(crate) fn caller_of_chat(&mut self, mut caller: Caller, from: Option<Chat>) -> Caller {
+        let Some(from) = from else { return caller };
+        let terminals = self.chat_terminals(&caller, &from.program);
+        let mut terminals = terminals.into_iter();
+        if let Some(found) = terminals.find(|entry| entry.conversation == from.conversation) {
+            return Caller::Agent(found.terminal);
+        }
+        if let Caller::Assistant { chat, .. } = &mut caller {
+            *chat = Some(from);
+        }
+        caller
+    }
+
+    /// Whether this caller proposed that plan. All chats of a CLI have the same name.
+    pub(super) fn has_proposed(&self, caller: &Caller, by: &Party, saved: &SavedPlan) -> bool {
+        let Caller::Assistant { chat, .. } = caller else {
+            return saved.plan.by.is(by);
+        };
+        let is_same = match (chat, &saved.chat) {
+            (Some(one), Some(other)) if one.conversation.is_some() => {
+                one.conversation == other.conversation
+            }
+            (one, other) => one == other,
+        };
+        is_same && saved.plan.by.is(by)
     }
 }

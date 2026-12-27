@@ -53,6 +53,8 @@ the user's own is in a terminal only if its tools run in the session of that ter
 others are assistants: they may look things up, ask and propose. If one of them wants to lead, the user is asked in the
 terminal that shows it, and from then on that terminal belongs to that conversation (`core/chats.rs`), until the service or a
 chat in the terminal itself starts anew. What Intendo starts itself is believed, as it starts it without a service.
+The seat itself belongs to the terminal: whichever chat the user starts there later leads too, as the window shows that
+terminal as the project manager.
 
 A refusal says what is wrong and what is allowed, so that an AI can correct it.
 `plan.decide`, `plan.choose_agent`, `manager.start`, `project.save_run` and `permission.answer` are the
@@ -240,7 +242,8 @@ or open an old one in the same agent, such as with `/resume`. The hub keeps this
 is about, and takes back one that is not true any more with `instead_of`. Whoever is told facts is told that too,
 as a fault that a tester notes is often repaired minutes later. On a branch only its manager takes one back, as
 what the user decided is among them. If two facts differ, the later one counts. What the user decided says so, with the
-day, as nobody who comes later could tell it from what an agent found out. `my_work` gives everything in the
+day and their words, as nobody who comes later could tell it from what an agent found out. An agent can take its own
+conclusion for a decision, so it has to give the words, and the user finds them in the project memory. `my_work` gives everything in the
 table back, as it is now. A chat of the user's own has no rules and no task, and gets what is known about the project. What the user writes between `<!--` and `-->` in these files is left out
 (`agent_files::notes`).
 

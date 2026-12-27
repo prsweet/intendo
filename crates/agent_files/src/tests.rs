@@ -472,10 +472,10 @@ fn a_decision_of_the_user_takes_the_place_of_the_same_fact() {
     let keep = |fact: &str| files.remember(Memory::Project, fact).unwrap();
     keep("No new packages");
     keep("Tests are slow");
-    keep(&decided("No new packages", "2026-12-27"));
+    keep(&decided("No new packages", "2026-12-27", "none"));
     keep("No new packages");
-    keep(&decided("No new packages", "2026-12-28"));
-    let kept = "- Tests are slow\n- No new packages (decided by the user, 2026-12-27)";
+    keep(&decided("No new packages", "2026-12-28", "none"));
+    let kept = "- Tests are slow\n- No new packages (decided by the user, 2026-12-27: \"none\")";
     assert_eq!(files.memory(Memory::Project).unwrap(), kept);
     files.take_back(Memory::Project, "No new packages").unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");

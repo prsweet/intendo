@@ -1,6 +1,6 @@
 //! Does what the core decides, after what it decided is saved.
 
-use agent_hub_client::now_ms;
+use agent_hub_client::{Project, now_ms};
 use agent_launch::AgentCli;
 use anyhow::Result;
 use hc_client::HcClient;
@@ -157,13 +157,19 @@ impl Hub {
             let folder = folder.to_string_lossy().into_owned();
             launch.environment.insert(name.to_owned(), folder);
         }
+        let recent = launch
+            .directory
+            .as_deref()
+            .and_then(|directory| self.core.recent_work(Project::of(directory).id()));
         self.in_herdr(async move |herdr| {
             let Some(herdr) = herdr else {
                 let error = NotLaunched::Unreachable("Herdr is not running".into());
                 return Some(Input::Launched(ticket, Err(error)));
             };
-            let (prepared, launch) =
-                smol::unblock(move || (launch::prepare(&location, ticket, &launch), launch)).await;
+            let (prepared, launch) = smol::unblock(move || {
+                (launch::prepare(&location, ticket, &launch, recent), launch)
+            })
+            .await;
             let launched = match prepared {
                 Ok(prepared) => {
                     herdr::launch(&herdr, &launch, &prepared.line)

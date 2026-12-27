@@ -473,7 +473,7 @@ fn remember_instead(world: &mut World, who: &str, fact: &str, former: Option<&st
         fact: fact.into(),
         instead_of: former.map(str::to_owned),
         about: About::Branch,
-        is_decided: false,
+        users_words: String::new(),
     };
     let caller = Caller::Agent(world.address_of(who));
     let kept = world.core.remember(&caller, &remember, world.now_ms);

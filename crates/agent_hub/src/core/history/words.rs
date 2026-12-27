@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use agent_hub_client::{BranchState, PlanState, StepKind};
 
-use super::{Job, Moment, SavedPlan, What};
+use super::{Job, Moment, SavedPlan, What, commands};
 
 pub(super) fn clip(text: &str, limit: usize) -> String {
     util::truncate_and_trailoff(text, limit)
@@ -167,6 +167,7 @@ pub(super) fn recent(plans: &[&SavedPlan], lines: &mut Vec<String>) {
         ),
         None => "Checks unknown. No result tied to a commit.".into(),
     });
+    lines.extend(commands::usual(plans));
 }
 
 impl Job<'_> {

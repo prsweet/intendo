@@ -38,7 +38,7 @@ impl Core {
             .iter()
             .filter(|(_, saved)| {
                 saved.plan.project == project.id()
-                    && saved.plan.by.is(&by)
+                    && self.has_proposed(caller, &by, saved)
                     && matches!(
                         saved.plan.state,
                         PlanState::Proposed | PlanState::ChangesWanted { .. }
@@ -58,6 +58,9 @@ impl Core {
         plan.budget.tokens = Some(self.enough_tokens(&plan));
         let mut saved = SavedPlan::new(plan.clone(), project.root().to_owned());
         saved.begun_ms = self.turn_began_ms(caller).unwrap_or(now_ms);
+        if let Caller::Assistant { chat, .. } = caller {
+            saved.chat = chat.clone();
+        }
         if let Some(asked) = What::quoted(&proposal.asked) {
             saved.keep(now_ms, None, None, asked);
         }

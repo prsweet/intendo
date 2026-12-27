@@ -94,7 +94,6 @@ impl Core {
     pub(crate) fn lead_project(
         &mut self,
         caller: &Caller,
-        chat: Option<agent_hub_client::Chat>,
         choice: Option<&str>,
         now_ms: u64,
     ) -> Result<Option<String>> {
@@ -111,8 +110,9 @@ impl Core {
                 }
                 (address.clone(), None)
             }
-            Caller::Assistant(name, _) => {
+            Caller::Assistant { name, chat, .. } => {
                 let (_, project) = self.place_of(caller, None)?;
+                let chat = chat.clone();
                 let link = Link {
                     chat: chat.context("Ask again with the current Intendo tools.")?,
                     project: project.id().into(),

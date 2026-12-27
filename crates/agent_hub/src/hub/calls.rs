@@ -50,7 +50,7 @@ impl Hub {
             client.linked = current;
             return now::<agent_hub_client::ChatTerminals>(terminals);
         }
-        let caller = self.core.caller_of_chat(caller, chat.as_ref());
+        let caller = self.core.caller_of_chat(caller, chat);
         if let Ok((_, project)) = self.core.place_of(&caller, None) {
             self.follow_files(project.root());
         }
@@ -243,7 +243,7 @@ impl Hub {
                 let work =
                     match self
                         .core
-                        .lead_project(&caller, chat, lead.terminal.as_deref(), now_ms)?
+                        .lead_project(&caller, lead.terminal.as_deref(), now_ms)?
                     {
                         Some(text) => Work { text },
                         None => self.my_work(&caller)?,
@@ -362,7 +362,11 @@ impl Hub {
         }
         let caller = match hello.client {
             ClientKind::AgentTools { terminal } => Caller::Agent(terminal),
-            ClientKind::Assistant { name, directory } => Caller::Assistant(name, directory),
+            ClientKind::Assistant { name, directory } => Caller::Assistant {
+                name,
+                directory,
+                chat: None,
+            },
             ClientKind::Editor => Caller::Editor,
         };
         let client = self.clients.get_mut(&id).context("the client is gone")?;

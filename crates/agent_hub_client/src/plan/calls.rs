@@ -254,9 +254,9 @@ pub struct Remember {
     pub instead_of: Option<String>,
     #[serde(default)]
     pub about: About,
-    /// Whether it holds because the user wants it so.
+    /// What the user said, if it holds because they decided it.
     #[serde(default)]
-    pub is_decided: bool,
+    pub users_words: String,
 }
 
 /// Who has to know a fact, and with that for how long it is kept.

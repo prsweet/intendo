@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use super::past::{Moment, What};
 use super::{Caller, Core, SavedPlan};
 
+mod commands;
 mod words;
 
 pub(super) use words::day;

@@ -221,7 +221,11 @@ fn a_task_is_typed_once_and_answered_with_the_reply_tool() {
 #[test]
 fn a_chat_that_a_service_answers_for_can_reply_too() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
-    let service = |cli: &str| Caller::Assistant(cli.into(), PROJECT.into());
+    let service = |cli: &str| Caller::Assistant {
+        name: cli.into(),
+        directory: PROJECT.into(),
+        chat: None,
+    };
     let first = world.ask("t1", "worker", "First").unwrap();
     let reply = |world: &mut World, cli: &str, id| {
         world
@@ -524,7 +528,11 @@ fn only_the_starter_or_the_user_stops_an_agent() {
 #[test]
 fn an_assistant_without_a_terminal_can_ask_and_look() {
     let mut world = World::new(&[("t2", "worker")]);
-    let manager = Caller::Assistant("Manager".into(), PROJECT.into());
+    let manager = Caller::Assistant {
+        name: "Manager".into(),
+        directory: PROJECT.into(),
+        chat: None,
+    };
     let ask = Ask {
         agent: "worker".into(),
         task: "Task".into(),

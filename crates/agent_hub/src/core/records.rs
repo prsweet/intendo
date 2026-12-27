@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Branch, BranchId, BranchPlace, Correction, Party, Plan, PlanId, PlanState, Seat, Step, StepId,
-    StepKind, StepState,
+    Branch, BranchId, BranchPlace, Chat, Correction, Party, Plan, PlanId, PlanState, Seat, Step,
+    StepId, StepKind, StepState,
 };
 use agent_worktrees::{Changed, StepPlace};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,9 @@ pub struct SavedPlan {
     pub(super) is_try_out: bool,
     #[serde(default)]
     pub(super) past: Vec<Moment>,
+    /// In which it was proposed, if that has no terminal.
+    #[serde(default)]
+    pub(super) chat: Option<Chat>,
     /// Who proposed it, once somebody else has taken that place in [`Plan::by`].
     #[serde(default)]
     pub(super) first_by: Option<Party>,
@@ -323,6 +326,7 @@ impl SavedPlan {
             leftovers: Vec::new(),
             is_try_out: false,
             past: Vec::new(),
+            chat: None,
             first_by: None,
         };
         saved.match_records();

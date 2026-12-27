@@ -244,7 +244,7 @@ impl Core {
         self.require_herdr()?;
         let address = match caller {
             Caller::Editor => Some(name.to_owned()),
-            Caller::Agent(_) | Caller::Assistant(..) => {
+            Caller::Agent(_) | Caller::Assistant { .. } => {
                 let (_, project) = self.place_of(caller, None)?;
                 self.find_running(project.id(), name)
             }
@@ -261,8 +261,8 @@ impl Core {
         let is_allowed = match caller {
             Caller::Editor => true,
             Caller::Agent(caller) => terminal.record.parent.as_ref() == Some(caller),
-            Caller::Assistant(caller, _) => {
-                terminal.record.labels.get(directory::STARTED_BY_LABEL) == Some(caller)
+            Caller::Assistant { name, .. } => {
+                terminal.record.labels.get(directory::STARTED_BY_LABEL) == Some(name)
             }
         };
         if !is_allowed {
@@ -372,7 +372,7 @@ impl Core {
                 launch.parent = Some(address.clone());
                 address.as_str()
             }
-            Caller::Assistant(name, _) => name,
+            Caller::Assistant { name, .. } => name,
             Caller::Editor => "editor",
         };
         let ticket = self.next_ticket();

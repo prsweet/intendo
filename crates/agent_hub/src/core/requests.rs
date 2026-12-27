@@ -116,6 +116,10 @@ impl Core {
         text: &str,
         now_ms: u64,
     ) -> Result<Request> {
+        let own_project = match caller {
+            Caller::Assistant { directory, .. } => Some(self.projects.of(directory)),
+            Caller::Agent(_) | Caller::Editor => None,
+        };
         let request = self
             .request(id)
             .with_context(|| format!("there is no request {id}"))?;
@@ -123,9 +127,11 @@ impl Core {
         let was_asked = match caller {
             Caller::Agent(address) => asked == Some(address),
             // It can't say in which terminal it is shown, but only who was asked got the number.
-            Caller::Assistant(cli, _) => {
-                asked.is_some_and(|address| self.may_show(address, &request.project, cli))
-            }
+            Caller::Assistant { name, .. } => asked.is_some_and(|address| {
+                own_project.is_some_and(|project| project.id() == request.project)
+                    && !self.hub.chats.contains_key(address)
+                    && self.may_show(address, &request.project, name)
+            }),
             Caller::Editor => false,
         };
         if !was_asked {

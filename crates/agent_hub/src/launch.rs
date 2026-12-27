@@ -76,7 +76,13 @@ fn read(path: &Path) -> Result<Option<String>> {
 }
 
 /// Reads and writes files, so it blocks.
-pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Result<Prepared> {
+/// `recent` is what goes on in the project, for whoever plans in it.
+pub fn prepare(
+    location: &HubLocation,
+    ticket: Ticket,
+    launch: &Launch,
+    recent: Option<String>,
+) -> Result<Prepared> {
     let recipe = match &launch.program {
         Program::Command(command) => {
             return Ok(Prepared {
@@ -98,7 +104,15 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
             model,
             effort,
             role,
-        } => saved_agent(launch, name, model.clone(), effort.clone(), *role)?,
+        } => {
+            let mut recipe = saved_agent(launch, name, model.clone(), effort.clone(), *role)?;
+            if *role == Role::ProjectManager {
+                let known = [Some(recipe.facts), recent].into_iter().flatten();
+                let known = known.filter(|part| !part.trim().is_empty());
+                recipe.facts = known.collect::<Vec<_>>().join("\n\n");
+            }
+            recipe
+        }
     };
     let Recipe {
         cli: id,

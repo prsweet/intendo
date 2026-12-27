@@ -43,7 +43,7 @@ use serde::Deserialize;
 use crate::disk::file_name;
 
 pub use crate::herdr_templates::herdr_templates;
-pub use crate::notes::{decided, is_decided, meant_by};
+pub use crate::notes::{decided, is_decided, meant_by, undecided};
 
 /// Moves the whole folder, for tests and for running a second set of agents.
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
@@ -298,9 +298,9 @@ impl ProjectFiles {
         let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
         let mut memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let words = notes::without_who(&fact);
+        let words = notes::undecided(&fact);
         let known = memory.lines().map(notes::fact_on);
-        let known = known.filter(|known| notes::without_who(known) == words);
+        let known = known.filter(|known| notes::undecided(known) == words);
         if let Some(known) = known.max_by_key(|known| notes::is_decided(known)) {
             if notes::is_decided(known) || !notes::is_decided(&fact) {
                 return Ok(());

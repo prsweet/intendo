@@ -37,6 +37,10 @@ impl Core {
             mut branches,
         } = change;
         let plan = self.plan(id)?.clone();
+        let is_own = self
+            .plans
+            .get(&id)
+            .is_some_and(|saved| self.has_proposed(caller, &by, saved));
         let is_manager = match caller {
             Caller::Agent(address) => {
                 self.seat_of(address) == Some(Seat::ProjectManager)
@@ -44,7 +48,7 @@ impl Core {
             }
             _ => false,
         };
-        if !(is_manager || by.is(&plan.by)) {
+        if !(is_manager || is_own) {
             bail!("only whoever proposed plan {id}, or the project manager, can change it");
         }
         if plan.state != PlanState::Running {

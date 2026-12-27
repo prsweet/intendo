@@ -223,7 +223,8 @@ impl Server {
         if Arc::strong_count(self) > 1 {
             return;
         }
-        if let Some(tools) = self.tools.get()
+        let tools = self.tools.get();
+        if let Some(tools) = tools
             && let Err(error) = tools.look.finish(|_| Ok(()))
         {
             log::error!("stopping the terminal before the update: {error:#}");
@@ -237,6 +238,9 @@ impl Server {
 
             let mut successor = std::process::Command::new(program);
             successor.env(PROGRAM, &self.program);
+            if tools.is_some_and(|tools| tools.hub().has_terminal()) {
+                successor.env(hub_link::IN_TERMINAL, std::process::id().to_string());
+            }
             if let Some(client_name) = self.client_name.get() {
                 successor.args([TAKE_OVER, client_name]);
             }

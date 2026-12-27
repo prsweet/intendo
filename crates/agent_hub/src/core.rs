@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 
 use agent_files::AgentFile;
 use agent_hub_client::{
-    AgentChoice, FileProblem, InstalledCli, NewAgent, Overlap, Party, Plan, PlanId, Project,
+    AgentChoice, Chat, FileProblem, InstalledCli, NewAgent, Overlap, Party, Plan, PlanId, Project,
     ProjectState, RequestId, Role, Rules, RunCommand, SavedTeam,
 };
 use anyhow::{Context as _, Result, bail};
@@ -75,8 +75,13 @@ use terminals::Terminal;
 pub enum Caller {
     /// The agent in this terminal of Herdr.
     Agent(String),
-    /// An assistant without a terminal, and the folder it works in.
-    Assistant(String, PathBuf),
+    /// A chat without a terminal of which it is known that it is its own.
+    Assistant {
+        /// Of the CLI.
+        name: String,
+        directory: PathBuf,
+        chat: Option<Chat>,
+    },
     /// The user, through the editor.
     Editor,
 }
@@ -318,7 +323,7 @@ impl Core {
                 .with_context(|| format!("Herdr has no terminal {address}"))?
                 .directory()
                 .to_owned(),
-            (None, Caller::Assistant(_, directory)) => directory.clone(),
+            (None, Caller::Assistant { directory, .. }) => directory.clone(),
             (None, Caller::Editor) => bail!("the editor has to say which folder it means"),
         };
         let project = self.projects.of(&directory);
@@ -339,7 +344,7 @@ impl Core {
                 .get(address)
                 .with_context(|| format!("Herdr has no terminal {address}"))?
                 .party()),
-            Caller::Assistant(name, _) => Ok(Party {
+            Caller::Assistant { name, .. } => Ok(Party {
                 address: None,
                 name: name.clone(),
             }),

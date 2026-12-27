@@ -344,8 +344,9 @@ pub struct Remember {
     /// such as a trap in it; `yourself` for you alone, such as how you work here.
     #[schemars(with = "WhoKnows")]
     pub about: Option<About>,
-    /// True if the user decided it. False if you found it out or concluded it.
-    pub decided_by_user: bool,
+    /// What the user said when they decided this, word for word. `none` if they did not, and
+    /// you found it out or concluded it.
+    pub users_words: String,
 }
 
 /// [`Remember`] for a chat of the user's own, which has nothing of itself that is kept.
@@ -360,8 +361,9 @@ pub struct RememberForAll {
     /// The fact that is not true any more, as you were told it. Never a decision of the
     /// user, unless they have decided otherwise.
     pub instead_of: Option<String>,
-    /// True if the user decided it. False if you found it out or concluded it.
-    pub decided_by_user: bool,
+    /// What the user said when they decided this, word for word. `none` if they did not, and
+    /// you found it out or concluded it.
+    pub users_words: String,
 }
 
 /// [`Remember`] for whoever is on a branch.
@@ -382,8 +384,9 @@ pub struct RememberOnBranch {
     /// for you alone, such as how you work here.
     #[schemars(with = "WhoKnowsOnBranch")]
     pub about: Option<About>,
-    /// True if the user decided it. False if you found it out or concluded it.
-    pub decided_by_user: bool,
+    /// What the user said when they decided this, word for word. `none` if they did not, and
+    /// you found it out or concluded it.
+    pub users_words: String,
 }
 
 /// [`About`] in a schema, without what the caller can't choose.

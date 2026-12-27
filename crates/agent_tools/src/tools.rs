@@ -267,26 +267,26 @@ impl Tools {
                     fact,
                     instead_of,
                     about,
-                    decided_by_user,
+                    users_words,
                 } = read(arguments, project)?;
-                self.remember(fact, instead_of, about, decided_by_user)?
+                self.remember(fact, instead_of, about, users_words)?
             }
             Tool::Remember if self.role().is_none() => {
                 let input::RememberForAll {
                     fact,
                     instead_of,
-                    decided_by_user,
+                    users_words,
                 } = read(arguments, project)?;
-                self.remember(fact, instead_of, Some(About::Project), decided_by_user)?
+                self.remember(fact, instead_of, Some(About::Project), users_words)?
             }
             Tool::Remember => {
                 let input::Remember {
                     fact,
                     instead_of,
                     about,
-                    decided_by_user,
+                    users_words,
                 } = read(arguments, project)?;
-                self.remember(fact, instead_of, about, decided_by_user)?
+                self.remember(fact, instead_of, about, users_words)?
             }
             Tool::AskAgent => return self.ask_agent(read(arguments, project)?, call),
             Tool::CheckRequest => {
