@@ -148,20 +148,24 @@ fn client(cx: &mut App) -> Task<Result<HubClient>> {
     })
 }
 
+/// Where [`PROGRAM`] is.
+pub fn tools_program() -> Result<PathBuf> {
+    let editor = std::env::current_exe().context("finding this program")?;
+    let folder = editor.parent().context("this program has no folder")?;
+    let name = format!("{PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+    // The Linux bundle keeps the editor itself in `libexec`.
+    [folder.join(&name), folder.join("../bin").join(&name)]
+        .into_iter()
+        .find(|program| program.is_file())
+        .with_context(|| format!("{name} is missing beside the editor"))
+}
+
 impl Hub {
     fn of(terminals: &HcTerminals) -> Result<Self> {
         let herdr_socket = terminals.socket().context("Herdr has no socket path")?;
-        let editor = std::env::current_exe().context("finding this program")?;
-        let folder = editor.parent().context("this program has no folder")?;
-        let name = format!("{PROGRAM}{}", std::env::consts::EXE_SUFFIX);
-        // The Linux bundle keeps the editor itself in `libexec`.
-        let program = [folder.join(&name), folder.join("../bin").join(&name)]
-            .into_iter()
-            .find(|program| program.is_file())
-            .with_context(|| format!("{name} is missing beside the editor"))?;
         Ok(Self {
             location: HubLocation::for_herdr(herdr_socket.to_owned())?,
-            program,
+            program: tools_program()?,
         })
     }
 }

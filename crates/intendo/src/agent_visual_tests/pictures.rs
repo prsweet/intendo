@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use agent_hub_client::{BranchId, ProjectState};
 use agent_hub_store::{AgentHubStore, ProjectAgents};
+use agent_launch::{Connection, ConnectionState};
 use agent_ui::TerminalId;
 use collections::HashSet;
 use gpui::UpdateGlobal as _;
@@ -18,7 +19,8 @@ use super::{branch::BranchFolder, *};
 const NARROW: (f32, f32) = (900., 700.);
 /// Pictures of made-up agents, to look at. One run shows one theme at one width:
 /// `AGENT_PICTURES_LIGHT` and `AGENT_PICTURES_NARROW` choose the other one, and
-/// `AGENT_PICTURES_BRANCH` only the pictures of a branch in the editor.
+/// `AGENT_PICTURES_BRANCH` only the pictures of a branch in the editor,
+/// `AGENT_PICTURES_CONNECT` only the window that connects agents.
 pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
     let folder = tempfile::tempdir()?.keep().canonicalize()?.join("shop");
     std::fs::create_dir_all(&folder)?;
@@ -52,6 +54,9 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
     };
     if std::env::var_os("AGENT_PICTURES_SCREENS").is_some() {
         return shown.screens(&branch, &folder, cx);
+    }
+    if std::env::var_os("AGENT_PICTURES_CONNECT").is_some() {
+        return shown.connect(cx);
     }
     if std::env::var_os("AGENT_PICTURES_BRANCH").is_none() {
         shown.take_all(is_narrow, cx)?;
@@ -127,6 +132,51 @@ impl Shown {
         })?;
         settle(cx);
         self.picture("own", cx)
+    }
+
+    fn connect(&self, cx: &mut VisualTestAppContext) -> Result<()> {
+        let cli = |id: &str, name: &str, state, file: Option<&str>| Connection {
+            id: id.into(),
+            name: name.into(),
+            state,
+            file: file.map(|file| util::paths::home_dir().join(file)),
+            reason: file
+                .is_none()
+                .then(|| "it has no built-in MCP support".into()),
+            current_path: None,
+            replies_allowed: false,
+        };
+        let list = vec![
+            cli(
+                "claude",
+                "Claude Code",
+                ConnectionState::Connected,
+                Some(".claude.json"),
+            ),
+            cli(
+                "codex",
+                "Codex",
+                ConnectionState::NotConnected,
+                Some(".codex/config.toml"),
+            ),
+            cli(
+                "opencode",
+                "OpenCode",
+                ConnectionState::OtherPath,
+                Some(".config/opencode/opencode.json"),
+            ),
+            cli("pi", "pi", ConnectionState::Unsupported, None),
+        ];
+        let words = "Claude Code is connected. A chat that is open now has to be opened again.";
+        let window = self.app.window;
+        let workspace = window.read_with(cx, |root, _| root.workspace().clone())?;
+        cx.update_window(window.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                agent_connect::show_example(list, Some(words), workspace, window, cx);
+            });
+        })?;
+        settle(cx);
+        self.picture("connect", cx)
     }
 
     /// The page of the first branch.

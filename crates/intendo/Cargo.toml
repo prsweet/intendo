@@ -27,12 +27,14 @@ test-support = [
     "title_bar/test-support",
 ]
 visual-tests = [
+    "agent_connect/test-support",
     "gpui/test-support",
     "gpui_platform/test-support",
     "dep:image",
     "dep:tempfile",
     "dep:action_log",
     "dep:agent_hub_client",
+    "dep:agent_launch",
     "agent_hub_store/test-support",
     "dep:agent_servers",
     "dep:env_logger",
@@ -75,6 +77,8 @@ activity_indicator.workspace = true
 agent-client-protocol.workspace = true
 agent.workspace = true
 agent_hub_client = { workspace = true, optional = true }
+agent_launch = { workspace = true, optional = true }
+agent_connect.workspace = true
 agent_hub_store.workspace = true
 agent_servers = { workspace = true, optional = true }
 agent_settings.workspace = true

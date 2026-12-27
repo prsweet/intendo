@@ -102,7 +102,8 @@ fn claude_connect_idempotent_allow_replies_and_disconnect() {
     let agent = cli("claude");
     connect_cli(&env, agent, false).expect("connect");
     let status = inspect_cli(&env, agent);
-    assert_eq!(status.status, ConnectionState::Connected);
+    assert_eq!(status.state, ConnectionState::Connected);
+    assert_eq!(status.file.as_ref(), Some(&mcp_path));
     assert!(!status.replies_allowed);
     let calls_after_first = std::fs::read_to_string(&log_file).expect("log");
     assert_eq!(calls_after_first.lines().count(), 1);
@@ -148,7 +149,7 @@ fn claude_connect_idempotent_allow_replies_and_disconnect() {
     // Disconnect removes only our server and our three allow rules.
     disconnect_cli(&env, agent).expect("disconnect");
     let status = inspect_cli(&env, agent);
-    assert_eq!(status.status, ConnectionState::NotConnected);
+    assert_eq!(status.state, ConnectionState::NotConnected);
     assert!(!status.replies_allowed);
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings"))
@@ -203,7 +204,7 @@ fn codex_adds_env_vars_preserves_comments_and_cleans_up() {
     );
     assert!(!content.contains("ask_agent"), "{content}");
     let status = inspect_cli(&env, agent);
-    assert_eq!(status.status, ConnectionState::Connected);
+    assert_eq!(status.state, ConnectionState::Connected);
     assert!(status.replies_allowed);
 
     // Corrupt file must be refused.
@@ -248,7 +249,7 @@ fn opencode_keeps_comments_in_its_settings() {
 
     let agent = cli("opencode");
     let status = inspect_cli(&env, agent);
-    assert_eq!(status.status, ConnectionState::Connected);
+    assert_eq!(status.state, ConnectionState::Connected);
     assert!(!status.replies_allowed);
 
     // Its list of rules has a comment in it, which writing it back would lose.
@@ -278,7 +279,7 @@ fn grok_agy_cursor_other_path_and_pi_unsupported() {
 
     // pi is unsupported.
     let pi_status = inspect_cli(&env, cli("pi"));
-    assert_eq!(pi_status.status, ConnectionState::Unsupported);
+    assert_eq!(pi_status.state, ConnectionState::Unsupported);
     assert!(pi_status.reason.is_some());
 
     // agy other_path detection and replace.
@@ -290,7 +291,7 @@ fn grok_agy_cursor_other_path_and_pi_unsupported() {
     )
     .expect("write agy mcp");
     let agy = cli("agy");
-    assert_eq!(inspect_cli(&env, agy).status, ConnectionState::OtherPath);
+    assert_eq!(inspect_cli(&env, agy).state, ConnectionState::OtherPath);
     let agy_log = temp.path().join("agy.log");
     write_fake_cli(
         &bin_dir,
@@ -310,10 +311,10 @@ fn grok_agy_cursor_other_path_and_pi_unsupported() {
     assert!(calls.contains("mcp remove intendo"), "{calls}");
     assert!(calls.contains("mcp add intendo --"), "{calls}");
     let agy_status = inspect_cli(&env, agy);
-    assert_eq!(agy_status.status, ConnectionState::Connected);
+    assert_eq!(agy_status.state, ConnectionState::Connected);
     assert!(agy_status.replies_allowed);
     disconnect_cli(&env, agy).expect("disconnect agy");
-    assert_eq!(inspect_cli(&env, agy).status, ConnectionState::NotConnected);
+    assert_eq!(inspect_cli(&env, agy).state, ConnectionState::NotConnected);
     assert!(!inspect_cli(&env, agy).replies_allowed);
 
     // grok allow rules and cleanup while preserving user comments and unrelated rules.
@@ -347,20 +348,17 @@ fn grok_agy_cursor_other_path_and_pi_unsupported() {
     assert!(grok_after.contains("# grok comment"), "{grok_after}");
     assert!(grok_after.contains("git *"), "{grok_after}");
     assert!(!grok_after.contains("intendo"), "{grok_after}");
-    assert_eq!(
-        inspect_cli(&env, grok).status,
-        ConnectionState::NotConnected
-    );
+    assert_eq!(inspect_cli(&env, grok).state, ConnectionState::NotConnected);
 
     // cursor-agent edits files directly.
     let cursor = cli("cursor-agent");
     connect_cli(&env, cursor, true).expect("connect cursor");
     let cursor_status = inspect_cli(&env, cursor);
-    assert_eq!(cursor_status.status, ConnectionState::Connected);
+    assert_eq!(cursor_status.state, ConnectionState::Connected);
     assert!(cursor_status.replies_allowed);
     disconnect_cli(&env, cursor).expect("disconnect cursor");
     assert_eq!(
-        inspect_cli(&env, cursor).status,
+        inspect_cli(&env, cursor).state,
         ConnectionState::NotConnected
     );
     assert!(!inspect_cli(&env, cursor).replies_allowed);
@@ -388,7 +386,7 @@ fn failing_cli_does_not_stop_others() {
     let code = run_connect(&env, &[], false);
     assert_eq!(code, 1);
     assert_eq!(
-        inspect_cli(&env, cli("agy")).status,
+        inspect_cli(&env, cli("agy")).state,
         ConnectionState::Connected
     );
 }
@@ -460,4 +458,20 @@ fn grok_rules_written_as_tables_are_understood() {
     assert!(replies.are_allowed(TOOL_SERVER).expect("status"));
     assert!(replies.forget(TOOL_SERVER).expect("remove"));
     assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+}
+
+/// The window of the editor reads this.
+#[test]
+fn the_status_reads_back_as_it_was_written() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let bin_dir = temp.path().join("bin");
+    let exe = temp.path().join("intendo-agents");
+    let env = make_env(temp.path(), &bin_dir, &exe);
+    for id in ["codex", "pi"] {
+        let status = inspect_cli(&env, cli(id));
+        let text = serde_json::to_string(&status).expect("write");
+        let read: Connection = serde_json::from_str(&text).expect("read");
+        assert_eq!(read, status, "{text}");
+        assert_eq!(read.file.is_some(), id == "codex");
+    }
 }

@@ -98,7 +98,9 @@ used it.
 1. **Connect and history**, as one piece, since a door to an empty room is of little use.
    - *Connect:* every chat in every CLI, also an old one, can get Intendo's tools and lead the project. One entry in the settings
      of that CLI, only after the user has pressed **Connect**, and removed with one click. A chat that the user brought along
-     is never closed when somebody else takes the lead. Two chats can ask each other and get the whole answer.
+     is never closed when somebody else takes the lead. Two chats can ask each other and get the whole answer. The window is
+     built, and connecting was tried with the real Claude Code, Codex, OpenCode, Antigravity and Grok in an empty home folder:
+     what was in their settings stayed, and our entry was gone after disconnecting.
    - *History:* one tool for every AI, and "Why this line?" in the editor. Which job, what the user wanted, what the agent said,
      which check passed on which commit. It comes from git and from the plans, without a model, and says so when something is
      not known. It goes by what is in the code, as work of a plan that was cancelled can be there too.

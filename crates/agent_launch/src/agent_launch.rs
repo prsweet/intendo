@@ -2,6 +2,7 @@
 //! what they are called.
 
 mod cli;
+mod connection;
 mod hook;
 mod lock;
 mod models;
@@ -14,6 +15,7 @@ mod start;
 use util::shell::ShellKind;
 
 pub use cli::{AgentCli, installed, known_agents};
+pub use connection::{Connection, ConnectionState};
 pub use hook::{Hook, answer_hook, read_hook};
 pub use lock::{program_arguments, program_uses_own_lock, tools_for};
 pub use models::{Offer, offer};

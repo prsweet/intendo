@@ -403,6 +403,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_connect"
+version = "0.1.0"
+dependencies = [
+ "agent_hub_store",
+ "agent_launch",
+ "anyhow",
+ "gpui",
+ "log",
+ "menu",
+ "picker",
+ "project",
+ "serde_json",
+ "tempfile",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
 name = "agent_files"
 version = "0.1.0"
 dependencies = [
@@ -8325,8 +8344,10 @@ dependencies = [
  "activity_indicator",
  "agent",
  "agent-client-protocol",
+ "agent_connect",
  "agent_hub_client",
  "agent_hub_store",
+ "agent_launch",
  "agent_review",
  "agent_servers",
  "agent_settings",

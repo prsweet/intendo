@@ -30,6 +30,7 @@ shows agents asks it.
 | Chart | `plan_view` | The chart, the board, and what can be done with a branch | Know the panel |
 | Going through a branch | `agent_review` | The folder of a branch as files: the bar above each, comments, the program that runs there | Decide who may be asked |
 | Choosing an agent | `agent_picker` | Agent, model and effort, the same everywhere | Know plans |
+| Connecting | `agent_connect` | The window in which the user connects a CLI. What is written where is decided by `intendo-agents connect` (`agent_tools/src/connect.rs`), which works without a window too | Write settings itself |
 | Herdr | `hc_client`, `hc_terminal` | The socket to Herdr, terminals, finding and starting it | Know plans |
 | AI mode | `agent_ui/src/agent_panel/herdr/` | Manager and Swarm, wiring the above | Hold rules that the hub should hold |
 | Sidebar | `sidebar/src/herdr_agents.rs` | One row for each manager, branch and own agent | |

@@ -25,6 +25,15 @@ pub enum Servers {
 }
 
 impl Servers {
+    pub fn file(&self) -> &Path {
+        match self {
+            Self::Json { file, .. }
+            | Self::Codex { file }
+            | Self::Grok { file }
+            | Self::OpenCode { file } => file,
+        }
+    }
+
     /// The program of the server `name`, if there is one. It is empty for a server that
     /// runs elsewhere.
     pub fn program(&self, name: &str) -> Result<Option<PathBuf>> {

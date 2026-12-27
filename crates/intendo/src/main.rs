@@ -783,6 +783,7 @@ fn main() {
         intendo_disk_changes::init(cx);
         hc_terminal::init(cx);
         agent_hub_store::init(cx);
+        agent_connect::init(cx);
         intendo_modes::init(cx);
         agent_review::init(cx);
         intendo_recent_files::init(cx);

@@ -113,6 +113,15 @@ While the checks run, **Stop** leaves everything as it was, and **Merge without 
 | `cmd-alt-j` | Show or hide the sidebar |
 | `cmd-shift-p` | Every command |
 
+## Chats that you start yourself
+
+A chat that you open in a terminal, in Claude Code, Codex, OpenCode, Antigravity or Grok, knows nothing of Intendo until you
+connect it, once for each of them: menu **Intendo** → **Connect Your Agents…**, choose one, press Enter. That adds one
+entry to its settings, and Enter once more takes it out. What you have there already stays as it is.
+
+Every chat that you open after that can look up what was done in a project and why, ask your other agents, and propose a plan. A
+chat that is open already has to be opened again. The first time it uses one of the tools it may ask you.
+
 ## Agents, teams and notes of your own
 
 **Save an agent:** **…** → **New agent…**. Give it a name, what it is for, what it runs on, and its

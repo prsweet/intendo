@@ -9,35 +9,13 @@ mod servers;
 use std::path::{Path, PathBuf};
 
 use agent_hub_client::TOOL_SERVER;
-use agent_launch::AgentCli;
+use agent_launch::{AgentCli, Connection, ConnectionState};
 use anyhow::{Result, bail};
-use serde::Serialize;
 
 use clis::{Env, Setup, Way};
 use replies::Replies;
 
 const NO_SUPPORT: &str = "it has no built-in MCP support";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ConnectionState {
-    Connected,
-    NotConnected,
-    OtherPath,
-    Unsupported,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct CliStatus {
-    id: &'static str,
-    name: &'static str,
-    status: ConnectionState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    current_path: Option<String>,
-    replies_allowed: bool,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -179,7 +157,7 @@ fn print_help() {
 
 fn run_status(env: &Env, as_json: bool) -> i32 {
     let installed = agent_launch::installed(&env.path);
-    let statuses: Vec<CliStatus> = installed
+    let statuses: Vec<Connection> = installed
         .iter()
         .map(|agent| inspect_cli(env, *agent))
         .collect();
@@ -196,7 +174,7 @@ fn run_status(env: &Env, as_json: bool) -> i32 {
         }
     } else {
         for status in statuses {
-            let state = match status.status {
+            let state = match status.state {
                 ConnectionState::Connected => "connected",
                 ConnectionState::NotConnected => "not connected",
                 ConnectionState::OtherPath => "other path",
@@ -280,33 +258,36 @@ fn select_targets(env: &Env, only: &[String]) -> (Vec<AgentCli>, Vec<String>) {
     (targets, missing)
 }
 
-fn inspect_cli(env: &Env, agent: AgentCli) -> CliStatus {
-    let status = |status, reason| CliStatus {
-        id: agent.id,
-        name: agent.name,
-        status,
-        reason,
+fn inspect_cli(env: &Env, agent: AgentCli) -> Connection {
+    let mut connection = Connection {
+        id: agent.id.to_owned(),
+        name: agent.name.to_owned(),
+        state: ConnectionState::Unsupported,
+        file: None,
+        reason: None,
         current_path: None,
         replies_allowed: false,
     };
-    let setup = Setup::of(&agent, env);
-    let entry = match setup.and_then(|setup| setup.as_ref().map(entry).transpose()) {
-        Ok(Some(entry)) => entry,
-        Ok(None) => return status(ConnectionState::Unsupported, Some(NO_SUPPORT.to_owned())),
-        Err(error) => return status(ConnectionState::Unsupported, Some(format!("{error:#}"))),
-    };
-    let Some(entry) = entry else {
-        return status(ConnectionState::NotConnected, None);
-    };
-    let state = match entry.is_current(env) {
-        true => ConnectionState::Connected,
-        false => ConnectionState::OtherPath,
-    };
-    CliStatus {
-        current_path: Some(entry.program.to_string_lossy().into_owned()),
-        replies_allowed: entry.replies_allowed,
-        ..status(state, None)
+    let entry = Setup::of(&agent, env).and_then(|setup| {
+        let Some(setup) = setup else {
+            bail!("{NO_SUPPORT}");
+        };
+        connection.file = Some(setup.servers.file().to_owned());
+        entry(&setup)
+    });
+    match entry {
+        Err(error) => connection.reason = Some(format!("{error:#}")),
+        Ok(None) => connection.state = ConnectionState::NotConnected,
+        Ok(Some(entry)) => {
+            connection.state = match entry.is_current(env) {
+                true => ConnectionState::Connected,
+                false => ConnectionState::OtherPath,
+            };
+            connection.current_path = Some(entry.program.to_string_lossy().into_owned());
+            connection.replies_allowed = entry.replies_allowed;
+        }
     }
+    connection
 }
 
 /// The server that a CLI has for our tools.

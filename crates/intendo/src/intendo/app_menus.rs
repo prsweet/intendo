@@ -104,6 +104,8 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                         intendo_actions::icon_theme_selector::Toggle::default(),
                     ),
                 ])),
+                // INTENDO: for chats that the user starts outside of the agent panel too.
+                MenuItem::action("Connect Your Agents…", agent_connect::ConnectAgents),
                 MenuItem::separator(),
                 #[cfg(target_os = "macos")]
                 MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
