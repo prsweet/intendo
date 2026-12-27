@@ -735,6 +735,8 @@ async fn whoever_looks_at_a_branch_is_back_in_the_project_once_it_is_merged(
         })
     };
     let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.cx.simulate_input("Say why");
     editor.update_in(test.cx, |editor, window, cx| {
         editor.insert("mine", window, cx)
     });
@@ -752,6 +754,10 @@ async fn whoever_looks_at_a_branch_is_back_in_the_project_once_it_is_merged(
         .rename(FOLDER.as_ref(), removed.as_ref(), Default::default())
         .await
         .unwrap();
+    test.cx.run_until_parked();
+    // The next one of this name may be there before the plans say what became of this one.
+    let next = json!({ ".git": {}, "session.rs": BEFORE });
+    test.fs.insert_tree(FOLDER, next).await;
     test.change(|state| state.plans[0].branches[0].state = merged_into("main"));
     assert_ne!(
         shown(&mut test).0,
@@ -765,6 +771,14 @@ async fn whoever_looks_at_a_branch_is_back_in_the_project_once_it_is_merged(
         .update(test.cx, |buffer, cx| buffer.reload(cx));
     given_up.await.unwrap();
     test.change(|state| state.plans[0].branches[0].state = merged_into("other"));
+    assert_ne!(
+        shown(&mut test).0,
+        Path::new(path!("/shop")),
+        "a comment is being written"
+    );
+
+    test.cx.simulate_keystrokes("escape");
+    test.change(|state| state.plans[0].branches[0].state = merged_into("main"));
     assert_eq!(shown(&mut test), (path!("/shop").into(), 1, 1));
 }
 

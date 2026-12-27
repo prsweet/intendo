@@ -256,6 +256,13 @@ impl BranchComments {
         (writing.editor == editor).then_some(writing.comment)
     }
 
+    /// Whether there is text in the comment box.
+    pub fn is_being_written(&self) -> bool {
+        let writing = self.writing.as_ref();
+        let comment = writing.and_then(|writing| self.comment(writing.comment));
+        comment.is_some_and(|comment| self.is_written(comment))
+    }
+
     /// Whether it has never been added.
     pub fn is_new(&self, id: CommentId) -> bool {
         let writing = self.writing.as_ref();

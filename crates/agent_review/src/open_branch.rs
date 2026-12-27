@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_changes::changed_since;
-use agent_hub_client::{BranchId, BranchState, PlanId, Subject};
+use agent_hub_client::{Branch, BranchId, PlanId, Subject};
 use agent_hub_store::{AgentHubStore, ProjectAgents};
 use agent_ui::{AgentPanel, OpenBranchFiles};
 use anyhow::{Context as _, Result, anyhow};
@@ -155,11 +155,18 @@ impl Finder {
         let Some(comments) = comments_in(shown, cx) else {
             return;
         };
-        let fs = shown.app_state().fs.clone();
         let folder = comments.read(cx).folder().to_owned();
+        let folders = shown.root_paths(cx);
+        // With another one that the user has added, it is no longer only for the branch.
+        let [root] = &folders[..] else {
+            return;
+        };
+        // Another folder may be there already under the same name.
+        let has_moved = **root != *folder;
+        let fs = shown.app_state().fs.clone();
         let workspace = workspace.downgrade();
         self.leaving = Some(cx.spawn_in(window, async move |_, cx| {
-            if !fs.is_dir(&folder).await {
+            if has_moved || matches!(fs.metadata(&folder).await, Ok(None)) {
                 cx.update(|window, cx| leave(workspace, &comments, window, cx))
                     .log_err();
             }
@@ -167,8 +174,8 @@ impl Finder {
     }
 }
 
-/// Closes the workspace of a branch whose folder is gone, unless something in it is not
-/// saved. Whoever is looking at it gets back to the project.
+/// Closes the workspace of a branch whose folder is gone, unless the user would lose what
+/// they are writing in it. Whoever is looking at it gets back to the project.
 fn leave(
     workspace: WeakEntity<Workspace>,
     comments: &Entity<BranchComments>,
@@ -184,15 +191,10 @@ fn leave(
     let Some(root) = root_of(comments, cx) else {
         return;
     };
-    let state = comments.read(cx).branch(cx).map(|branch| &branch.state);
     // What there is to go back to is known only once it is merged.
-    if let Some(BranchState::Ready {
-        merging: Some(_), ..
-    }) = state
-    {
-        return;
-    }
-    if shown.read(cx).items(cx).any(|item| item.is_dirty(cx)) {
+    let is_merging = comments.read(cx).branch(cx).is_some_and(Branch::is_merging);
+    let is_unsaved = shown.read(cx).items(cx).any(|item| item.is_dirty(cx));
+    if is_merging || is_unsaved || comments.read(cx).is_being_written() {
         return;
     }
     let is_seen = windows.read(cx).workspace() == &shown;
