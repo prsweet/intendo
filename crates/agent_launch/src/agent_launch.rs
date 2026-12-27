@@ -15,7 +15,7 @@ use util::shell::ShellKind;
 
 pub use cli::{AgentCli, installed, known_agents};
 pub use hook::{Hook, answer_hook, read_hook};
-pub use lock::{program_arguments, tools_for};
+pub use lock::{program_arguments, program_uses_own_lock, tools_for};
 pub use models::{Offer, offer};
 pub use spent::{Conversation, Usage, conversations, note_conversation, usage};
 pub use start::{Assignment, Start, ToolServer, can_go_on, is_suited, rules_path, start};

@@ -331,6 +331,56 @@ mod tests {
     }
 
     #[test]
+    fn a_new_program_gets_its_input_after_setting_up_the_terminal() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        // Casebook's tty.setcbreak flushes the Down key when it arrives before the first frame.
+        let command = r#"python3 -B -c 'import tty, sys
+tty.setcbreak(0)
+print("\033[?1hready", flush=True)
+print(sys.stdin.buffer.read(4).hex())'"#;
+        let answer = look
+            .in_folder(
+                folder.path(),
+                input(json!({"command": command, "text": "A", "keys": ["down"]})),
+            )
+            .unwrap();
+        assert!(answer.ends_with("ready\n411b4f42"), "{answer}");
+    }
+
+    #[test]
+    fn a_silent_prompt_gets_its_input_without_the_full_screen_timeout() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let start = std::time::Instant::now();
+        let command = r#"read -r name; echo "hello $name""#;
+        let answer = look
+            .in_folder(
+                folder.path(),
+                input(json!({"command": command, "text": "Ada", "keys": ["enter"]})),
+            )
+            .unwrap();
+        assert!(answer.ends_with("hello Ada"), "{answer}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_colour_change_beyond_the_examples_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let show = |value| look.in_folder(folder.path(), input(value)).unwrap();
+        let command = r#"stty -echo
+printf '\033[31m1\033[0m \033[31m2\033[0m \033[31m3\033[0m \033[32m4\033[0m \033[32m5\033[0m \033[32m6\033[0m \033[31m7\033[0m \033[32m8\033[0m'
+read -r key
+printf '\033[1;13H\033[32m7\033[0m \033[31m8\033[0m'
+read -r key"#;
+        let first = show(json!({"command":command}));
+        assert!(first.contains("and 1 more"), "{first}");
+        assert_eq!(show(json!({"keys":["enter"]})), first);
+        assert!(show(json!({})).contains("screen unchanged"));
+    }
+
+    #[test]
     fn a_slow_first_frame_is_returned_by_the_starting_call() {
         let folder = tempfile::tempdir().unwrap();
         let look = Look::default();

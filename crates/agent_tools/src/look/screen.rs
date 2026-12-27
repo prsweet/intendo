@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
@@ -9,7 +10,14 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 const STYLES: usize = 8;
 const EXAMPLES: usize = 3;
 
-pub(super) fn describe(terminal: &Term<impl EventListener>) -> String {
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct Screen {
+    pub words: String,
+    cells: u64,
+}
+
+pub(super) fn describe(terminal: &Term<impl EventListener>) -> Screen {
+    let mut cells = DefaultHasher::new();
     let mut lines = Vec::new();
     let mut line = String::new();
     let mut groups = HashMap::<Style, Examples>::new();
@@ -45,10 +53,13 @@ pub(super) fn describe(terminal: &Term<impl EventListener>) -> String {
             line.push(cell.c);
             line.extend(cell.zerowidth().unwrap_or_default());
         }
-        if style.is_some()
-            && let Some(word) = line.get(begin..)
-        {
-            run.push_str(word);
+        // Two controls can trade colours beyond the first few examples of each.
+        if let Some(word) = line.get(begin..) {
+            word.hash(&mut cells);
+            style.hash(&mut cells);
+            if style.is_some() {
+                run.push_str(word);
+            }
         }
     }
     record(&mut groups, style, &mut run, number);
@@ -76,7 +87,10 @@ pub(super) fn describe(terminal: &Term<impl EventListener>) -> String {
     if groups.len() > STYLES {
         lines.push(format!("{} more styles", groups.len() - STYLES));
     }
-    lines.join("\n")
+    Screen {
+        words: lines.join("\n"),
+        cells: cells.finish(),
+    }
 }
 
 #[derive(Default)]
@@ -280,7 +294,7 @@ mod tests {
         let mut terminal = Term::new(Config::default(), &TermSize::new(80, 18), VoidListener);
         let mut parser: Processor = Processor::new();
         parser.advance(&mut terminal, bytes.as_bytes());
-        describe(&terminal)
+        describe(&terminal).words
     }
 
     #[test]

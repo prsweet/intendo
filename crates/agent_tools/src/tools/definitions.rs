@@ -123,7 +123,12 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
              your turn after this."
         }
         Tool::Look => {
-            "See your terminal screen and colours. Network access is limited to localhost. Call again to watch or interact."
+            let mut text =
+                "See your terminal screen and colours. Call again to watch or interact.".to_owned();
+            if agent_launch::program_uses_own_lock() {
+                text.push_str(" The program reaches only this computer.");
+            }
+            return text;
         }
         Tool::Finish if leads_branch => {
             "Hands your branch to the user. Call it only when every step is done. To end your \

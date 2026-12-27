@@ -33,6 +33,11 @@ pub fn tools_for(role: Option<Role>) -> &'static [Tool] {
     }
 }
 
+/// A program inside an agent's lock inherits it. macOS refuses a second one.
+pub fn program_uses_own_lock() -> bool {
+    std::env::var_os(LOCK_VARIABLE).is_none()
+}
+
 /// Arguments to /usr/bin/env. The PTY inherits the server's environment, including
 /// how to reach other agents, so give the program only what it needs.
 pub fn program_arguments(folder: &Path, command: &str) -> Result<Vec<String>> {
@@ -56,9 +61,7 @@ pub fn program_arguments(folder: &Path, command: &str) -> Result<Vec<String>> {
     if !locale {
         arguments.push("LANG=en_US.UTF-8".into());
     }
-    // A program may do no more than its agent. Inside the lock of one it is held to the
-    // same as the agent already, and macOS refuses a second lock there.
-    if std::env::var_os(LOCK_VARIABLE).is_none() {
+    if program_uses_own_lock() {
         arguments.extend([
             PROGRAM.to_owned(),
             "-p".into(),

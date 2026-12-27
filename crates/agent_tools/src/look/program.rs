@@ -19,9 +19,11 @@ use rustix::process::{
 };
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 
+use super::screen::Screen;
 use super::{Input, keys, screen};
 
 const QUIET: Duration = Duration::from_millis(500);
+const BEFORE_INPUT: Duration = Duration::from_secs(2);
 const LIMIT: Duration = Duration::from_secs(10);
 pub(super) const IDLE: Duration = Duration::from_secs(600);
 
@@ -31,7 +33,12 @@ pub(super) struct Program {
     activity: Sender<Activity>,
     shared: Arc<Shared>,
     waiter: Option<JoinHandle<Result<()>>>,
-    previous: String,
+    previous: Option<(String, Screen)>,
+}
+
+enum WaitFor {
+    FirstFrame,
+    Update,
 }
 
 enum Activity {
@@ -210,12 +217,22 @@ impl Program {
             activity,
             shared,
             waiter: Some(waiter),
-            previous: String::new(),
+            previous: None,
         })
     }
 
     pub(super) fn show(&mut self, input: Input) -> Result<String> {
         let start = Instant::now();
+        let mut wait = WaitFor::Update;
+        if input.command.is_some() {
+            if input.text.is_empty() && input.keys.is_empty() {
+                wait = WaitFor::FirstFrame;
+            } else {
+                // Switching to raw mode can flush pending input and change arrow key codes.
+                // A silent program may already be waiting for that input.
+                self.wait_for_screen(WaitFor::FirstFrame, start + BEFORE_INPUT);
+            }
+        }
         let state = self.shared.lock();
         let size = input.size(Some(state.size))?;
         let resize = size.num_cols != state.size.num_cols || size.num_lines != state.size.num_lines;
@@ -246,31 +263,32 @@ impl Program {
                     .context("the program ended before it could take input, give a new command")?;
             }
         }
-        let (screen, status) = self.wait_for_screen(start, input.command.is_some());
+        let (screen, status) = self.wait_for_screen(wait, start + LIMIT);
         let header = format!("{} × {}, {status}", size.num_cols, size.num_lines);
-        let answer = if screen.is_empty() {
+        if let Some((last_header, last_screen)) = &self.previous
+            && *last_header == header
+            && *last_screen == screen
+        {
+            return Ok(format!("{header}, screen unchanged"));
+        }
+        let answer = if screen.words.is_empty() {
             header.clone()
         } else {
-            format!("{header}\n{screen}")
+            format!("{header}\n{}", screen.words)
         };
-        if self.previous == answer {
-            Ok(format!("{header}, screen unchanged"))
-        } else {
-            self.previous.clone_from(&answer);
-            Ok(answer)
-        }
+        self.previous = Some((header, screen));
+        Ok(answer)
     }
 
-    fn wait_for_screen(&self, start: Instant, starting: bool) -> (String, String) {
-        let deadline = start + LIMIT;
-        let mut quiet = start + QUIET;
-        let mut screen = String::new();
+    fn wait_for_screen(&self, wait: WaitFor, deadline: Instant) -> (Screen, String) {
+        let mut quiet = Instant::now() + QUIET;
+        let mut screen = Screen::default();
         loop {
             // The reader can send an event while holding the terminal. Always take
             // these locks in that order, and release the terminal before waiting.
             let terminal = self.terminal.lock();
             let mut state = self.shared.lock();
-            if state.dirty || state.ended || screen.is_empty() {
+            if state.dirty || state.ended || screen.words.is_empty() {
                 let current = screen::describe(&terminal);
                 if screen != current {
                     screen = current;
@@ -281,7 +299,7 @@ impl Program {
             drop(terminal);
 
             let now = Instant::now();
-            let until = if starting && screen.is_empty() {
+            let until = if matches!(wait, WaitFor::FirstFrame) && screen.words.is_empty() {
                 deadline
             } else {
                 quiet.min(deadline)
@@ -296,7 +314,7 @@ impl Program {
                     )
                 } else if state.ended {
                     "ended".into()
-                } else if screen.is_empty() {
+                } else if screen.words.is_empty() {
                     "runs, nothing on the screen".into()
                 } else if now < quiet {
                     "runs, still changing".into()

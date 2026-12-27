@@ -96,6 +96,14 @@ fn everybody_gets_the_tools_of_their_role_and_no_others() {
 }
 
 #[cfg(target_os = "macos")]
+fn look_description(writer: &mut McpClient) -> String {
+    let listed = writer.call("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let look = tools.iter().find(|tool| tool["name"] == "look").unwrap();
+    look["description"].as_str().unwrap().to_owned()
+}
+
+#[cfg(target_os = "macos")]
 #[test]
 fn looking_is_local_and_finishing_closes_the_terminal() {
     use rustix::io::Errno;
@@ -106,6 +114,7 @@ fn looking_is_local_and_finishing_closes_the_terminal() {
     let mut command = hub.set_up(program(), Some(Role::Writer));
     command.env(agent_hub_client::FOLDER_VARIABLE, folder.path());
     let mut writer = McpClient::start(command);
+    assert!(look_description(&mut writer).contains("The program reaches only this computer."));
     let shell = "echo $$; touch seen; env | grep -E '^(INTENDO_|HC_|HERDR_)'; read -r word";
     let (screen, failed) = writer.call_tool("look", json!({"command":shell}));
     assert!(!failed, "{screen}");
@@ -135,6 +144,8 @@ fn inside_the_lock_of_an_agent_a_program_is_held_to_that_one() {
         .env(agent_hub_client::FOLDER_VARIABLE, folder.path())
         .env(agent_hub_client::LOCK_VARIABLE, "1");
     let mut writer = McpClient::start(command);
+    let description = look_description(&mut writer);
+    assert!(!description.contains("only this computer") && !description.contains("localhost"));
     let shell = "touch open; touch closed/file; echo done";
     let (screen, failed) = writer.call_tool("look", json!({"command": shell}));
     assert!(!failed && screen.ends_with("done"), "{screen}");
