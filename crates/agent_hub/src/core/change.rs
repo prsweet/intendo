@@ -530,7 +530,9 @@ impl Core {
             Ok(())
         })
         .context("that plan is gone")??;
-        self.has_answered(caller);
+        if self.plan(id)?.branch(&branch_id).map(Branch::draft) != former {
+            self.has_answered(caller);
+        }
         self.advance(now_ms);
         Ok(self.plan(id)?.clone())
     }

@@ -26,7 +26,9 @@ impl Core {
             .is_some_and(|talk| !talk.letters.is_empty());
         let is_corrected = saved.record(id).is_some_and(|it| it.is_corrected());
         let is_working = branch.state == BranchState::Working;
-        let is_wanted = (is_working && !is_corrected) || has_letters;
+        let is_wanted = (is_working && !is_corrected)
+            || has_letters
+            || self.is_written_to(&saved.plan.project, &seat);
         if manager.agent.is_some()
             || !is_wanted
             || !self.may_appoint(saved, &seat, now_ms)

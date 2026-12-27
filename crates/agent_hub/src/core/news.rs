@@ -166,10 +166,8 @@ impl Core {
                     self.forget_heard(project, *count);
                     continue;
                 }
-                Told::Written(ids) => {
-                    self.was_written(address, ids);
-                    continue;
-                }
+                // See `was_written`.
+                Told::Written(_) => continue,
                 Told::NoAnswerYet(ids) => {
                     self.was_reminded_to_answer(ids);
                     continue;

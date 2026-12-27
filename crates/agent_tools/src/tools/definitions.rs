@@ -142,8 +142,8 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
             "Sends a message to whoever leads a branch, such as the answer to a question."
         }
         Tool::TellUser => {
-            "Sends a message to the user in Intendo, where they may read nothing else of you. So put \
-             all of the answer into it, as Markdown, and don't say it again outside of it."
+            "Sends a complete message to the user in Intendo. They don't see your terminal, so don't \
+             say it there again."
         }
         Tool::AskManager => {
             "Asks whoever leads the work for a decision. The answer comes as a message, so end \

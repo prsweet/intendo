@@ -59,17 +59,14 @@ impl Hub {
             ListAgents::METHOD => {
                 self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, None)?;
-                let mut state = self.core.project_state(&directory);
-                // Every agent can ask this, and what the user says to a manager is between them.
-                state.chat.clear();
-                now::<ListAgents>(state)
+                now::<ListAgents>(self.state_for(&caller, &directory))
             }
             WatchProject::METHOD => {
                 let watch = read::<WatchProject>(params)?;
                 self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, watch.directory.as_deref())?;
                 self.follow_files(&directory);
-                let state = self.core.project_state(&directory);
+                let state = self.state_for(&caller, &directory);
                 if let Some(client) = self.clients.get_mut(&id) {
                     client
                         .watched
@@ -299,6 +296,15 @@ impl Hub {
             }
             _ => bail!("the hub does not know {method}"),
         }
+    }
+
+    /// What the user says to a manager is between them.
+    fn state_for(&mut self, caller: &Caller, directory: &Path) -> ProjectState {
+        let mut state = self.core.project_state(directory);
+        if *caller != Caller::Editor {
+            state.chat.clear();
+        }
+        state
     }
 
     fn later(&mut self, ticket: Ticket, client: ClientId, call: u64) -> Result<Answer> {

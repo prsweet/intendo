@@ -132,8 +132,12 @@ fn a_manager_gets_what_the_user_writes_and_answers_with_a_tool() {
         ]
     );
     assert_eq!(world.times_typed(&lead, "Which colours?"), 1);
-    assert!(world.typed_to(&lead).contains("Answer with `tell_user`"));
-    assert!(!world.typed_to(&lead).contains("has no answer"));
+    assert!(
+        world
+            .typed_to(&lead)
+            .contains("Put your complete answer into `tell_user`")
+    );
+    assert!(!world.typed_to(&lead).contains("has no answer yet"));
     assert_eq!(world.chat(&Seat::ProjectManager), []);
 }
 
@@ -157,36 +161,20 @@ fn whoever_does_not_answer_is_reminded_once_and_then_the_user_is_told() {
     world.write(&branch, "Why two steps?").expect("write");
     world.settle();
     assert_eq!(world.times_typed(&lead, "Why two steps?"), 1);
-    assert_eq!(world.times_typed(&lead, "The user has no answer"), 1);
+    assert_eq!(world.times_typed(&lead, "The user has no answer yet"), 1);
     assert_eq!(
         world.chat(&branch),
         [user("Why two steps?", MessageState::NoAnswer)]
     );
-    world.says(&lead, "One needs the other.").expect("late");
+    // Nobody knows whether this is about it, and the user sees both.
+    world.says(&lead, "The first step is done.").expect("late");
     assert_eq!(
         world.chat(&branch),
         [
-            user("Why two steps?", MessageState::Answered),
-            manager("One needs the other.")
+            user("Why two steps?", MessageState::NoAnswer),
+            manager("The first step is done.")
         ]
     );
-}
-
-#[test]
-fn an_answer_is_not_for_what_was_left_open_before_the_last_one() {
-    let mut world = led();
-    let with = Seat::ProjectManager;
-    world.write(&with, "Why?").expect("write");
-    world.settle();
-    let left = user("Why?", MessageState::NoAnswer);
-    assert_eq!(world.chat(&with), std::slice::from_ref(&left));
-    world.write(&with, "How?").expect("write");
-    world.carry_out_now();
-    world.says(USER_AGENT, "Like this.").expect("answer");
-    world
-        .says(USER_AGENT, "The branch is ready.")
-        .expect("tell");
-    assert_eq!(world.chat(&with)[0], left);
 }
 
 #[test]
@@ -208,8 +196,8 @@ fn a_plan_is_an_answer_and_a_yes_in_the_chat_approves_nothing() {
 }
 
 #[test]
-fn the_steps_of_a_branch_are_an_answer_too() {
-    let (mut world, _, lead, branch) = managed();
+fn what_a_manager_changes_in_its_branch_is_an_answer_too() {
+    let (mut world, plan, lead, branch) = managed();
     world.write(&branch, "Add a test").expect("write");
     world.carry_out_now();
     let change = ChangeBranch {
@@ -220,10 +208,43 @@ fn the_steps_of_a_branch_are_an_answer_too() {
         .core
         .change_branch(&Caller::Agent(lead), change, world.now_ms)
         .expect("plan");
-    assert_eq!(
-        world.chat(&branch),
-        [user("Add a test", MessageState::Answered)]
-    );
+    let answered = user("Add a test", MessageState::Answered);
+    assert_eq!(world.chat(&branch), std::slice::from_ref(&answered));
+    world.settle();
+
+    // The same steps again change nothing, so they tell the user nothing.
+    world.write(&branch, "And another one").expect("write");
+    world.carry_out_now();
+    let lead = world.address_of("pr-1");
+    let same = ChangeBranch {
+        why: String::new(),
+        steps: vec![writes("api", None)],
+    };
+    let caller = Caller::Agent(lead);
+    world
+        .core
+        .change_branch(&caller, same, world.now_ms)
+        .expect("plan");
+    let given = user("And another one", MessageState::Given);
+    assert_eq!(world.chat(&branch)[1], given);
+
+    world.finish("pr-1-api", "Done", None).expect("finish");
+    world.write(&branch, "It is too slow").expect("write");
+    world.carry_out_now();
+    let back = DecideStep {
+        plan,
+        branch: BranchId("pr-1".into()),
+        step: StepId("api".into()),
+        decision: StepDecision::SendBack {
+            note: "Too slow".into(),
+        },
+    };
+    world
+        .core
+        .decide_step(&caller, back, world.now_ms)
+        .expect("back");
+    let answered = user("It is too slow", MessageState::Answered);
+    assert_eq!(world.chat(&branch).last(), Some(&answered));
 }
 
 #[test]
@@ -263,7 +284,7 @@ fn a_message_that_may_have_arrived_is_not_typed_again_but_named_with_the_next() 
             [user("Use Postgres", MessageState::Uncertain)]
         );
         assert_eq!(world.times_typed(&lead, "Use Postgres"), 0);
-        assert_eq!(world.times_typed(&lead, "The user has no answer"), 0);
+        assert_eq!(world.times_typed(&lead, "The user has no answer yet"), 0);
 
         world.write(&branch, "And Redis").expect("write");
         world.carry_out_now();
@@ -302,6 +323,123 @@ fn another_hub_goes_on_with_the_chat_and_types_nothing_twice() {
     world.settle();
     assert_eq!(world.times_typed(&lead, "Which colours?"), 1);
     assert_eq!(world.times_typed(&lead, "And which font?"), 1);
+}
+
+#[test]
+fn a_hub_that_ends_while_it_types_leaves_it_uncertain() {
+    let (mut world, _, lead, branch) = managed();
+    world.write(&branch, "Use Postgres").expect("write");
+    let is_typed = |effect: &Effect| matches!(effect, Effect::Send { .. });
+    assert!(world.core.take_effects().iter().any(is_typed));
+    world.replace_hub();
+    let uncertain = user("Use Postgres", MessageState::Uncertain);
+    assert_eq!(world.chat(&branch), [uncertain]);
+    assert_eq!(world.times_typed(&lead, "Use Postgres"), 0);
+}
+
+#[test]
+fn what_could_not_be_typed_yet_is_typed_later() {
+    for not_yet in [Sent::NotNow, Sent::Question] {
+        let (mut world, _, lead, branch) = managed();
+        world.write(&branch, "Use Postgres").expect("write");
+        world.core.take_effects();
+        world.core.sent(&lead, not_yet, world.now_ms);
+        let waiting = user("Use Postgres", MessageState::Waiting);
+        assert_eq!(world.chat(&branch), [waiting]);
+        world.settle();
+        assert_eq!(world.times_typed(&lead, "Use Postgres"), 1);
+    }
+}
+
+#[test]
+fn what_becomes_known_late_changes_nothing_for_whoever_has_it_now() {
+    for late in [Sent::Unknown, Sent::NotNow, Sent::In { turn: 1 }] {
+        let mut world = led();
+        let with = Seat::ProjectManager;
+        world.write(&with, "Which ones?").expect("write");
+        // It is on its way to the first one when the second takes over.
+        world.core.take_effects();
+        lead(&mut world, "second");
+        world.carry_out_now();
+        world.says("second", "Login.").expect("answer");
+        world.core.sent(USER_AGENT, late, world.now_ms);
+        world.settle();
+        let chat = [
+            user("Which ones?", MessageState::Answered),
+            manager("Login."),
+        ];
+        assert_eq!(world.chat(&with), chat);
+        assert_eq!(world.times_typed("second", "Which ones?"), 1);
+    }
+}
+
+#[test]
+fn whoever_gets_the_address_of_a_manager_later_is_somebody_else() {
+    let mut world = led();
+    let with = Seat::ProjectManager;
+    world.write(&with, "Which ones?").expect("write");
+    world.carry_out_now();
+    world
+        .core
+        .terminal_ended(USER_AGENT, End::Lost, world.now_ms);
+    let mut again = record(ROOT, USER_AGENT, "idle");
+    again.created_ms = world.now_ms;
+    world.core.terminal_changed(again, world.now_ms);
+    lead(&mut world, USER_AGENT);
+    world.carry_out_now();
+    assert_eq!(world.times_typed(USER_AGENT, "Which ones?"), 2);
+}
+
+#[test]
+fn a_word_in_between_is_not_the_answer_while_something_is_tried_out() {
+    use super::trying::{RUNNER, claim, try_out, with_manager};
+    let (mut world, caller) = with_manager(World::new());
+    let Caller::Agent(address) = caller.clone() else {
+        panic!("a manager is an agent")
+    };
+    let with = Seat::ProjectManager;
+    world.write(&with, "It adds nothing").expect("write");
+    world.carry_out_now();
+    try_out(&mut world, &caller, claim("It adds an item"));
+    world.says(&address, "I am having it tried out.").unwrap();
+    world.settle();
+    let given = user("It adds nothing", MessageState::Given);
+    assert_eq!(world.chat(&with)[0], given);
+    assert_eq!(world.times_typed(&address, "no answer yet"), 0);
+
+    world
+        .finish(RUNNER, "It does not", Some(Verdict::NeedsChanges))
+        .expect("finish");
+    assert_eq!(world.times_typed(&address, "no answer yet"), 1);
+    world.says(&address, "You are right.").expect("answer");
+    // The user had been told already that nothing came.
+    assert_eq!(world.chat(&with).len(), 3);
+}
+
+#[test]
+fn a_manager_that_has_left_is_called_back_for_a_message() {
+    let (mut world, _, lead, branch) = managed();
+    let change = ChangeBranch {
+        why: String::new(),
+        steps: vec![writes("api", None)],
+    };
+    world
+        .core
+        .change_branch(&Caller::Agent(lead.clone()), change, world.now_ms)
+        .expect("plan");
+    world.settle();
+    world.finish("pr-1-api", "Done", None).expect("finish");
+    world.finish("pr-1", "It works", None).expect("finish");
+    world
+        .core
+        .terminal_ended(&lead, End::Finished, world.now_ms);
+    world.settle();
+    assert_eq!(world.address_of("pr-1"), lead);
+    world.write(&branch, "Is it fast?").expect("write");
+    world.settle();
+    let next = world.address_of("pr-1");
+    assert_ne!(next, lead);
+    assert_eq!(world.times_typed(&next, "Is it fast?"), 1);
 }
 
 #[test]

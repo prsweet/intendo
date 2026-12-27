@@ -305,15 +305,19 @@ for it: what the user writes (`WriteToManager`) is typed like every other messag
 tool `tell_user`. The words it writes into its own terminal are not shown in the chat.
 
 - **The chat belongs to the seat**, not to the terminal or the conversation. A new manager is told what was said last and gets what
-  the one before left open. `my_work` gives it back to one whose conversation was shortened.
-- **Each message says what became of it** (`MessageState`), so an editor only has to draw it. One that may have arrived is never
-  typed again by itself. It is named with the next one, or when the manager hands in its branch.
-- **A plan is an answer too.** Whoever ends their turn with neither is reminded once. After that the message says that no answer came,
-  and the user can look into the terminal.
+  the one before left open. `my_work` gives it back to one whose conversation was shortened. A manager that has left its branch is
+  started again for a message.
+- **Each message says what became of it** (`MessageState`), so an editor only has to draw it. Who is getting it is saved before it is
+  typed. So one that may have arrived is never typed again by itself. It is named with the next one, or when the manager
+  hands in its branch.
+- **What a manager changes in a plan is an answer too**: a proposal, other steps, work that it sends back. Whoever ends their turn
+  without an answer is reminded once. After that the message says that none came, and the user can look into the terminal.
+- **A manager that waits for something has not answered yet**, whatever it says in between. The hub knows that from what is open: a
+  try-out, a request, a question to its own manager. No model has to say so.
 - **Nothing is approved here.** A "yes" is a message like any other. Plans, permissions and merges have their buttons.
 
-`ProjectState::chat_with` has the messages, and `Change::Chat` each new or changed one. Employees have no such chat. Their
-tools are not told what is in it.
+`ProjectState::chat_with` has the messages, and `Change::Chat` each new or changed one. Employees have no such chat. The
+hub gives it to the editor alone.
 
 ## Limits of a plan
 

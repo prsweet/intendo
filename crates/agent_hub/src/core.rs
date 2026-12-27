@@ -183,7 +183,10 @@ impl Core {
             jobs: BTreeMap::new(),
             plans,
             requests,
-            chat: chat.into_iter().map(|it| (it.message.id, it)).collect(),
+            chat: chat
+                .into_iter()
+                .map(|it| (it.message.id, it.taken_over()))
+                .collect(),
             permissions: BTreeMap::new(),
             files: HashMap::new(),
             clis: Vec::new(),

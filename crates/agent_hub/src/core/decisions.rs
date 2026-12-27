@@ -83,6 +83,7 @@ impl Core {
         if *caller == Caller::Editor {
             self.user_did(&project, sentence);
         }
+        self.has_answered(caller);
         self.advance(now_ms);
         Ok(self.plan(plan)?.clone())
     }

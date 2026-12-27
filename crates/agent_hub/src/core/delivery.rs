@@ -195,12 +195,19 @@ impl Core {
             Some(introduction) => format!("{introduction}\n\n{text}"),
             None => text,
         };
-        terminal.sending = Some(message);
+        let (only_if_idle, cli) = (
+            terminal.record.status.as_deref() == Some("idle"),
+            terminal.cli(),
+        );
+        terminal.sending = Some(message.clone());
+        if let Message::News(told) = &message {
+            self.is_being_written(address, told);
+        }
         self.effects.push(Effect::Send {
             address: address.to_owned(),
             text,
-            only_if_idle: terminal.record.status.as_deref() == Some("idle"),
-            cli: terminal.cli(),
+            only_if_idle,
+            cli,
         });
     }
 
@@ -272,12 +279,9 @@ impl Core {
         let Some(message) = terminal.sending.take() else {
             return;
         };
-        let message = match message {
-            Message::News(told) if matches!(sent, Sent::Refused(_) | Sent::Unknown) => {
-                Message::News(self.leave_uncertain(address, told))
-            }
-            message => message,
-        };
+        if let Message::News(told) = &message {
+            self.was_written(address, told, &sent);
+        }
         let Some(terminal) = self.terminals.get_mut(address) else {
             return;
         };

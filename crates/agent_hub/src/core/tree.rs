@@ -375,6 +375,7 @@ impl Core {
                     let sentence = format!("The user sent `{branch}` back: {note}");
                     self.user_did(&project_plan_id, sentence);
                 }
+                self.has_answered(caller);
                 self.answer_now(plan)?
             }
             BranchDecision::Close => {

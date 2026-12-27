@@ -348,10 +348,8 @@ impl Hub {
     }
 
     fn take_call(&mut self, id: ClientId, message: Message, now_ms: u64) {
-        let client = self.clients.get(&id);
-        let caller = client.and_then(|client| client.caller.as_ref());
         if AFTER_WHAT_COMES_IN.contains(&message.method.as_str())
-            && caller.is_some_and(|caller| self.core.is_being_told(caller))
+            && self.is_being_told(id, message.chat.clone())
         {
             return self.held.push((id, message));
         }
@@ -368,6 +366,15 @@ impl Hub {
             Err(error) => Err(error),
         };
         self.reply(id, call, reply);
+    }
+
+    fn is_being_told(&mut self, id: ClientId, chat: Option<agent_hub_client::Chat>) -> bool {
+        let client = self.clients.get(&id);
+        let Some(caller) = client.and_then(|client| client.caller.clone()) else {
+            return false;
+        };
+        let caller = self.core.caller_of_chat(caller, chat);
+        self.core.is_being_told(&caller)
     }
 
     fn reply(&self, client: ClientId, call: u64, reply: Result<Value>) {
@@ -417,7 +424,11 @@ impl Hub {
                 let state = states
                     .entry(directory.clone())
                     .or_insert_with(|| self.core.project_state(directory));
+                let is_editor = client.caller == Some(Caller::Editor);
                 for change in changes_between(known, state) {
+                    if !is_editor && matches!(change, Change::Chat { .. }) {
+                        continue;
+                    }
                     let change = ProjectChange {
                         project: state.project.clone(),
                         change,

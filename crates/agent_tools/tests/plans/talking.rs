@@ -1,6 +1,11 @@
 //! The user and the managers talk to each other in Intendo, without anybody reading a terminal.
 
-use agent_hub_client::{ChatMessage, MessageState, Seat, Speaker, WriteToManager};
+use agent_hub_client::{
+    Change, ChatMessage, ClientKind, HubClient, HubEvent, MessageState, Seat, Speaker,
+    WatchProject, WriteToManager,
+};
+use futures::executor::block_on;
+use futures::{FutureExt as _, StreamExt as _};
 use serde_json::json;
 
 use crate::orders::{finish, led_branch, plan, plan_branch, write_file};
@@ -87,7 +92,7 @@ fn both_managers_answer_the_user_and_the_chat_outlives_the_hub() {
         let told = world.told(role).join("\n");
         let written = told.matches("The user writes to you in Intendo:").count();
         assert_eq!(written, 2, "{role} was told:\n{told}");
-        assert!(!told.contains("The user has no answer"), "{told}");
+        assert!(!told.contains("The user has no answer yet"), "{told}");
     }
 }
 
@@ -103,5 +108,42 @@ fn the_user_is_told_when_no_answer_comes() {
         (asked.from == Speaker::User { state }).then_some(())
     });
     let told = world.told("project-manager").join("\n");
-    assert_eq!(told.matches("The user has no answer").count(), 1, "{told}");
+    assert_eq!(
+        told.matches("The user has no answer yet").count(),
+        1,
+        "{told}"
+    );
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn nobody_else_is_told_what_the_user_says_to_a_manager() {
+    let mut world = World::new();
+    world.start_manager();
+    let watch = || WatchProject {
+        directory: Some(world.project.clone()),
+    };
+    let other = ClientKind::Assistant {
+        name: "Other".into(),
+        directory: world.project.clone(),
+    };
+    let socket = world.core.hub().socket();
+    let (client, mut events) = HubClient::connect(&socket, &other).expect("connect");
+    block_on(client.call(watch())).expect("watch");
+    let asked = write(
+        &world,
+        &Seat::ProjectManager,
+        &format!("Between us\n> {}", answer("Of course")),
+    );
+    wait_answer(&mut world, &asked, "Of course");
+    let state = block_on(client.call(WatchProject {
+        directory: Some(world.project.clone()),
+    }));
+    let state = state.expect("watch again");
+    assert!(!state.agents.is_empty() && state.chat.is_empty());
+    while let Some(Some(event)) = events.next().now_or_never() {
+        if let HubEvent::ProjectChanged(change) = event {
+            assert!(!matches!(change.change, Change::Chat { .. }), "{change:?}");
+        }
+    }
 }
