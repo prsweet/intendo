@@ -373,7 +373,7 @@ impl Core {
                 address.as_str()
             }
             Caller::Assistant { name, .. } => name,
-            Caller::Editor => "editor",
+            Caller::Editor => directory::STARTED_BY_USER,
         };
         let ticket = self.next_ticket();
         let labels = &mut launch.labels;

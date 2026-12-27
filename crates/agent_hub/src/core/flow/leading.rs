@@ -219,7 +219,7 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
     let mut world = World::new();
     for (address, title) in [
         ("other", "Other CLI"),
-        ("owned", "Our start"),
+        ("owned", "Another agent's"),
         ("gone", "Finished"),
         ("away", "Elsewhere"),
     ] {
@@ -230,7 +230,7 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
     });
     world.core.terminal_updated("owned", world.now_ms, |r| {
         r.labels
-            .insert(directory::STARTED_BY_LABEL.into(), "editor".into());
+            .insert(directory::STARTED_BY_LABEL.into(), "t1".into());
     });
     world
         .core
@@ -241,6 +241,11 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
     assert!(lead(&mut world, None).contains("resume this conversation"));
     display(&mut world, "t2", "Cases");
     display(&mut world, "t3", "Buttons");
+    // The user opens a chat in the app, or in a terminal that is there.
+    world.core.terminal_updated("t3", world.now_ms, |r| {
+        let by_user = directory::STARTED_BY_USER.to_owned();
+        r.labels.insert(directory::STARTED_BY_LABEL.into(), by_user);
+    });
     for choice in [None, Some("owned"), Some("t9")] {
         let choices = lead(&mut world, choice);
         assert!(

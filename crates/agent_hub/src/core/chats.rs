@@ -17,11 +17,12 @@ pub(super) struct Link {
 impl Terminal {
     pub(super) fn shows(&self, project: &str, name: &str) -> bool {
         let name = name.strip_suffix("-mcp-client").unwrap_or(name);
+        let started_by = self.record.labels.get(directory::STARTED_BY_LABEL);
         self.project.as_deref() == Some(project)
             && self.record.state == "live"
             && !self.is_ending
+            && started_by.is_none_or(|by| by == directory::STARTED_BY_USER)
             && ![
-                directory::STARTED_BY_LABEL,
                 directory::SAVED_AS_LABEL,
                 seats::SESSION_LABEL,
                 seats::HUB_LABEL,

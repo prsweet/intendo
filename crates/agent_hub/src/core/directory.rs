@@ -11,6 +11,7 @@ use super::terminals::{Activity, StopReport, Terminal};
 pub const SAVED_AS_LABEL: &str = "intendo.agent";
 /// Marks what the hub started, with who asked for it.
 pub const STARTED_BY_LABEL: &str = "intendo.started-by";
+pub const STARTED_BY_USER: &str = "editor";
 
 const MAX_PURPOSE_CHARS: usize = 200;
 
