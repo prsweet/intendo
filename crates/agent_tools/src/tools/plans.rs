@@ -8,29 +8,26 @@ use agent_hub_client::{
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
 
-use super::definitions::{Context, Input};
+use super::definitions::{Context, Draft, Input};
 use super::reports::{open_plans, report_branch, report_plan, report_step};
+use super::schema::Problems;
 use super::words::{name_of, some_of};
 use super::{ToolOutput, Tools, drafts, input};
 
-impl Input for input::ProposePlan {
-    const CHECKS_ITSELF: bool = true;
+impl Draft for input::ProposePlan {
+    type Ready = ProposePlan;
 
-    fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context {
-            tools,
-            project,
-            mut problems,
-            ..
-        } = context;
-        let branches = drafts::branches(self.branches, None, project, &mut problems);
-        problems.check()?;
-        let plan = tools.hub.call(ProposePlan {
+    fn check(self, context: &Context, problems: &mut Problems) -> Result<ProposePlan> {
+        Ok(ProposePlan {
             title: self.title,
             asked: self.user_asked,
             why_team: self.why_this_team,
-            branches,
-        })?;
+            branches: drafts::branches(self.branches, None, context.project, problems),
+        })
+    }
+
+    fn run(ready: ProposePlan, Context { tools, .. }: Context) -> Result<ToolOutput> {
+        let plan = tools.hub.call(ready)?;
         Ok(tools.after_news(format!(
             "This is plan {}. The user sees it now and decides about it in the app. Nothing starts \
              before that. {}",
@@ -40,35 +37,27 @@ impl Input for input::ProposePlan {
     }
 }
 
-impl Input for input::ChangePlan {
-    const CHECKS_ITSELF: bool = true;
+impl Draft for input::ChangePlan {
+    type Ready = ChangePlan;
 
-    fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context {
-            tools,
-            project,
-            mut problems,
-            ..
-        } = context;
+    fn check(self, context: &Context, problems: &mut Problems) -> Result<ChangePlan> {
+        let project = context.project;
         let id = PlanId(self.plan);
         // That the number is missing is a problem of its own.
         let plan = match self.plan {
             0 => None,
-            _ => Some(plan(project, id)?),
+            _ => Some((plan(project, id)?, self.drop.as_slice())),
         };
-        let branches = drafts::branches(
-            self.branches,
-            plan.map(|plan| (plan, self.drop.as_slice())),
-            project,
-            &mut problems,
-        );
-        problems.check()?;
-        let plan = tools.hub.call(ChangePlan {
+        Ok(ChangePlan {
             id,
             asked: self.user_asked.unwrap_or_default(),
             why: self.why,
-            branches,
-        })?;
+            branches: drafts::branches(self.branches, plan, project, problems),
+        })
+    }
+
+    fn run(ready: ChangePlan, Context { tools, .. }: Context) -> Result<ToolOutput> {
+        let plan = tools.hub.call(ready)?;
         Ok(tools.after_news(format!(
             "The user sees the change to plan {} now and decides about it in the app. Until then \
              everything goes on as it was planned. {}",
@@ -90,23 +79,24 @@ impl Input for input::CheckPlan {
     }
 }
 
-impl Input for input::TryOut {
-    const CHECKS_ITSELF: bool = true;
+impl Draft for input::TryOut {
+    /// `None` only with a problem.
+    type Ready = Option<TryOut>;
 
-    fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context {
-            tools,
-            project,
-            mut problems,
-            ..
-        } = context;
-        let who = drafts::agent(self.agent, Role::Runner, project, &mut problems);
-        problems.check()?;
-        tools.hub.call(TryOut {
+    fn check(self, context: &Context, problems: &mut Problems) -> Result<Option<TryOut>> {
+        let who = drafts::agent(self.agent, Role::Runner, context.project, problems);
+        Ok(who.map(|who| TryOut {
             claim: self.claim,
             how: self.how.unwrap_or_default(),
-            who: who.context("nobody is named who tries it")?,
-        })?;
+            who,
+        }))
+    }
+
+    fn run(ready: Option<TryOut>, context: Context) -> Result<ToolOutput> {
+        let Context { tools, project, .. } = context;
+        tools
+            .hub
+            .call(ready.context("nobody is named who tries it")?)?;
         let stopped = project.try_outs.iter();
         let stopped = stopped.map(|it| format!("This stopped the one before: {}\n", it.claim));
         Ok(format!(
@@ -118,21 +108,21 @@ impl Input for input::TryOut {
     }
 }
 
-impl Input for input::PlanBranch {
-    const CHECKS_ITSELF: bool = true;
+impl Draft for input::PlanBranch {
+    type Ready = ChangeBranch;
 
-    fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context {
-            tools,
-            project,
-            mut problems,
-            ..
-        } = context;
+    fn check(self, context: &Context, problems: &mut Problems) -> Result<ChangeBranch> {
+        let project = context.project;
+        let (_, branch) = context.tools.own_branch(project)?;
+        Ok(ChangeBranch {
+            steps: drafts::steps(self.steps, &self.drop, branch, project, problems),
+            why: self.why.unwrap_or_default(),
+        })
+    }
+
+    fn run(ready: ChangeBranch, Context { tools, project, .. }: Context) -> Result<ToolOutput> {
         let (_, branch) = tools.own_branch(project)?;
-        let steps = drafts::steps(self.steps, &self.drop, branch, project, &mut problems);
-        problems.check()?;
-        let why = self.why.unwrap_or_default();
-        let plan = tools.hub.call(ChangeBranch { steps, why })?;
+        let plan = tools.hub.call(ready)?;
         let steps = plan.branch(&branch.id).into_iter();
         let steps = steps.flat_map(|branch| branch.steps.iter());
         Ok(format!(
@@ -165,12 +155,13 @@ impl Input for input::SendStepBack {
     fn run(self, context: Context) -> Result<ToolOutput> {
         let Context { tools, project, .. } = context;
         let (plan, branch) = tools.own_branch(project)?;
-        let step = &step_of(branch, &self.what)?.draft;
+        let input::SendBack { what, note } = self.0;
+        let step = &step_of(branch, &what)?.draft;
         tools.hub.call(DecideStep {
             plan,
             branch: branch.id.clone(),
             step: step.id.clone(),
-            decision: StepDecision::SendBack { note: self.note },
+            decision: StepDecision::SendBack { note },
         })?;
         let who = step.who.name();
         Ok(format!("{} goes back to {who}. {COMES_BACK}", step.id).into())
@@ -180,11 +171,12 @@ impl Input for input::SendStepBack {
 impl Input for input::SendBranchBack {
     fn run(self, context: Context) -> Result<ToolOutput> {
         let Context { tools, project, .. } = context;
-        let (plan, branch) = running_branch(project, &self.what)?;
+        let input::SendBack { what, note } = self.0;
+        let (plan, branch) = running_branch(project, &what)?;
         tools.hub.call(DecideBranch {
             plan,
             branch: branch.id.clone(),
-            decision: BranchDecision::SendBack { note: self.note },
+            decision: BranchDecision::SendBack { note },
         })?;
         Ok(format!("{} is worked on again. {COMES_BACK}", branch.id).into())
     }

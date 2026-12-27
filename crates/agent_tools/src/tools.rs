@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 use crate::hub_link::{HubLink, variable};
 use crate::mcp::Call;
 use definitions::{definition, listed};
+use schema::Choices;
 
 /// For the CLIs that end a call after a minute.
 const DEFAULT_HOLD: Duration = Duration::from_secs(50);
@@ -133,11 +134,12 @@ impl Tools {
         }
         // A service can list once for all its conversations. Each call still has
         // to come from the conversation that got the seat.
+        let choices = Choices::of(project);
         let audiences = [Audience::Leading, Audience::Own];
         let shared = Tool::ALL.iter().filter_map(|&tool| {
             let mut audiences = audiences.into_iter();
             let audience = audiences.find(|it| agent_launch::has_tool(*it, tool))?;
-            Some(listed(tool, audience, project))
+            Some(listed(tool, audience, project, &choices))
         });
         shared.collect()
     }
@@ -167,7 +169,9 @@ impl Tools {
         let audience = self.audience();
         let tools = Tool::ALL.iter().copied();
         let tools = tools.filter(|tool| agent_launch::has_tool(audience, *tool));
-        tools.map(|tool| listed(tool, audience, project)).collect()
+        let choices = Choices::of(project);
+        let listed = |tool| listed(tool, audience, project, &choices);
+        tools.map(listed).collect()
     }
 
     /// `None` if the caller has no such tool.

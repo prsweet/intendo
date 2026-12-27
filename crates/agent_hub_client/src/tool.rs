@@ -54,7 +54,8 @@ pub enum Audience {
 /// What a call does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Nothing, so a CLI may do it without asking the user first.
+    /// Nothing that anybody else would notice, so a CLI may do it without asking the user
+    /// first.
     Reads,
     Acts,
 }

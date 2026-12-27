@@ -8,10 +8,14 @@ use agent_hub_client::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::schema::{Choices, Problems};
+use super::schema::Problems;
 use super::*;
 
 const MANAGER: Audience = Audience::Role(Role::ProjectManager);
+
+fn listed(tool: Tool, audience: Audience, project: &ProjectState) -> Value {
+    definitions::listed(tool, audience, project, &Choices::of(project))
+}
 
 fn read_partly<T: schemars::JsonSchema + DeserializeOwned>(
     arguments: Map<String, Value>,

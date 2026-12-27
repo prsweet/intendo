@@ -14,11 +14,8 @@ use super::schema::{Choices, Problems, read, schema_of};
 use super::{ToolOutput, Tools, input};
 use crate::mcp::Call;
 
-/// What an AI fills in to call a tool, and what is done with it.
+/// What an AI fills in to call a tool, and what is done with it once it has the right form.
 pub(super) trait Input: JsonSchema + DeserializeOwned {
-    /// Whether it looks for more that is wrong than the form, and checks
-    /// [`Context::problems`] itself. The AI hears of all its mistakes at once then.
-    const CHECKS_ITSELF: bool = false;
     /// Whether it is about the agents, plans or choices of the project.
     const NEEDS_THE_PROJECT: bool = true;
 
@@ -38,11 +35,20 @@ pub(super) trait Input: JsonSchema + DeserializeOwned {
     }
 }
 
+/// An input that can have more wrong with it than its form. The AI hears of everything at
+/// once, and only what has no problem is [`Ready`](Self::Ready).
+pub(super) trait Draft: JsonSchema + DeserializeOwned {
+    type Ready;
+
+    fn check(self, context: &Context, problems: &mut Problems) -> Result<Self::Ready>;
+
+    fn run(ready: Self::Ready, context: Context) -> Result<ToolOutput>;
+}
+
 pub(super) struct Context<'a> {
     pub tools: &'a Tools,
     /// Empty if the input does not need it.
     pub project: &'a ProjectState,
-    pub problems: Problems,
     pub call: Call,
 }
 
@@ -62,6 +68,15 @@ fn takes<T: Input>(words: &'static str) -> Definition {
     }
 }
 
+fn takes_draft<T: Draft>(words: &'static str) -> Definition {
+    Definition {
+        words,
+        also: |_| String::new(),
+        schema: schema_of::<T>,
+        run: run_draft::<T>,
+    }
+}
+
 fn run<T: Input>(tools: &Tools, arguments: Map<String, Value>, call: Call) -> Result<ToolOutput> {
     let project = &match T::NEEDS_THE_PROJECT {
         true => tools.hub.project()?,
@@ -69,24 +84,44 @@ fn run<T: Input>(tools: &Tools, arguments: Map<String, Value>, call: Call) -> Re
     };
     let mut problems = Problems::default();
     let input = T::read(arguments, &Choices::of(project), &mut problems)?;
-    if !T::CHECKS_ITSELF {
-        std::mem::take(&mut problems).check()?;
-    }
+    problems.check()?;
     input.run(Context {
         tools,
         project,
-        problems,
         call,
     })
 }
 
+fn run_draft<T: Draft>(
+    tools: &Tools,
+    arguments: Map<String, Value>,
+    call: Call,
+) -> Result<ToolOutput> {
+    let project = &tools.hub.project()?;
+    let mut problems = Problems::default();
+    let input: T = read(arguments, &Choices::of(project), &mut problems)?;
+    let context = Context {
+        tools,
+        project,
+        call,
+    };
+    let ready = input.check(&context, &mut problems)?;
+    problems.check()?;
+    T::run(ready, context)
+}
+
 /// As a CLI lists it to its model.
-pub(super) fn listed(tool: Tool, audience: Audience, project: &ProjectState) -> Value {
+pub(super) fn listed(
+    tool: Tool,
+    audience: Audience,
+    project: &ProjectState,
+    choices: &Choices,
+) -> Value {
     let definition = definition(tool, audience);
     json!({
         "name": tool.name(),
         "description": format!("{}{}", definition.words, (definition.also)(project)),
-        "inputSchema": (definition.schema)(&Choices::of(project)),
+        "inputSchema": (definition.schema)(choices),
         "annotations": { "readOnlyHint": tool.access() == Access::Reads },
     })
 }
@@ -116,26 +151,26 @@ pub(super) fn definition(tool: Tool, audience: Audience) -> Definition {
             "Who works in this project and what they are doing, which agents and teams are saved, \
              and which models can be chosen.",
         ),
-        Tool::ProposePlan => takes::<input::ProposePlan>(
+        Tool::ProposePlan => takes_draft::<input::ProposePlan>(
             "Shows the user a plan of work for other agents. The user approves it, and then \
              everybody in it is started. Returns at once. `list_agents` shows who there is, so \
              call that first.",
         ),
-        Tool::ChangePlan => takes::<input::ChangePlan>(
+        Tool::ChangePlan => takes_draft::<input::ChangePlan>(
             "Proposes a change to a plan that is running. The user has to approve it too. Branches \
              are described as for `propose_plan`.",
         ),
         Tool::CheckPlan => takes::<input::CheckPlan>(
             "How far a plan is and how the answers begin. Returns at once.",
         ),
-        Tool::TryOut => takes::<input::TryOut>(
+        Tool::TryOut => takes_draft::<input::TryOut>(
             "Has somebody find out by trying whether something is so in the project as it is now, \
              for when the user says that it behaves otherwise than you read it, or when reading \
              leaves it open. Nobody has to approve it, and it changes nothing: it happens in a \
              copy that is thrown away. Returns at once, and the answer comes as a message. There \
              is one at a time, and another one takes its place.",
         ),
-        Tool::PlanBranch => takes::<input::PlanBranch>(
+        Tool::PlanBranch => takes_draft::<input::PlanBranch>(
             "Plans the steps of your branch, or changes them. They start by themselves, without \
              anybody's approval. Returns at once. `list_agents` shows who there is, so call that \
              first.",

@@ -290,22 +290,20 @@ pub struct CheckBranch {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
-pub struct SendStepBack {
+pub struct SendBack {
     /// The id of what is not right yet.
     pub what: String,
     /// What is wrong or missing, and what it should be.
     pub note: String,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-#[schemars(!default)]
-pub struct SendBranchBack {
-    /// The id of what is not right yet.
-    pub what: String,
-    /// What is wrong or missing, and what it should be.
-    pub note: String,
-}
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SendStepBack(pub SendBack);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SendBranchBack(pub SendBack);
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -418,7 +416,8 @@ pub struct RememberOnBranch {
     #[serde(default)]
     pub fact: String,
     /// The fact that is not true any more, as you were told it. Never a decision of the
-    /// user, unless they have decided otherwise.
+    /// user, unless they have decided otherwise. What holds on the branch, only its
+    /// manager takes back.
     pub instead_of: Option<String>,
     /// Who has to know it: `branch` for everybody on this branch until it is merged, such
     /// as a decision of the user, or what was tried and does not work; `project` for
