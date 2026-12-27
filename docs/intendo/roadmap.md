@@ -117,10 +117,16 @@ used it.
      work was checked with. In ten plans of a real project 18 checks were almost all different, but one command was in 15.
    - *Before it,* six new chats were asked who had decided how a text is written. All of them found the text, one of the six
      found out that it was the user, and they needed 4 to 10 calls. The same question is asked again with it.
-   - *Open:* what each part of the project is.
-3. **An index, given at the start of a step** as a short page about the code that it needs. A map as a *tool* was offered once on
-   the real job, and the agent never called it. Whether it helps when it is there from the beginning was not tried, and is
-   tried first.
+   - What each part of the project is, was the third of them. It fell away with the index below.
+3. **An index, given at the start of a step** as a short page about the code that it needs. *Measured first, and not built:*
+   in the project that it was measured on, it would not have saved one request.
+   - Eight finished steps and eleven plans of a project with 74 files. The pages were made by rules from the commit that the
+     step began with, and only then compared with what the agent had really read.
+   - Nobody was searching. The writers made 1 to 5 requests before the first edit and had the files after the first one, as
+     the plan names 2 to 13 of them. Before the eleven plans there was no request that only searched.
+   - What costs is reading large files whole. In the largest step that was 250,000 characters before the first edit.
+   - It says nothing about a project with thousands of files, or about a chat that nobody gives a plan to. If one of the two
+     turns out to search a lot, the same measurement is made there before anything is built.
 
 The first part was tried with a real chat: connected, asked to lead, a plan, the work of another agent, merged. With OpenCode
 as it normally runs, behind a service of its own, it got as far as the approved plan, as its free messages were used up.
