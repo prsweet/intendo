@@ -97,16 +97,21 @@ impl Look {
             let size = input.size(None)?;
             state.stop()?;
             state.program = Some(Program::start(folder, size, command, program::IDLE)?);
-            state.capture = matches!(role, Some(Role::Writer | Role::Tester))
-                .then(|| capture::Capture::new(folder, command));
+            let save = matches!(role, Some(Role::Writer | Role::Tester));
+            state.capture = Some(capture::Capture::new(folder, save.then_some(command)));
         }
         let State {
             program, capture, ..
         } = &mut *state;
-        program
+        let program = program
             .as_mut()
-            .context("No program has started. Call look with a command first.")?
-            .show(input, capture.as_mut())
+            .context("No program has started. Call look with a command first.")?;
+        let changed = capture.as_mut().and_then(capture::Capture::changed_files);
+        let mut answer = program.show(input, capture.as_mut())?;
+        if let Some(names) = changed {
+            answer.push_str(&format!("\nChanged after this program started: {names}"));
+        }
+        Ok(answer)
     }
 
     /// Calls arrive on different threads. Another look must not start a program
@@ -118,7 +123,7 @@ impl Look {
         let mut state = self.lock();
         state.stop()?;
         #[cfg(target_os = "macos")]
-        let screen = state.capture.as_ref().and_then(capture::Capture::hand_in);
+        let screen = state.capture.as_mut().and_then(capture::Capture::hand_in);
         #[cfg(not(target_os = "macos"))]
         let screen = None;
         // A letter waiting at finish can send the agent back to work without another look.
@@ -250,13 +255,13 @@ mod tests {
         look.in_folder(folder.path(), input(json!({"command":"echo hello"})))
             .unwrap();
         let refused: Result<()> = look.finish(|screen| {
-            assert!(!screen.unwrap().outdated);
+            assert!(screen.unwrap().changes.is_empty());
             bail!("a letter arrived")
         });
         assert!(refused.is_err());
         std::fs::write(folder.path().join("file"), "more").unwrap();
         let screen = look.finish(Ok).unwrap().unwrap();
-        assert!(screen.outdated && screen.ansi.contains("hello"));
+        assert!(screen.changes.paths == ["file"] && screen.ansi.contains("hello"));
         assert!(look.finish(Ok).unwrap().is_none());
     }
 

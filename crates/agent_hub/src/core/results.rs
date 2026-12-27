@@ -224,7 +224,7 @@ fn has_handled(
     ) && let Some((_, record)) = saved.step_mut(id, step_id)
         && let Some(screen) = record.handover.as_mut().and_then(|it| it.screen.as_mut())
     {
-        screen.outdated = true;
+        screen.joined = true;
     }
     match result {
         Ok(Done::Committed) => {
@@ -266,7 +266,6 @@ fn has_handled(
         }) => {
             if let Some(screen) = &mut handover.screen {
                 screen.commit = commit.clone().or(unchanged);
-                screen.outdated |= screen.commit.is_none();
                 screen.done_ms = now_ms;
             }
             let is_new = commit.is_some();

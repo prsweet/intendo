@@ -18,7 +18,7 @@ use terminal::{
     Color, Content, MouseInputMode, TerminalBounds, TerminalBuilder, is_app_chosen_exact_color,
     is_default_background_color,
 };
-use terminal_view::terminal_element::convert_color;
+use terminal_view::terminal_element::{TerminalElement, convert_color};
 use theme::{ActiveTheme as _, Theme};
 use theme_settings::ThemeSettings;
 use ui::utils::ensure_minimum_contrast;
@@ -149,7 +149,7 @@ impl Screen {
                 text.push(cell.character());
                 text.extend(cell.zerowidth().into_iter().flatten());
             }
-            let mut color = readable(color, background, minimum_contrast, theme);
+            let mut color = readable(cell.character(), color, background, minimum_contrast, theme);
             if cell.is_dim() {
                 color.a *= 0.7;
             }
@@ -321,10 +321,16 @@ pub(crate) fn font(cx: &App) -> String {
 
 /// As a terminal shows it: a colour of the theme never disappears in another one. What the
 /// program chose exactly stays as bad as it is, since that is for the user to see.
-fn readable(color: Color, background: Color, minimum_contrast: f32, theme: &Theme) -> Hsla {
+fn readable(
+    character: char,
+    color: Color,
+    background: Color,
+    minimum_contrast: f32,
+    theme: &Theme,
+) -> Hsla {
     let chosen = is_app_chosen_exact_color(color);
     let color = convert_color(&color, theme);
-    if chosen || minimum_contrast <= 0. {
+    if chosen || minimum_contrast <= 0. || TerminalElement::is_decorative_character(character) {
         return color;
     }
     ensure_minimum_contrast(color, convert_color(&background, theme), minimum_contrast)
@@ -410,7 +416,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_what_the_program_chose_itself_can_be_unreadable(cx: &mut gpui::TestAppContext) {
+    fn saved_screen_keeps_decorations_and_exact_colours_but_lifts_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use terminal::{NamedColor, Rgb};
         use ui::utils::apca_contrast;
 
@@ -420,12 +428,31 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             let theme = cx.theme();
             let on_itself = |color| {
-                let drawn = readable(color, color, 45., theme);
+                let drawn = readable('A', color, color, 45., theme);
                 apca_contrast(drawn, convert_color(&color, theme)).abs()
             };
             assert!(on_itself(Color::Named(NamedColor::Blue)) >= 45.);
             assert!(on_itself(Color::Indexed(15)) >= 45.);
             assert_eq!(on_itself(Color::Spec(Rgb { r: 9, g: 9, b: 90 })), 0.);
+        });
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let screen = Screen::replay(
+                &TerminalScreen {
+                    command: "demo".into(),
+                    columns: 10,
+                    rows: 2,
+                    ansi: "\x1b[34;44m▶A".into(),
+                    changes: Default::default(),
+                },
+                window,
+                cx,
+            );
+            let [icon, letter] = screen.letters.as_slice() else {
+                panic!("expected two letters")
+            };
+            assert_eq!(Some(icon.color), icon.background);
+            assert_ne!(Some(letter.color), letter.background);
         });
     }
 

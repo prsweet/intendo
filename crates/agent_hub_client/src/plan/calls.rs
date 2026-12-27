@@ -141,6 +141,52 @@ pub struct Finish {
     pub screen: Option<TerminalScreen>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenChanges {
+    pub paths: Vec<String>,
+    pub total: usize,
+    #[serde(default)]
+    pub unknown: bool,
+}
+
+impl ScreenChanges {
+    pub const LIMIT: usize = 5;
+
+    pub fn is_empty(&self) -> bool {
+        self.total == 0 && !self.unknown
+    }
+
+    pub fn names(&self) -> Option<String> {
+        if self.paths.is_empty() {
+            return None;
+        }
+        let mut names = self.paths.join(", ");
+        if names.chars().any(char::is_control) {
+            names = names.escape_debug().to_string();
+        }
+        if self.total > self.paths.len() {
+            names.push_str(&format!(" ({} files total)", self.total));
+        }
+        Some(names)
+    }
+
+    pub(super) fn read<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Earlier(bool),
+            Now(ScreenChanges),
+        }
+        Ok(match Saved::deserialize(input)? {
+            Saved::Earlier(unknown) => Self {
+                unknown,
+                ..Self::default()
+            },
+            Saved::Now(changes) => changes,
+        })
+    }
+}
+
 /// The visible grid at the last look, without terminal history or input.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalScreen {
@@ -148,8 +194,13 @@ pub struct TerminalScreen {
     pub columns: u16,
     pub rows: u16,
     pub ansi: String,
-    #[serde(default)]
-    pub outdated: bool,
+    #[serde(
+        default,
+        alias = "outdated",
+        deserialize_with = "ScreenChanges::read",
+        skip_serializing_if = "ScreenChanges::is_empty"
+    )]
+    pub changes: ScreenChanges,
 }
 
 impl TerminalScreen {
@@ -158,6 +209,7 @@ impl TerminalScreen {
     pub fn fits(&self) -> bool {
         (2..=500).contains(&self.columns)
             && (1..=200).contains(&self.rows)
+            && self.changes.paths.len() <= ScreenChanges::LIMIT
             && !self.ansi.is_empty()
             && self.ansi.len() + self.command.len() <= Self::MAX_BYTES
             && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= Self::MAX_BYTES)
@@ -235,11 +287,29 @@ mod screen_tests {
             columns: 80,
             rows: 18,
             ansi: "Here".into(),
-            outdated: false,
+            changes: Default::default(),
         });
         let before: Before = serde_json::from_value(serde_json::to_value(finish).unwrap()).unwrap();
         assert_eq!(before.answer, "done");
         assert_eq!(before.verdict, None);
+    }
+
+    #[test]
+    fn old_screens_without_paths_keep_their_warning() {
+        for old in [true, false] {
+            let screen: TerminalScreen = serde_json::from_value(serde_json::json!({
+                "command":"demo", "columns":80, "rows":20, "ansi":"Hi", "outdated":old
+            }))
+            .unwrap();
+            assert_eq!(screen.changes.unknown, old);
+            assert!(screen.changes.names().is_none());
+            let saved: BranchScreen = serde_json::from_value(serde_json::json!({
+                "step":"demo","commit":"abc","done_ms":12,"file":"a","outdated":old
+            }))
+            .unwrap();
+            assert_eq!(saved.outdated(), old);
+            assert!(!saved.joined);
+        }
     }
 
     #[test]
@@ -249,7 +319,7 @@ mod screen_tests {
             columns: 80,
             rows: 18,
             ansi: "x".into(),
-            outdated: false,
+            changes: Default::default(),
         };
         assert!(screen.fits());
         screen.ansi = "\x1b[0m".repeat(8000);

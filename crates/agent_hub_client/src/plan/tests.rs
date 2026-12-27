@@ -133,11 +133,13 @@ fn a_change_leaves_the_same_steps_alone_and_starts_different_ones_again() {
     before.steps[2].state = StepState::Working;
     for step in &before.steps {
         before.screens.push(BranchScreen {
+            who: None,
             step: step.draft.id.clone(),
             commit: Some("abc".into()),
             done_ms: 42,
             file: "screen.json".into(),
-            outdated: false,
+            changes: Default::default(),
+            joined: false,
         });
     }
     let plan = plan(vec![before.clone()]);

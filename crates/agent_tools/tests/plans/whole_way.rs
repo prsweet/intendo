@@ -32,6 +32,7 @@ fn both_screens_survive_a_correction_and_a_new_hub() {
     let first = result(&mut world);
     let saved = first.screens.first().expect("file for the first screen");
     assert_eq!(saved.step, StepId("code".into()));
+    assert_eq!(saved.who.as_deref(), Some(first.steps[0].draft.who.name()));
     assert_eq!(saved.commit.as_deref(), first.steps[0].commit());
     let path = &saved.file;
     let read = |file: &std::path::Path| {
@@ -39,7 +40,7 @@ fn both_screens_survive_a_correction_and_a_new_hub() {
     };
     let before = read(path);
     assert_eq!((before.columns, before.rows), (80, 18));
-    assert!(!saved.outdated);
+    assert!(!saved.outdated());
     assert!(before.ansi.contains("38;5;1mFirst"));
     world
         .call(SendComments {
@@ -105,9 +106,12 @@ fn a_tester_keeps_the_screen_of_the_copy_without_becoming_its_author() {
     assert_eq!(branch.screens.len(), 1);
     let saved = &branch.screens[0];
     assert_eq!(saved.step, tester.draft.id);
+    assert_eq!(saved.who.as_deref(), Some(tester.draft.who.name()));
     assert!(saved.commit.is_some());
     assert_eq!(saved.commit.as_deref(), writer.commit());
-    assert!(saved.outdated);
+    assert_eq!(saved.changes.paths, ["scratch"]);
+    assert_eq!(saved.changes.total, 1);
+    assert!(!saved.joined);
     let data = std::fs::read(&saved.file).unwrap();
     let screen: TerminalScreen = serde_json::from_slice(&data).unwrap();
     assert!(screen.ansi.contains("Green"));

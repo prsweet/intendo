@@ -328,7 +328,11 @@ impl Program {
                 if let Some(capture) = capture {
                     let size = state.size;
                     drop(state);
-                    let ansi = capture::encode(&terminal);
+                    let ansi = if capture.keeps_screen() {
+                        capture::encode(&terminal)
+                    } else {
+                        None
+                    };
                     drop(terminal);
                     capture.record(ansi, size);
                 }

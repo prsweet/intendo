@@ -55,17 +55,20 @@ impl Core {
         });
     }
 
-    pub fn screen_for(&self, caller: &Caller) -> Option<(PlanId, StepId)> {
+    pub fn screen_for(&self, caller: &Caller) -> Option<(PlanId, StepId, String)> {
         let Caller::Agent(address) = caller else {
             return None;
         };
         if !matches!(self.role_of(address)?, Role::Writer | Role::Tester) {
             return None;
         }
-        let (plan, Seat::Employee { step, .. }) = self.seat_for(caller, Tool::Finish).ok()? else {
+        let (plan, Seat::Employee { branch, step, .. }) =
+            self.seat_for(caller, Tool::Finish).ok()?
+        else {
             return None;
         };
-        Some((plan, step))
+        let author = self.plan(plan).ok()?.branch(&branch)?.step(&step)?;
+        Some((plan, step, author.draft.who.name().to_owned()))
     }
 
     pub fn finish(

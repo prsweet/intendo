@@ -53,21 +53,32 @@ impl Shown {
                 columns: 80,
                 rows: 18,
                 ansi,
-                outdated: false,
+                changes: Default::default(),
             };
             let file = root.with_file_name(format!("screen-{number}.json"));
             std::fs::write(&file, serde_json::to_vec(&screen)?)?;
             Ok(BranchScreen {
                 file,
                 step: step.draft.id.clone(),
+                who: Some(step.draft.who.name().to_owned()),
                 commit: step.commit().map(str::to_owned),
                 done_ms: number as u64 + 10,
-                outdated,
+                changes: if outdated {
+                    agent_hub_client::ScreenChanges {
+                        paths: vec!["README.md".into(), "test_cases.py".into()],
+                        total: 2,
+                        unknown: false,
+                    }
+                } else {
+                    Default::default()
+                },
+                joined: outdated,
             })
         };
         let first = saved(1, false)?;
         let earlier = saved(2, true)?;
         let mut latest = saved(3, false)?;
+        step.draft.who = AgentChoice::saved("Lea");
         let other = branch
             .steps
             .iter_mut()
@@ -76,6 +87,7 @@ impl Shown {
             .context("there is no second writer")?;
         other.draft.who = AgentChoice::saved("Theo");
         latest.step = other.draft.id.clone();
+        latest.who = Some(other.draft.who.name().to_owned());
         latest.commit = other.commit().map(str::to_owned);
         let more = vec![earlier, latest.clone(), first];
         branch.screens.push(latest.clone());
@@ -227,7 +239,7 @@ fn set_screens(state: &mut ProjectState, screens: Vec<BranchScreen>) -> Result<(
 
 fn colours() -> TerminalScreen {
     TerminalScreen {
-        command: "shop status --colour".into(), columns: 80, rows: 18, outdated: false,
+        command: "shop status --colour".into(), columns: 80, rows: 18, changes: Default::default(),
         ansi: concat!(
             "\x1b[2;4HShop   Sessions",
             "\x1b[5;4H\x1b[38;5;15mBright white       Ada Lovelace                      30 days\x1b[0m",
@@ -275,6 +287,6 @@ fn wide() -> Result<TerminalScreen> {
         columns: 120,
         rows: 40,
         ansi,
-        outdated: false,
+        changes: Default::default(),
     })
 }

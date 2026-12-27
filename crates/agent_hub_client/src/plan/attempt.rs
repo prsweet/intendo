@@ -211,18 +211,20 @@ mod tests {
     fn a_later_change_without_a_screen_makes_the_last_picture_old() {
         let mut work = branch(vec![wrote("first", &["abc"], 3)]);
         let screen = BranchScreen {
+            who: None,
             step: StepId("first".into()),
             commit: Some("abc".into()),
             done_ms: 3,
             file: "first.json".into(),
-            outdated: false,
+            changes: Default::default(),
+            joined: false,
         };
         work.screens.push(screen.clone());
         assert_eq!(work.current_screen(), Some(&screen));
         work.steps.push(wrote("second", &["def"], 4));
         assert_eq!(work.current_screen(), None);
         work.screens.push(BranchScreen {
-            outdated: true,
+            joined: true,
             done_ms: 5,
             ..screen
         });

@@ -96,11 +96,16 @@ fn by_time(branch: &Branch) -> Vec<&BranchScreen> {
 
 fn caption(branch: &Branch, saved: &BranchScreen) -> String {
     let step = branch.step(&saved.step);
-    let name = step.map_or("the agent", |step| step.draft.who.name());
-    if saved.outdated {
+    let name = saved
+        .who
+        .as_deref()
+        .or_else(|| step.map(|step| step.draft.who.name()))
+        .unwrap_or("the agent");
+    if saved.changes.unknown {
         format!("How it looked before {name}'s last changes")
-    } else if branch.current_screen().is_none()
-        && branch.screens.iter().max_by_key(|it| it.done_ms) == Some(saved)
+    } else if saved.commit.is_none()
+        || branch.changed_since(saved)
+            && branch.screens.iter().max_by_key(|it| it.done_ms) == Some(saved)
     {
         "How it looked before the last changes".into()
     } else if step.is_some_and(|step| matches!(step.draft.kind, StepKind::Test)) {
@@ -376,7 +381,28 @@ impl Render for Screens {
             .w_full()
             .gap_1p5()
             .child(self.header(branch, index, saved, cx))
-            .child(self.picture(window, cx));
+            .child(self.picture(window, cx))
+            .when_some(saved.changes.names(), |show, names| {
+                let note = format!("Changed after this: {names}");
+                show.child(
+                    div()
+                        .id("changed-files")
+                        .child(
+                            Label::new(note.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        )
+                        .tooltip(Tooltip::text(note)),
+                )
+            })
+            .when(saved.joined, |show| {
+                show.child(
+                    Label::new("Work from another step was merged in later.")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            });
         let inline = v_flex().w_full().my_2().gap_1().flex_shrink_0();
         if self.large {
             let size = window.viewport_size();
@@ -404,29 +430,54 @@ mod tests {
     use plan_view::{Example, example_project};
 
     #[test]
+    fn saved_screen_remembers_who_handed_it_in_after_a_handoff() {
+        let mut state = example_project(Example::Ready);
+        let branch = &mut state.plans[0].branches[0];
+        let step = &mut branch.steps[0];
+        step.draft.who = AgentChoice::saved("Theo");
+        let mut record = serde_json::json!({
+            "step": step.draft.id, "commit": "abc", "done_ms": 1,
+            "file": "screen.json", "outdated": false,
+        });
+        let old = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(
+            caption(branch, &old),
+            "How it looked when Theo handed it in"
+        );
+        record["who"] = "Mia".into();
+        let handed_in = serde_json::from_value(record).unwrap();
+        assert_eq!(
+            caption(branch, &handed_in),
+            "How it looked when Mia handed it in"
+        );
+    }
+
+    #[test]
     fn the_caption_says_what_was_tried_and_what_has_changed_since() {
         let mut state = example_project(Example::Ready);
         let branch = &mut state.plans[0].branches[0];
         let step = &mut branch.steps[0];
         step.draft.who = AgentChoice::saved("Mia");
         let mut saved = BranchScreen {
+            who: None,
             step: step.draft.id.clone(),
             commit: Some("abc".into()),
             done_ms: u64::MAX - 1,
             file: "screen.json".into(),
-            outdated: false,
+            changes: Default::default(),
+            joined: false,
         };
         branch.screens.push(saved.clone());
         assert_eq!(
             caption(branch, &saved),
             "How it looked when Mia handed it in"
         );
-        saved.outdated = true;
+        saved.changes.unknown = true;
         assert_eq!(
             caption(branch, &saved),
             "How it looked before Mia's last changes"
         );
-        saved.outdated = false;
+        saved.changes.unknown = false;
         branch.steps[0].draft.kind = StepKind::Test;
         assert_eq!(caption(branch, &saved), "How it looked when Mia tried it");
         branch.steps[1].attempts.push(Attempt {

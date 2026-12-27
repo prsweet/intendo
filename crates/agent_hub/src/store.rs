@@ -176,7 +176,7 @@ mod tests {
             columns: 80,
             rows: 20,
             ansi: "the screen".into(),
-            outdated: false,
+            changes: Default::default(),
         };
         let id = PlanId(12);
         let file = store.screens.save(id, &screen).unwrap();
@@ -190,11 +190,13 @@ mod tests {
         .unwrap();
         let mut branch = Branch::new(draft);
         branch.screens.push(BranchScreen {
+            who: None,
             file: file.clone(),
             step: StepId("code".into()),
             commit: Some("abc".into()),
             done_ms: 42,
-            outdated: false,
+            changes: Default::default(),
+            joined: false,
         });
         let mut plan = Plan::new(
             id,

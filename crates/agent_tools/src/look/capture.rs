@@ -1,11 +1,6 @@
-use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsStr;
+mod files;
+
 use std::fmt::Write as _;
-use std::fs;
-use std::hash::{Hash, Hasher};
-use std::io;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use agent_hub_client::TerminalScreen;
@@ -14,98 +9,54 @@ use alacritty_terminal::event::{EventListener, WindowSize};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
-use anyhow::{Context as _, Result, bail};
-use smol::process::Command;
+use self::files::Files;
 
 use super::screen::resolve;
 
 pub(super) struct Capture {
     folder: PathBuf,
-    command: String,
-    last: Option<(Option<u64>, TerminalScreen)>,
+    command: Option<String>,
+    last: Option<TerminalScreen>,
+    files: Files,
 }
 
 impl Capture {
-    pub(super) fn new(folder: &Path, command: &str) -> Self {
+    pub(super) fn new(folder: &Path, command: Option<&str>) -> Self {
         Self {
             folder: folder.to_owned(),
-            command: command.to_owned(),
+            command: command.map(str::to_owned),
             last: None,
+            files: Files::default(),
         }
     }
 
+    pub(super) fn keeps_screen(&self) -> bool {
+        self.command.is_some()
+    }
+
+    pub(super) fn changed_files(&mut self) -> Option<String> {
+        self.files.changes(&self.folder).names()
+    }
+
     pub(super) fn record(&mut self, ansi: Option<String>, size: WindowSize) {
+        self.files.after_look(&self.folder);
         self.last = ansi.and_then(|ansi| {
             let screen = TerminalScreen {
-                command: self.command.clone(),
+                command: self.command.clone()?,
                 columns: size.num_cols,
                 rows: size.num_lines,
                 ansi,
-                outdated: false,
+                changes: Default::default(),
             };
-            screen.fits().then(|| (self.fingerprint(), screen))
+            screen.fits().then_some(screen)
         });
     }
 
-    fn fingerprint(&self) -> Option<u64> {
-        fingerprint(&self.folder)
-            .inspect_err(|error| log::warn!("checking for changes since the last look: {error:#}"))
-            .ok()
+    pub(super) fn hand_in(&mut self) -> Option<TerminalScreen> {
+        let mut screen = self.last.clone()?;
+        screen.changes = self.files.changes(&self.folder);
+        screen.fits().then_some(screen)
     }
-
-    pub(super) fn hand_in(&self) -> Option<TerminalScreen> {
-        let (before, screen) = self.last.as_ref()?;
-        let mut screen = screen.clone();
-        screen.outdated = before.is_none() || self.fingerprint() != *before;
-        Some(screen)
-    }
-}
-
-fn fingerprint(folder: &Path) -> Result<u64> {
-    let output = smol::block_on(
-        Command::new("git")
-            .current_dir(folder)
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .args(["-c", "core.fsmonitor=false"])
-            .args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ])
-            .output(),
-    )
-    .context("listing files with git")?;
-    if !output.status.success() {
-        bail!("git ls-files exited with {}", output.status);
-    }
-    // Staging a file can change its place in git's list without changing what was run.
-    let mut files = output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|file| !file.is_empty())
-        .collect::<Vec<_>>();
-    files.sort_unstable();
-    files.dedup();
-    let mut hash = DefaultHasher::new();
-    for file in files {
-        file.hash(&mut hash);
-        let path = folder.join(OsStr::from_bytes(file));
-        let stamp = match fs::symlink_metadata(&path) {
-            Ok(info) => Some((
-                info.len(),
-                info.mtime(),
-                info.mtime_nsec(),
-                info.ctime(),
-                info.ctime_nsec(),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-        };
-        stamp.hash(&mut hash);
-    }
-    Ok(hash.finish())
 }
 
 // Reconstruct only visible cells. Raw PTY output could also contain clipboard requests,
@@ -214,6 +165,11 @@ pub(super) mod tests {
     use alacritty_terminal::term::{Config, test::TermSize};
     use alacritty_terminal::vte::ansi::Processor;
 
+    use serde_json::json;
+    use smol::process::Command;
+    use std::fs;
+
+    use crate::look::Look;
     use crate::look::screen::describe;
 
     fn terminal(bytes: &str) -> Term<VoidListener> {
@@ -284,14 +240,14 @@ pub(super) mod tests {
     #[test]
     fn the_last_frame_wins_even_if_the_program_later_clears_the_screen() {
         let folder = repository();
-        let mut capture = Capture::new(folder.path(), "demo");
+        let mut capture = Capture::new(folder.path(), Some("demo"));
         let mut term = terminal("seen");
         capture.record(encode(&term), size());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"\x1b[2J");
         let frame = capture.hand_in().unwrap();
         assert!(frame.ansi.contains("seen"));
-        assert!(!frame.outdated);
+        assert!(frame.changes.is_empty());
         capture.record(encode(&term), size());
         assert!(capture.hand_in().is_none());
     }
@@ -299,9 +255,9 @@ pub(super) mod tests {
     #[test]
     fn without_git_the_screen_is_never_shown_as_current() {
         let folder = tempfile::tempdir().unwrap();
-        let mut capture = Capture::new(folder.path(), "demo");
+        let mut capture = Capture::new(folder.path(), Some("demo"));
         capture.record(encode(&terminal("seen")), size());
-        assert!(capture.hand_in().unwrap().outdated);
+        assert!(capture.hand_in().unwrap().changes.unknown);
     }
 
     pub(in crate::look) fn repository() -> tempfile::TempDir {
@@ -325,19 +281,116 @@ pub(super) mod tests {
         folder
     }
 
+    fn in_folder<'a>(
+        look: &'a Look,
+        folder: &'a Path,
+    ) -> impl Fn(serde_json::Value) -> String + 'a {
+        |value| {
+            look.in_folder(folder, serde_json::from_value(value).unwrap())
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn an_edit_between_looks_ages_even_an_exited_program() {
+        let folder = repository();
+        let look = Look::default();
+        let show = in_folder(&look, folder.path());
+        show(json!({"command":"cat tracked"}));
+        fs::write(folder.path().join("tracked"), "edited").unwrap();
+        let reply = show(json!({}));
+        let saved = look.finish(Ok).unwrap().unwrap();
+        assert!(saved.changes.paths == ["tracked"]);
+        assert!(saved.ansi.contains("source"));
+        assert_eq!(
+            reply,
+            "100 × 30, ended with 0, screen unchanged\nChanged after this program started: tracked"
+        );
+    }
+
+    #[test]
+    fn an_edit_between_looks_stays_visible_after_keys() {
+        let folder = repository();
+        let look = Look::default();
+        let show = in_folder(&look, folder.path());
+        let command = "echo ready; read -r answer; echo done";
+        show(json!({"command":command}));
+        fs::write(folder.path().join("tracked"), "edited").unwrap();
+        let reply = show(json!({"keys":["enter"]}));
+        assert!(
+            reply.contains("Changed after this program started: tracked"),
+            "{reply}"
+        );
+        assert!(show(json!({})).contains("Changed after this program started: tracked"));
+        assert!(look.finish(Ok).unwrap().unwrap().changes.paths == ["tracked"]);
+    }
+
+    #[test]
+    fn a_program_can_write_its_own_data_while_taking_input() {
+        let folder = repository();
+        let look = Look::default();
+        let show = in_folder(&look, folder.path());
+        let command = "echo ready; read -r answer; echo data > new.db; echo done";
+        show(json!({"command":command}));
+        let reply = show(json!({"keys":["enter"]}));
+        assert!(folder.path().join("new.db").is_file());
+        assert!(reply.ends_with("done"), "{reply}");
+        assert!(!show(json!({})).contains("Changed after"));
+        assert!(look.finish(Ok).unwrap().unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn starting_again_clears_the_warning_even_if_the_first_screen_was_blank() {
+        let folder = repository();
+        let look = Look::default();
+        let show = in_folder(&look, folder.path());
+        show(json!({"command":"true"}));
+        fs::write(folder.path().join("tracked"), "edited").unwrap();
+        assert!(show(json!({})).contains("Changed after"));
+        let reply = show(json!({"command":"cat tracked"}));
+        assert!(reply.ends_with("edited"), "{reply}");
+        assert!(look.finish(Ok).unwrap().unwrap().changes.is_empty());
+    }
+
+    #[test]
+    fn edits_accumulate_once_through_finish_with_at_most_five_names() {
+        let folder = repository();
+        let mut capture = Capture::new(folder.path(), Some("demo"));
+        capture.record(Some("seen".into()), size());
+        for name in ["README.md", "test_cases.py"] {
+            fs::write(folder.path().join(name), "first").unwrap();
+        }
+        assert_eq!(
+            capture.changed_files().as_deref(),
+            Some("README.md, test_cases.py")
+        );
+        fs::write(folder.path().join("program.db"), "data").unwrap();
+        capture.record(Some("seen again".into()), size());
+        for name in ["README.md", "a", "b", "c", "d"] {
+            fs::write(folder.path().join(name), "more").unwrap();
+        }
+        let changes = capture.hand_in().unwrap().changes;
+        assert_eq!(changes.total, 6);
+        assert_eq!(
+            changes.names().as_deref(),
+            Some("README.md, a, b, c, d (6 files total)")
+        );
+    }
+
     #[test]
     fn an_ignored_build_after_looking_keeps_the_screen_current() {
         let folder = repository();
-        let mut capture = Capture::new(folder.path(), "demo");
+        let mut capture = Capture::new(folder.path(), Some("demo"));
         capture.record(encode(&terminal("seen")), size());
         let target = folder.path().join("target");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("build output"), "compiled").unwrap();
-        assert!(!capture.hand_in().unwrap().outdated);
+        assert!(capture.hand_in().unwrap().changes.is_empty());
         fs::remove_file(folder.path().join("tracked")).unwrap();
-        assert!(capture.hand_in().unwrap().outdated);
+        assert_eq!(capture.hand_in().unwrap().changes.paths, ["tracked"]);
+        let mut capture = Capture::new(folder.path(), Some("demo"));
         capture.record(encode(&terminal("seen")), size());
-        assert!(!capture.hand_in().unwrap().outdated);
+        assert!(capture.hand_in().unwrap().changes.is_empty());
     }
 
     #[test]
@@ -346,17 +399,22 @@ pub(super) mod tests {
         let sub = folder.path().join("sub");
         fs::create_dir(&sub).unwrap();
         let file = sub.join("source\nwith space");
-        let mut capture = Capture::new(folder.path(), "demo");
         let term = terminal("seen");
         for edit in ["create", "replace", "remove"] {
+            let mut capture = Capture::new(folder.path(), Some("demo"));
             capture.record(encode(&term), size());
-            assert!(!capture.hand_in().unwrap().outdated);
+            assert!(capture.hand_in().unwrap().changes.is_empty());
             if edit == "remove" {
                 fs::remove_file(&file).unwrap();
             } else {
                 fs::write(&file, edit).unwrap();
             }
-            assert!(capture.hand_in().unwrap().outdated, "{edit}");
+            let changes = capture.hand_in().unwrap().changes;
+            assert_eq!(
+                changes.names().as_deref(),
+                Some("sub/source\\nwith space"),
+                "{edit}"
+            );
         }
     }
 }

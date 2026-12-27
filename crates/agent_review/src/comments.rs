@@ -38,7 +38,7 @@ pub(crate) struct Drafted {
     pub text: String,
     about: Subject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    screen: Option<PathBuf>,
+    pub(super) screen: Option<PathBuf>,
     /// Who Intendo thinks this is for. `None` until git has said who wrote it.
     pub suggested: Option<Author>,
     /// Who the user gave it to instead.

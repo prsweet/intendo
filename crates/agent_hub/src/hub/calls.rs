@@ -157,15 +157,21 @@ impl Hub {
             }
             Finish::METHOD => {
                 let mut finish = read::<Finish>(params)?;
-                let saved = finish.screen.take().and_then(|screen| {
-                    let (plan, step) = self.core.screen_for(&caller)?;
+                let saved = finish.screen.take().and_then(|mut screen| {
+                    let (plan, step, who) = self.core.screen_for(&caller)?;
+                    if !screen.fits() {
+                        return None;
+                    }
+                    let changes = std::mem::take(&mut screen.changes);
                     let file = self.store.screens.save(plan, &screen)?;
                     let kept = BranchScreen {
                         step,
+                        who: Some(who),
                         commit: None,
                         done_ms: now_ms,
                         file,
-                        outdated: screen.outdated,
+                        changes,
+                        joined: false,
                     };
                     Some((plan, kept))
                 });

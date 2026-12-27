@@ -233,7 +233,7 @@ fn a_plan_that_is_cancelled_while_everything_starts_leaves_nothing() {
 impl World {
     pub(super) fn finish_with_screen(&mut self, name: &str) {
         let caller = Caller::Agent(self.address_of(name));
-        let (_, step) = self.core.screen_for(&caller).unwrap();
+        let (_, step, who) = self.core.screen_for(&caller).unwrap();
         let finish = Finish {
             answer: "Ready".into(),
             verdict: None,
@@ -241,10 +241,12 @@ impl World {
         };
         let screen = agent_hub_client::BranchScreen {
             step,
+            who: Some(who),
             commit: None,
             done_ms: self.now_ms,
             file: "screen.json".into(),
-            outdated: false,
+            changes: Default::default(),
+            joined: false,
         };
         self.core
             .finish(&caller, finish, Some(screen), self.now_ms)
@@ -286,5 +288,6 @@ fn a_screen_survives_a_restart_but_is_out_of_date_when_other_work_comes_in() {
     assert_eq!(screen.file, std::path::Path::new("screen.json"));
     assert_eq!(screen.commit, attempt.commit);
     assert_eq!(screen.done_ms, attempt.done_ms);
-    assert!(screen.outdated);
+    assert!(screen.joined);
+    assert!(screen.changes.is_empty());
 }

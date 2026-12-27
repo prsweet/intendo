@@ -79,10 +79,27 @@ pub struct Branch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchScreen {
     pub step: StepId,
+    /// A correction can go to somebody else without changing the earlier hand-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
     pub commit: Option<String>,
     pub done_ms: u64,
     pub file: PathBuf,
-    pub outdated: bool,
+    #[serde(
+        default,
+        alias = "outdated",
+        deserialize_with = "ScreenChanges::read",
+        skip_serializing_if = "ScreenChanges::is_empty"
+    )]
+    pub changes: ScreenChanges,
+    #[serde(default)]
+    pub joined: bool,
+}
+
+impl BranchScreen {
+    pub fn outdated(&self) -> bool {
+        self.joined || self.commit.is_none() || !self.changes.is_empty()
+    }
 }
 
 /// How far a merge is.
@@ -316,10 +333,14 @@ impl Branch {
     /// A later hand-in can have no screen of its own.
     pub fn current_screen(&self) -> Option<&BranchScreen> {
         let latest = self.screens.iter().max_by_key(|screen| screen.done_ms)?;
-        let mut attempts = self.steps.iter().flat_map(|step| &step.attempts);
-        let changed =
-            attempts.any(|attempt| attempt.commit.is_some() && attempt.done_ms > latest.done_ms);
-        (!latest.outdated && !changed).then_some(latest)
+        (!latest.outdated() && !self.changed_since(latest)).then_some(latest)
+    }
+
+    pub fn changed_since(&self, screen: &BranchScreen) -> bool {
+        self.steps
+            .iter()
+            .flat_map(|step| &step.attempts)
+            .any(|attempt| attempt.commit.is_some() && attempt.done_ms > screen.done_ms)
     }
 
     /// A new task may reuse the id of a step that was taken out.

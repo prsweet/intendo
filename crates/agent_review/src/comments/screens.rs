@@ -42,7 +42,7 @@ impl BranchComments {
             })
         });
         let screen = seen.saved.as_ref().map(|saved| saved.file.clone());
-        let when = if seen.saved.as_ref().is_some_and(|saved| saved.outdated) {
+        let when = if seen.saved.as_ref().is_some_and(|saved| saved.outdated()) {
             ScreenTime::BeforeChanges
         } else {
             ScreenTime::Current

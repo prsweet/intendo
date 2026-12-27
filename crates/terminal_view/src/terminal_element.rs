@@ -660,7 +660,8 @@ impl TerminalElement {
     /// Regular icons (git, folders, etc.) are excluded as they need to remain readable.
     ///
     /// Fixes https://github.com/zed-industries/zed/issues/34234
-    fn is_decorative_character(ch: char) -> bool {
+    pub fn is_decorative_character(ch: char) -> bool {
+        // INTENDO: saved screens follow the terminal.
         matches!(
             ch as u32,
             // Unicode Box Drawing and Block Elements
