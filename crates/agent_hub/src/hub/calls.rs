@@ -2,8 +2,8 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, BranchScreen, ChooseAgent, HearUser, MyWork, SaveRunCommand, SendComments, SetBudget,
-    StepDraft, StepKind, Work,
+    About, BranchScreen, ChooseAgent, HearUser, History, MyWork, SaveRunCommand, SendComments,
+    SetBudget, StepDraft, StepKind, Work,
 };
 
 use super::*;
@@ -35,6 +35,7 @@ impl Hub {
             self.follow_files(project.root());
         }
         match method.as_str() {
+            History::METHOD => self.lookup_history(id, call, &caller, read(params)?),
             ListAgents::METHOD => {
                 self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, None)?;

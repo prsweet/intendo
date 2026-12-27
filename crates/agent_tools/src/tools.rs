@@ -136,10 +136,17 @@ impl Tools {
     fn run(&self, tool: Tool, arguments: Map<String, Value>, call: Call) -> Result<ToolOutput> {
         // A program belongs to this server and survives the hub being replaced.
         let project = &match tool {
-            Tool::Look => ProjectState::default(),
+            Tool::Look | Tool::History => ProjectState::default(),
             _ => self.hub.project()?,
         };
         let text = match tool {
+            Tool::History => {
+                let request: agent_hub_client::History = serde_json::from_value(Value::Object(
+                    arguments,
+                ))
+                .context("give file and line, query, id, or no arguments for recent work")?;
+                self.hub.call(request)?.text
+            }
             Tool::Look => {
                 // A space is a keystroke. The other tools treat blank text as absent.
                 let input = serde_json::from_value(Value::Object(arguments)).context(

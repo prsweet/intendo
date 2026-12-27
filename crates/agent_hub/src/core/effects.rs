@@ -62,7 +62,6 @@ pub enum Job {
         branch: BranchPlace,
         step: StepPlace,
         message: String,
-        has_screen: bool,
     },
     /// Runs checks on what a merge would result in, in a folder that is gone again
     /// afterwards.

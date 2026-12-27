@@ -108,3 +108,5 @@ time, about the `project`: every decision of the user that holds for more than t
 trap in the project. Everybody who starts later is told. What the user decides about one branch goes
 to its manager with `tell`, or into its goal or its tasks if it has not started. Leave out what the
 code or git already says.
+
+Use `history` to trace a line or find what was decided on an earlier job.

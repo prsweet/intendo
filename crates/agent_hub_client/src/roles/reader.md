@@ -17,3 +17,5 @@ Call `remember` for one fact that others would get wrong or find out again: abou
 a trap in it, or about the `branch`, such as a decision of the user or a way that does not work. Leave
 out what the code or git already says, and faults: those belong in your answer, as somebody will repair
 them.
+
+Use `history` to trace a line or find what was decided on an earlier job.

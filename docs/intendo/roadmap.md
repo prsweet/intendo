@@ -102,10 +102,12 @@ used it.
    - *History:* one tool for every AI, and "Why this line?" in the editor. Which job, what the user wanted, what the agent said,
      which check passed on which commit. It comes from git and from the plans, without a model, and says so when something is
      not known. It goes by what is in the code, as work of a plan that was cancelled can be there too.
-   - Tried by hand with twelve questions on a real project: nine answers were right, three found the right job and left out the
-     reason, none was wrong. That was 80% less to read than what git prints, and 40% less than for somebody who knows when to
-     stop. It is one project, and the questions were written by whoever wrote the answers.
-   - What was missing for it is kept from now on: the words of the user, and the commit that a check passed on.
+   - The tool `history` is built, the screen is not. On one real project of ten plans, for forty lines drawn at random and compared
+     with git by a script: 20 times the right job, 5 times only a possible one by its title, 15 times "unknown", never a wrong one.
+     Sixteen questions about what was done and why were answered too, but by whoever wrote them. That was 77% less to read
+     than what git prints, and 28% less than for somebody who knows when to stop.
+   - Of the 30,000 lines of that project, 2,600 are surely of a step and 4,500 possibly. The rest is from before Intendo, or the
+     plan did not keep the commit. From now on every commit is kept, with the words of the user and which check passed on it.
 2. **Facts that Intendo knows by itself:** the checks that work, what the user decided, what each part of the project is. They are
    renewed when a chat connects, a step begins, a check has passed or a branch is merged. That agents had remembered only ten
    facts in ten plans says how little is collected, and not that it is worth nothing.

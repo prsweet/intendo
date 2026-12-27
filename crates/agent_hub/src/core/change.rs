@@ -12,6 +12,7 @@ use agent_hub_client::{
 use anyhow::{Context as _, Result, bail};
 
 use super::judging::repeated_by;
+use super::past::What;
 use super::records::{Leftover, LeftoverStep, SavedPlan, is_done, reviewed_by};
 use super::terminals::End;
 use super::tree::chosen;
@@ -68,7 +69,12 @@ impl Core {
         Ok(self.plan(id)?.clone())
     }
 
-    pub(super) fn decide_change(&mut self, plan: &Plan, decision: Decision) -> Result<()> {
+    pub(super) fn decide_change(
+        &mut self,
+        plan: &Plan,
+        decision: Decision,
+        now_ms: u64,
+    ) -> Result<()> {
         let id = plan.id;
         let Some(change) = &plan.change else {
             bail!("nothing waits to be approved in plan {id}");
@@ -88,7 +94,7 @@ impl Core {
                 self.tell_what_differs(plan, &proposed, &branches);
                 self.saved_now(&plan.project, &mut branches);
                 self.change_plan_of(id, |core, saved| {
-                    core.apply_change(saved, branches);
+                    core.apply_change(saved, branches, now_ms);
                     saved.plan.change = None;
                 });
                 self.raise_budget(id);
@@ -149,7 +155,7 @@ impl Core {
                 let choice = branch.manager.map(|manager| manager.choice);
                 return core.give_lead(saved, branch_id, choice);
             };
-            core.replace_steps(saved, branch_id, branch.steps);
+            core.replace_steps(saved, branch_id, branch.steps, now_ms);
             if let Some((branch, record)) = saved.branch_mut(branch_id)
                 && branch.manager.is_some()
                 && branch.state != BranchState::Waiting
@@ -222,7 +228,7 @@ impl Core {
     }
 
     /// Makes the plan into `branches`, which is what it follows the change to.
-    fn apply_change(&mut self, saved: &mut SavedPlan, branches: Vec<Branch>) {
+    fn apply_change(&mut self, saved: &mut SavedPlan, branches: Vec<Branch>, now_ms: u64) {
         for old in saved.plan.branches.clone() {
             let Some(new) = branches.iter().find(|it| it.id == old.id) else {
                 continue;
@@ -232,7 +238,7 @@ impl Core {
             }
             match new.state {
                 BranchState::Dropped => self.drop_branch(saved, &old.id),
-                _ => self.replace_branch(saved, &old, new),
+                _ => self.replace_branch(saved, &old, new, now_ms),
             }
         }
         saved.plan.branches = branches
@@ -242,9 +248,9 @@ impl Core {
         saved.match_records();
     }
 
-    fn replace_branch(&mut self, saved: &mut SavedPlan, old: &Branch, new: &Branch) {
+    fn replace_branch(&mut self, saved: &mut SavedPlan, old: &Branch, new: &Branch, now_ms: u64) {
         let id = &old.id;
-        self.replace_steps(saved, id, new.steps.clone());
+        self.replace_steps(saved, id, new.steps.clone(), now_ms);
         let leader = new.manager.as_ref().map(|it| &it.choice);
         let is_led_anew = match (&old.manager, leader) {
             (Some(old), Some(leader)) => !old.choice.runs_like(leader),
@@ -300,7 +306,13 @@ impl Core {
     }
 
     /// Ends whoever worked on a step that is not there any more or is another one now.
-    fn replace_steps(&mut self, saved: &mut SavedPlan, id: &BranchId, steps: Vec<Step>) {
+    fn replace_steps(
+        &mut self,
+        saved: &mut SavedPlan,
+        id: &BranchId,
+        steps: Vec<Step>,
+        now_ms: u64,
+    ) {
         let Some(branch) = saved.plan.branch(id).cloned() else {
             return;
         };
@@ -326,6 +338,10 @@ impl Core {
         changed.extend(reviews);
         for old in &branch.steps {
             let step_id = &old.draft.id;
+            let new = steps.iter().find(|it| it.draft.id == *step_id);
+            if new.is_none_or(|new| !old.has_the_task_of(&new.draft)) {
+                saved.keep(now_ms, Some(id), Some(step_id), What::Replaced);
+            }
             let is_kept =
                 !changed.contains(step_id) && steps.iter().any(|it| it.draft.id == *step_id);
             if is_kept {
@@ -491,7 +507,7 @@ impl Core {
             {
                 bail!("your branch is being merged, so nothing can change now");
             }
-            core.replace_steps(saved, &branch_id, steps);
+            core.replace_steps(saved, &branch_id, steps, now_ms);
             let now = saved.plan.branch(&branch_id).map(Branch::draft);
             // A change that waits for the user must not take this back.
             if let (Some(change), Some(former), Some(now)) = (&mut saved.plan.change, &former, now)

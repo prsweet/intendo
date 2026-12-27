@@ -96,3 +96,5 @@ It only has what you put there. So call `remember` at once, one fact at a time:
 - About the `project`: what will matter after this branch too, such as a trap in it.
 
 Leave out what the code or git already says.
+
+Use `history` to trace a line or find what was decided on an earlier job.

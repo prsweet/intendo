@@ -22,6 +22,7 @@ mod budget;
 mod changes;
 mod choosing;
 mod comments;
+mod history;
 mod judging;
 mod merging;
 mod past;

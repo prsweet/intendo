@@ -35,6 +35,7 @@ use crate::store::Store;
 mod calls;
 mod changes;
 mod effects;
+mod history;
 mod library;
 
 use changes::changes_between;
@@ -57,6 +58,7 @@ pub enum Input {
     Offer(String, Offer),
     Used(SeatStart, Usage),
     ScreenRead(String, String),
+    History(Box<history::Lookup>),
 }
 
 struct Client {
@@ -228,6 +230,7 @@ impl Hub {
             }
             Input::Used(start, usage) => self.core.used(start, usage),
             Input::ScreenRead(address, screen) => self.core.screen_read(&address, screen, now_ms),
+            Input::History(lookup) => self.answer_history(*lookup),
         }
     }
 

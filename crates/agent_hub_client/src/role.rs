@@ -50,6 +50,7 @@ pub enum Tool {
     /// What the hub keeps for the caller. The one way to get it back in every CLI,
     /// whatever became of the conversation.
     MyWork,
+    History,
     ListAgents,
     ProposePlan,
     ChangePlan,
@@ -72,6 +73,7 @@ pub enum Tool {
 
 /// For an agent of the user's own that is not a saved one.
 pub const OWN_TOOLS: &[Tool] = &[
+    Tool::History,
     Tool::ListAgents,
     Tool::AskAgent,
     Tool::CheckRequest,
@@ -150,10 +152,17 @@ impl Role {
     }
 
     pub fn tools(self) -> &'static [Tool] {
-        const EMPLOYEE: &[Tool] = &[Tool::MyWork, Tool::Finish, Tool::AskManager, Tool::Remember];
+        const EMPLOYEE: &[Tool] = &[
+            Tool::MyWork,
+            Tool::History,
+            Tool::Finish,
+            Tool::AskManager,
+            Tool::Remember,
+        ];
         match self {
             Self::ProjectManager => &[
                 Tool::MyWork,
+                Tool::History,
                 Tool::ListAgents,
                 Tool::ProposePlan,
                 Tool::ChangePlan,
@@ -165,6 +174,7 @@ impl Role {
             ],
             Self::BranchManager => &[
                 Tool::MyWork,
+                Tool::History,
                 Tool::ListAgents,
                 Tool::PlanBranch,
                 Tool::CheckBranch,
@@ -177,6 +187,7 @@ impl Role {
             Self::Reviewer | Self::Reader => EMPLOYEE,
             Self::Writer | Self::Tester => &[
                 Tool::MyWork,
+                Tool::History,
                 Tool::Finish,
                 Tool::AskManager,
                 Tool::Remember,
@@ -185,6 +196,7 @@ impl Role {
             Self::Runner => &[Tool::MyWork, Tool::Finish, Tool::Look],
             Self::Solo => &[
                 Tool::MyWork,
+                Tool::History,
                 Tool::ListAgents,
                 Tool::AskAgent,
                 Tool::CheckRequest,
@@ -215,8 +227,9 @@ impl Role {
 }
 
 impl Tool {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::MyWork,
+        Self::History,
         Self::ListAgents,
         Self::ProposePlan,
         Self::ChangePlan,
@@ -240,6 +253,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::MyWork => "my_work",
+            Self::History => "history",
             Self::ListAgents => "list_agents",
             Self::ProposePlan => "propose_plan",
             Self::ChangePlan => "change_plan",

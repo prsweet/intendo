@@ -53,6 +53,8 @@ There is no download yet, so build it:
   itself. "Look at it with 80 columns too" in your request makes it try that size as well.
 - What it saw last is on the page of the finished branch, with one picture for every version. Left and right switch between
   them, a click makes it large. **Comment on this** works there too, also on an earlier version.
+- "Why is this line here?" and "what did I decide about the footer?" get an answer from what was done here before. Every agent
+  can look it up. If nobody knows, it says so.
 - You can say who should do it: "let Codex write it", "use Haiku for all of them".
 - Is your computer too slow while a plan runs? Let fewer agents work at once, below the chart.
 

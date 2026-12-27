@@ -89,7 +89,6 @@ impl Core {
                 });
                 (!is_busy).then(|| Job::Accept {
                     branch: place.clone(),
-                    has_screen: handover.screen.is_some(),
                     step: StepPlace {
                         folder: folder.clone(),
                         git_branch: git_branch.clone(),

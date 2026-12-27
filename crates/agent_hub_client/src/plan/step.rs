@@ -184,6 +184,12 @@ impl Step {
         self.draft == *draft || (self.state.can_change_hands() && by_another == *draft)
     }
 
+    /// Whether the same is to be done, no matter by whom and after what.
+    pub fn has_the_task_of(&self, draft: &StepDraft) -> bool {
+        let its = &self.draft;
+        (&its.title, &its.task, &its.kind) == (&draft.title, &draft.task, &draft.kind)
+    }
+
     /// Work goes on after it has failed.
     pub fn begin_again(&mut self) {
         self.returned = 0;

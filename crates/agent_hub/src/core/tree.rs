@@ -199,7 +199,7 @@ impl Core {
         let kept = What::decided(&decision, plan.change.is_some());
         if plan.change.is_some() {
             let is_discarded = decision == Decision::Cancel;
-            self.decide_change(&plan, decision)?;
+            self.decide_change(&plan, decision, now_ms)?;
             if is_discarded {
                 let sentence = format!("The user discarded the change to plan {id}.");
                 self.user_did(&plan.project, sentence);

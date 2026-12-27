@@ -22,6 +22,16 @@ pub fn definitions(role: Option<Role>, tools: &[Tool], project: &ProjectState) -
 
 fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
     match tool {
+        Tool::History => json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "file": {"type": "string", "description": "Project-relative path."},
+                "line": {"type": "integer", "minimum": 1, "description": "Line in HEAD, from 1."},
+                "query": {"type": "string", "description": "Topic or literal text."},
+                "id": {"type": "string", "description": "Job id for full details."}
+            }
+        }),
         Tool::MyWork | Tool::ListAgents => schema_of::<input::Nothing>(choices),
         Tool::ProposePlan => schema_of::<input::ProposePlan>(choices),
         Tool::ChangePlan => {
@@ -70,6 +80,9 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
 fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String {
     let leads_branch = role == Some(Role::BranchManager);
     let text = match tool {
+        Tool::History => {
+            "Project history. Give file and line, query, id, or nothing for recent work."
+        }
         Tool::MyWork => {
             "Your rules, your task, what the user decided, what was learned and what is next, as \
              they are now. Call it before anything else if your rules or your task are not in this \
@@ -166,6 +179,11 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
 fn only_reads(tool: Tool) -> bool {
     matches!(
         tool,
-        Tool::MyWork | Tool::ListAgents | Tool::CheckPlan | Tool::CheckBranch | Tool::CheckRequest
+        Tool::History
+            | Tool::MyWork
+            | Tool::ListAgents
+            | Tool::CheckPlan
+            | Tool::CheckBranch
+            | Tool::CheckRequest
     )
 }

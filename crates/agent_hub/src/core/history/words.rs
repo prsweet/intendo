@@ -1,0 +1,354 @@
+use std::collections::BTreeSet;
+
+use agent_hub_client::{BranchState, PlanState, StepKind};
+
+use super::{Job, Moment, SavedPlan, What};
+
+pub(super) fn clip(text: &str, limit: usize) -> String {
+    util::truncate_and_trailoff(text, limit)
+}
+
+fn day(at_ms: u64) -> String {
+    in_utc(at_ms, "%Y-%m-%d")
+}
+
+fn minute(at_ms: u64) -> String {
+    in_utc(at_ms, "%Y-%m-%d %H:%M UTC")
+}
+
+fn in_utc(at_ms: u64, format: &str) -> String {
+    let time = i64::try_from(at_ms).ok();
+    let time = time.and_then(chrono::DateTime::from_timestamp_millis);
+    time.map_or_else(
+        || "unknown time".to_owned(),
+        |time| time.format(format).to_string(),
+    )
+}
+
+pub(super) fn short(commit: &str) -> &str {
+    commit.get(..9).unwrap_or(commit)
+}
+
+/// There is no tokenizer shared by the CLIs. Keep room for code, punctuation
+/// and languages in which a character can cost several tokens.
+pub(super) fn brief(text: &str) -> String {
+    let mut budget = 485usize;
+    let mut word = 0;
+    for (offset, c) in text.char_indices() {
+        let cost = if c.is_ascii_lowercase() {
+            word += 1;
+            usize::from(word > 12 || word % 3 == 1)
+        } else {
+            word = 0;
+            c.len_utf8()
+        };
+        let Some(left) = budget.checked_sub(cost) else {
+            return format!("{}…", text.get(..offset).unwrap_or_default().trim_end());
+        };
+        budget = left;
+    }
+    text.to_owned()
+}
+
+pub(super) fn tokens(text: &str) -> BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() > 2)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn excerpt(text: &str, hint: &str) -> String {
+    let lead = clip(text, 420);
+    if lead == text || hint.is_empty() {
+        return lead;
+    }
+    let wanted = tokens(hint);
+    let passages = text
+        .lines()
+        .flat_map(|line| line.split_inclusive(". "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut best = 0;
+    let mut extra = "";
+    for passage in passages {
+        let score = tokens(passage).intersection(&wanted).count();
+        if score > best && !lead.contains(passage) {
+            best = score;
+            extra = passage;
+        }
+    }
+    if extra.is_empty() {
+        return lead;
+    }
+    // A sentence crossing the cut belongs in the lead once, including its ending.
+    if let Some((before, _)) = text.split_once(extra)
+        && before.chars().count() < 420
+    {
+        if let Some((opening, _)) = before.split_once("\n\n")
+            && opening.chars().count() >= 160
+        {
+            return format!("{opening}\n… {}", clip(extra, 380));
+        }
+        return clip(&format!("{before}{extra}"), 700);
+    }
+    format!("{lead}\n… {}", clip(extra, 280))
+}
+
+pub(super) fn recent(plans: &[&SavedPlan], lines: &mut Vec<String>) {
+    if plans.is_empty() {
+        lines.push("No plans recorded in this project.".into());
+        return;
+    }
+    let active = plans
+        .iter()
+        .filter(|s| s.plan.state.is_open())
+        .take(3)
+        .map(|s| format!("{} {}", s.plan.id, clip(&s.plan.title, 55)))
+        .collect::<Vec<_>>();
+    lines.push(if active.is_empty() {
+        "No active plans.".to_owned()
+    } else {
+        format!("Active: {}", active.join(", "))
+    });
+    let mut moments = plans
+        .iter()
+        .flat_map(|s| s.past.iter().map(move |m| (s.plan.id, m)))
+        .collect::<Vec<_>>();
+    moments.sort_by_key(|(_, m)| std::cmp::Reverse(m.at_ms));
+    for (id, m) in moments
+        .iter()
+        .filter(|(_, m)| !matches!(m.what, What::Passed { .. }))
+        .take(3)
+    {
+        lines.push(format!("Plan {id} · {}", clip(&describe(m), 105)));
+    }
+    let check = moments
+        .iter()
+        .find(|(_, m)| matches!(m.what, What::Passed { .. }));
+    lines.push(match check {
+        Some((id, m)) => format!(
+            "Latest recorded check · plan {id} · {}",
+            clip(&describe(m), 150)
+        ),
+        None => "Checks unknown. No result tied to a commit.".into(),
+    });
+}
+
+impl Job<'_> {
+    pub(super) fn heading(&self) -> String {
+        let state = match self.branch.state {
+            BranchState::Waiting => "waiting",
+            BranchState::Working => "working",
+            BranchState::Ready { .. } => "ready",
+            BranchState::Merged { .. } => "merged",
+            BranchState::Finished { .. } => "closed",
+            BranchState::Dropped => "dropped",
+            BranchState::Failed { .. } => "failed",
+        };
+        let stopped = if self.saved.plan.state == PlanState::Cancelled {
+            "cancelled, "
+        } else {
+            ""
+        };
+        let last = self.step.attempts.last().map(|attempt| attempt.done_ms);
+        // Plans from before there were attempts do not say when.
+        let when = last
+            .filter(|at_ms| *at_ms > 0)
+            .unwrap_or(self.saved.plan.proposed_ms);
+        format!(
+            "{} · {} [{stopped}{state}, {}]",
+            self.id(),
+            clip(&self.step.draft.title, 75),
+            day(when)
+        )
+    }
+
+    pub(super) fn describe(
+        &self,
+        lines: &mut Vec<String>,
+        hint: &str,
+        full: bool,
+        origin: Option<&str>,
+    ) {
+        let plan = &self.saved.plan;
+        let revision = |s: &str| {
+            if full {
+                s.to_owned()
+            } else {
+                short(s).to_owned()
+            }
+        };
+        if full {
+            let by = self.saved.first_by.as_ref().unwrap_or(&plan.by);
+            lines.push(format!(
+                "Proposed by {} · {}\nBranch goal: {}\nAssigned task: {}",
+                by.name, plan.title, self.branch.goal, self.step.draft.task
+            ));
+            if let StepKind::Write { check: Some(check) } = &self.step.draft.kind {
+                lines.push(format!("Requested check: {check}"));
+            }
+            for sha in self.step.attempts.iter().filter_map(|a| a.commit.as_ref()) {
+                lines.push(format!("Step commit: {sha}"));
+            }
+        } else if let Some(sha) = self.step.commit()
+            && origin != Some(sha)
+        {
+            lines.push(format!("Latest step commit: {}", revision(sha)));
+        }
+        if let BranchState::Merged {
+            commit: Some(sha),
+            into,
+            ..
+        } = &self.branch.state
+        {
+            let target = into.as_deref().unwrap_or("unknown target");
+            lines.push(format!("Merged into {target} at {}", revision(sha)));
+        }
+        if self.saved.plan.state == PlanState::Cancelled
+            || self.branch.state == BranchState::Dropped
+        {
+            lines.push("Reason for stopping unknown. None attached to the decision.".into());
+        }
+        if !full && self.saved.past.is_empty() {
+            lines.push("User's words and check results unknown.".into());
+        } else {
+            self.evidence(lines, hint, full, origin);
+        }
+        if let Some(report) = self.report() {
+            let excerpt = if full {
+                report.to_owned()
+            } else {
+                excerpt(report, hint)
+            };
+            lines.push(format!("Agent report: {excerpt}"));
+        } else {
+            lines.push("No saved hand-in for this step.".into());
+        }
+    }
+
+    fn evidence(&self, lines: &mut Vec<String>, hint: &str, full: bool, origin: Option<&str>) {
+        let said = |m: &&Moment| matches!(m.what, What::Said { .. });
+        if full {
+            let moments = self.moments();
+            lines.extend(moments.map(|m| format!("{} · {}", minute(m.at_ms), describe(m))));
+        } else {
+            let needle = hint.to_lowercase();
+            let of_now = self.moments_of_now();
+            let latest = || of_now.iter().rev().copied();
+            let matching = latest().find(|m| {
+                matches!(&m.what, What::Said { text, .. } if text.to_lowercase().contains(&needle))
+            });
+            if let Some(m) = matching.or_else(|| latest().find(said)) {
+                lines.push(clip(&describe(m), 140));
+            } else if self.moments().any(|m| said(&m)) {
+                lines.push("Earlier notes are about a different task. Use id to see them.".into());
+            }
+        }
+        if !self.moments().any(|m| said(&m)) {
+            lines.push("User's words unknown.".into());
+        }
+        let check = self.moments().rev().find_map(|m| match &m.what {
+            What::Passed { check, commit }
+                if Some(commit.as_str()) == origin.or_else(|| self.step.commit()) =>
+            {
+                Some((commit, check))
+            }
+            _ => None,
+        });
+        if !full {
+            if let Some((commit, check)) = check {
+                lines.push(format!(
+                    "Check passed on {}: {}",
+                    short(commit),
+                    clip(check, 100)
+                ));
+            } else {
+                lines.push("No check recorded for this revision.".into());
+            }
+        }
+        if let BranchState::Merged { commit, .. } = &self.branch.state {
+            let checked = self.moments().rev().find_map(|m| match &m.what {
+                What::Merged {
+                    commit: saved,
+                    is_checked,
+                } if saved == commit => Some(*is_checked),
+                _ => None,
+            });
+            match checked {
+                None if full => {
+                    lines.push("Merge checks unknown. No result tied to the merge.".into())
+                }
+                None => lines.push("Merge checks unknown.".into()),
+                Some(true) if !full => lines.push("Checks passed on the merge.".into()),
+                Some(false) if !full && commit.is_some() => {
+                    lines.push("Merge without a confirmed check.".into())
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn describe(m: &Moment) -> String {
+    match &m.what {
+        What::Said { text, about } => {
+            let place = about
+                .as_ref()
+                .map(|s| format!(" about {s}"))
+                .unwrap_or_default();
+            let scope = match (&m.branch, &m.step) {
+                (_, Some(step)) => format!("step {step}"),
+                (Some(branch), None) => format!("branch {branch}"),
+                (None, None) => "plan".into(),
+            };
+            format!("{scope} · User said{place}: {text:?}")
+        }
+        What::Passed { check, commit } => format!("Check passed on {commit}: {check}"),
+        What::Merged { commit: None, .. } => "Nothing new to merge.".into(),
+        What::Merged {
+            commit: Some(commit),
+            is_checked,
+        } => {
+            let result = if *is_checked {
+                "checks passed on it"
+            } else {
+                "without a confirmed check"
+            };
+            format!("Merged at {commit}, {result}.")
+        }
+        What::Replaced => "This step got a different task. What is above was about another.".into(),
+        What::Approved => "Approved the plan or its change.".into(),
+        What::ChangeDiscarded => "Discarded the proposed change.".into(),
+        What::Stopped => "Stopped the plan.".into(),
+        What::Accepted => "Accepted this step as it was.".into(),
+        What::Closed => "Closed the branch.".into(),
+        What::Dropped => "Dropped the branch.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_keeps_the_end_of_a_matching_sentence_once() {
+        let report = format!(
+            "{}\n\n**Cause:** \nIn mail.rs the receiver {} dropped the last letter.",
+            "Here is what changed. ".repeat(10),
+            "sometimes ".repeat(22),
+        );
+        let summary = excerpt(&report, "receiver");
+        assert!(summary.starts_with("Here is what changed."));
+        assert_eq!(summary.matches("receiver").count(), 1);
+        assert!(summary.ends_with("last letter."), "{summary}");
+    }
+
+    #[test]
+    fn history_cuts_long_identifiers_and_multibyte_text_at_a_character_boundary() {
+        for text in ["界".repeat(800), "x".repeat(3000), "2A5b".repeat(500)] {
+            let result = brief(&text);
+            assert!(result.len() < 500);
+            assert!(result.ends_with('…'));
+        }
+    }
+}

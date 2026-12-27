@@ -127,7 +127,6 @@ impl Repositories {
                 branch,
                 step,
                 message,
-                has_screen,
             } => {
                 repository.keep_edits(&branch).await?;
                 let brought_in = repository.bring_in(&step.folder, &branch.git_branch);
@@ -150,11 +149,11 @@ impl Repositories {
                                 repository.changes_since(&started_from, commit, SHOWN_IN_THE_CHAT);
                             in_branch = or_nothing(all.await);
                         }
-                        let unchanged = if has_screen && commit.is_none() {
+                        let unchanged = if commit.is_none() {
                             crate::overlaps::head(&step.folder)
                                 .await
                                 .inspect_err(|error| {
-                                    log::warn!("reading the screen's revision: {error:#}")
+                                    log::warn!("reading what commit the work is at: {error:#}")
                                 })
                                 .ok()
                         } else {

@@ -55,6 +55,7 @@ calls! {
     "permission.ask" => AskPermission, Permitted;
     "permission.answer" => AnswerPermission, ();
     "project.watch" => WatchProject, ProjectState;
+    "project.history" => History, HistoryAnswer;
     "hub.exit" => ExitHub, ();
 }
 

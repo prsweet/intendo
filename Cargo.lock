@@ -437,6 +437,7 @@ dependencies = [
  "agent_launch",
  "agent_worktrees",
  "anyhow",
+ "chrono",
  "futures 0.3.34",
  "hc_client",
  "libc",

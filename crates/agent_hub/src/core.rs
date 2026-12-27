@@ -21,6 +21,7 @@ mod first_words;
 #[cfg(test)]
 mod flow;
 mod handover;
+pub(crate) mod history;
 mod judging;
 mod merging;
 mod news;
