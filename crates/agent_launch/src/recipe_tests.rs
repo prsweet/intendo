@@ -39,6 +39,7 @@ fn assignment<'a>(
         }),
         effort: Some("low"),
         role,
+        facts: "",
         instructions: if role.is_some() {
             "Follow the rules."
         } else {

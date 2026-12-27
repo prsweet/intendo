@@ -21,9 +21,9 @@ pub struct Assignment<'a> {
     /// `None` for an agent of the user's own that is not a saved one. It gets
     /// our tools and is otherwise as the user has set it up.
     pub role: Option<Role>,
-    /// Its standing instructions: the rules of its role, who it is and what it
-    /// remembers. Empty without a role.
+    /// Its standing instructions, without facts that can change.
     pub instructions: &'a str,
+    pub facts: &'a str,
     /// What it begins with.
     pub message: Option<&'a str>,
     /// Where it works.
@@ -112,8 +112,7 @@ pub fn start(assignment: &Assignment) -> Result<Start> {
     Ok(start)
 }
 
-/// The file with the standing instructions of an agent. Our tools give them to it again
-/// from there, whatever way the CLI has got them.
+/// The instructions at launch. Some CLIs read the file itself.
 pub fn rules_path(session: &Path) -> PathBuf {
     session.join("instructions.md")
 }
@@ -151,7 +150,7 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 
 /// The instructions of the role, and where the folders are that it may read. They are
 /// the same in every branch, because CLIs pay less for what another agent began with too.
-pub(crate) fn instructions(assignment: &Assignment) -> String {
+pub fn standing(assignment: &Assignment) -> String {
     let mut instructions = assignment.instructions.to_owned();
     let place = branch_folders(assignment).map(|folders| match assignment.role {
         Some(Role::BranchManager) => {
@@ -168,6 +167,20 @@ pub(crate) fn instructions(assignment: &Assignment) -> String {
         ));
     }
     instructions
+}
+
+pub fn with_facts(mut rules: String, facts: &str) -> String {
+    if !facts.is_empty() {
+        if !rules.is_empty() {
+            rules.push_str("\n\n");
+        }
+        rules.push_str(facts);
+    }
+    rules
+}
+
+pub(crate) fn instructions(assignment: &Assignment) -> String {
+    with_facts(standing(assignment), assignment.facts)
 }
 
 /// What our tools and the hook are started with.

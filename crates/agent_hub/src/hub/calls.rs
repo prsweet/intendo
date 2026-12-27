@@ -212,13 +212,20 @@ impl Hub {
             MyWork::METHOD => {
                 read::<MyWork>(params)?;
                 let mut parts = self.core.recall(&caller)?;
-                if let Some(Memories { root, name, start }) = self.core.memories(&caller)? {
+                if let Some(Memories {
+                    root,
+                    name,
+                    role,
+                    start,
+                }) = self.core.memories(&caller)?
+                {
                     let directory = self.location.directory();
                     let session = start.map(|start| launch::session(directory, start));
                     let files = files::project(&root)?;
-                    parts.extend(launch::learned_since(&files, &name, session.as_deref())?);
-                    let rules = session.and_then(|session| launch::rules_of(&session));
-                    parts.splice(..0, rules.map(|rules| format!("{RULES_HOLD}\n\n{rules}")));
+                    let rules = launch::recalled_rules(&files, &name, role, session.as_deref())?;
+                    if !rules.trim().is_empty() {
+                        parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
+                    }
                 }
                 if parts.is_empty() {
                     parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());

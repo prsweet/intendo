@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use agent_hub_client::{Branch, BranchState, PlanState, Seat, StepState};
+use agent_hub_client::{Branch, BranchState, PlanState, Role, Seat, StepState};
 use anyhow::{Context as _, Result, bail};
 
 use super::delivery::Message;
@@ -19,6 +19,7 @@ pub struct Memories {
     pub root: PathBuf,
     /// What the agent is saved as.
     pub name: String,
+    pub role: Role,
     /// `None` if this hub did not start it.
     pub start: Option<Ticket>,
 }
@@ -80,6 +81,7 @@ impl Core {
         Ok(Some(Memories {
             root: root.unwrap_or(directory),
             name,
+            role: self.role_of(address).context("the agent has no role")?,
             start,
         }))
     }

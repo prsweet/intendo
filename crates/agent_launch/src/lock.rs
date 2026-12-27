@@ -245,6 +245,7 @@ mod tests {
                     effort: None,
                     role: Some(role),
                     instructions: "",
+                    facts: "",
                     message: None,
                     folder: &self.at(folder),
                     project: &self.at("me.b/code/shop"),

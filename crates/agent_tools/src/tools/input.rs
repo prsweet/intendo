@@ -319,6 +319,7 @@ enum VerdictChoice {
 pub struct Remember {
     /// One fact in one sentence that makes sense without this conversation. Empty if you
     /// only take another one back.
+    #[serde(default)]
     pub fact: String,
     /// The fact that is not true any more, as you were told it. Never a decision of the
     /// user, unless they have decided otherwise.
@@ -336,6 +337,7 @@ pub struct Remember {
 pub struct RememberOnBranch {
     /// One fact in one sentence that makes sense without this conversation. Empty if you
     /// only take another one back.
+    #[serde(default)]
     pub fact: String,
     /// The fact that is not true any more, as you were told it. Never a decision of the
     /// user, unless they have decided otherwise.

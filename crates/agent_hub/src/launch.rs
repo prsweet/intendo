@@ -13,8 +13,7 @@ use crate::core::{Launch, Program, Ticket};
 use crate::files;
 
 const SESSIONS_FOLDER: &str = "sessions";
-/// The facts that an agent was started with, to tell which came later.
-const KNOWN_FACTS: &str = "memory.md";
+const STANDING: &str = "standing.md";
 const CORRECT_IT: &str = "If one of these is not true, or your work ends that, take it back with \
                           `remember` and `instead_of`.";
 
@@ -30,10 +29,51 @@ pub fn session(directory: &Path, ticket: Ticket) -> PathBuf {
     directory.join(SESSIONS_FOLDER).join(ticket.0.to_string())
 }
 
-/// The rules that an agent was started with, for as long as its session is there.
-pub fn rules_of(session: &Path) -> Option<String> {
-    let rules = std::fs::read_to_string(agent_launch::rules_path(session)).ok()?;
-    (!rules.trim().is_empty()).then_some(rules)
+pub fn recalled_rules(
+    files: &ProjectFiles,
+    name: &str,
+    role: Role,
+    session: Option<&Path>,
+) -> Result<String> {
+    let rules = match session {
+        Some(session) => standing(session)?,
+        None => String::new(),
+    };
+    Ok(agent_launch::with_facts(
+        rules,
+        &facts_of(files, name, role)?,
+    ))
+}
+
+fn standing(session: &Path) -> Result<String> {
+    if let Some(rules) = read(&session.join(STANDING))? {
+        return Ok(rules);
+    }
+    // A hub can take over a running agent whose launch file still mixes rules and
+    // memory. Remove the exact block saved at its start, never individual lines.
+    let Some(known) = read(&session.join("memory.md"))? else {
+        return Ok(String::new());
+    };
+    let mut rules = read(&agent_launch::rules_path(session))?.unwrap_or_default();
+    if !known.is_empty() {
+        let block = format!("\n\n{known}");
+        let Some((before, after)) = rules.rsplit_once(&block) else {
+            bail!("the saved instructions no longer match the memory at launch");
+        };
+        let after = after
+            .strip_prefix(&format!("\n\n{CORRECT_IT}"))
+            .unwrap_or(after);
+        rules = format!("{before}{after}");
+    }
+    Ok(rules)
+}
+
+fn read(path: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// Reads and writes files, so it blocks.
@@ -109,12 +149,13 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
     };
     let goes_on_with = launch.goes_on_with.clone();
     let goes_on_with = goes_on_with.filter(|it| agent_launch::can_go_on(cli, it, directory));
-    let start = agent_launch::start(&Assignment {
+    let assignment = Assignment {
         cli,
         model: model.as_deref(),
         effort: effort.as_deref(),
         role,
         instructions: &instructions,
+        facts: &facts,
         message: launch.message.as_deref(),
         folder: directory,
         project: project.root(),
@@ -125,11 +166,17 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         kept: &kept,
         tools: &tools,
         worktrees: worktrees.as_deref(),
-    })?;
+    };
+    let start = agent_launch::start(&assignment)?;
     for (path, contents) in &start.files {
         write(path, contents)?;
     }
-    write(&session.join(KNOWN_FACTS), &facts)?;
+    if role.is_some() {
+        write(
+            &session.join(STANDING),
+            &agent_launch::standing(&assignment),
+        )?;
+    }
     Ok(Prepared {
         line: start.line,
         has_message: start.has_message,
@@ -144,7 +191,6 @@ struct Recipe {
     effort: Option<String>,
     role: Option<Role>,
     instructions: String,
-    /// What it remembers, which is in its instructions too.
     facts: String,
 }
 
@@ -171,11 +217,8 @@ fn saved_agent(
     else {
         bail!("{name} runs a command of its own, so it can't be set up for a role");
     };
-    let facts = facts_of(&files, name)?;
-    let corrects = role.tools().contains(&Tool::Remember) && !facts.is_empty();
+    let facts = facts_of(&files, name, role)?;
     let mut parts = vec![role.instructions().to_owned(), agent.instructions];
-    parts.push(facts.clone());
-    parts.extend(corrects.then(|| CORRECT_IT.to_owned()));
     if role == Role::ProjectManager {
         parts.push(files.manager_notes()?);
     }
@@ -191,7 +234,7 @@ fn saved_agent(
 }
 
 /// What the agent of this name remembers: of the project, and of its own.
-fn facts_of(files: &ProjectFiles, name: &str) -> Result<String> {
+fn facts_of(files: &ProjectFiles, name: &str, role: Role) -> Result<String> {
     let memories = [
         (
             "What agents have learned in this project. If two of these differ, the later one counts:",
@@ -209,36 +252,10 @@ fn facts_of(files: &ProjectFiles, name: &str) -> Result<String> {
             parts.push(format!("{title}\n{facts}"));
         }
     }
-    Ok(parts.join("\n\n"))
-}
-
-/// The facts that the agent of this name was not started with. `session`: the folder with
-/// the files of its start, if that is known.
-pub fn learned_since(
-    files: &ProjectFiles,
-    name: &str,
-    session: Option<&Path>,
-) -> Result<Option<String>> {
-    // Whoever started before there was this file is told all of them.
-    let known = session.and_then(|it| std::fs::read_to_string(it.join(KNOWN_FACTS)).ok());
-    let known = known.unwrap_or_default();
-    let known = known.lines().collect::<BTreeSet<_>>();
-    let mut new = Vec::new();
-    for memory in [Memory::Project, Memory::Agent(name)] {
-        let facts = files.memory(memory)?;
-        let facts = facts.lines().filter(|line| !line.trim().is_empty());
-        new.extend(
-            facts
-                .filter(|line| !known.contains(line))
-                .map(str::to_owned),
-        );
+    if !parts.is_empty() && role.tools().contains(&Tool::Remember) {
+        parts.push(CORRECT_IT.to_owned());
     }
-    Ok((!new.is_empty()).then(|| {
-        format!(
-            "What was learned in this project since you started:\n{}",
-            new.join("\n")
-        )
-    }))
+    Ok(parts.join("\n\n"))
 }
 
 fn write(path: &PathBuf, contents: &str) -> Result<()> {
@@ -271,27 +288,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_agent_is_told_again_only_what_it_was_not_started_with() {
-        let folder = tempfile::tempdir().expect("a folder");
+    fn an_earlier_start_keeps_its_rules_but_not_its_old_facts() {
+        let folder = tempfile::tempdir().unwrap();
         let root = folder.path().join("shop");
-        std::fs::create_dir(&root).expect("the project");
+        std::fs::create_dir(&root).unwrap();
         let home = Home::at(folder.path().join("home"));
-        let files = home.project(&root).expect("its files");
+        let files = home.project(&root).unwrap();
         let session = folder.path().join("session");
-        let remember = |memory, fact| files.remember(memory, fact).expect("a fact");
+        let known = "What you keep in mind in this project:\n- Old fact\n";
+        write(&session.join("memory.md"), known).unwrap();
+        write(
+            &agent_launch::rules_path(&session),
+            &format!("My rules\n\n{known}\n\n{CORRECT_IT}\n\nRead here"),
+        )
+        .unwrap();
 
-        remember(Memory::Project, "Tests are slow");
-        remember(Memory::Agent("worker"), "Look at the theme too");
-        let known = facts_of(&files, "worker").expect("the facts");
-        write(&session.join(KNOWN_FACTS), &known).expect("the file");
-        let learned = |session| learned_since(&files, "worker", session).expect("the facts");
-        assert_eq!(learned(Some(session.as_path())), None);
-
-        remember(Memory::Project, "Use `just`");
-        remember(Memory::Agent("somebody-else"), "Mine");
-        let new = learned(Some(session.as_path())).expect("a new fact");
-        assert!(new.ends_with(":\n- Use `just`"), "{new}");
-        let all = learned(None).expect("all of them");
-        assert_eq!(all.lines().count(), 4);
+        let recall = |session| recalled_rules(&files, "worker", Role::Writer, session).unwrap();
+        assert_eq!(recall(Some(session.as_path())), "My rules\n\nRead here");
+        files.remember(Memory::Project, "Use just").unwrap();
+        files
+            .remember(Memory::Agent("somebody-else"), "Private")
+            .unwrap();
+        let facts = recall(None);
+        assert!(facts.contains("Use just"));
+        assert!(!facts.contains("Private"));
+        assert_eq!(facts.matches(CORRECT_IT).count(), 1);
+        assert_eq!(
+            recall(Some(session.as_path())),
+            format!("My rules\n\nRead here\n\n{facts}")
+        );
     }
 }

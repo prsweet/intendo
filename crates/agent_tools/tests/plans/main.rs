@@ -26,6 +26,7 @@ mod merging;
 mod orders;
 mod permissions;
 mod questions;
+mod recall;
 mod refusals;
 mod retries;
 mod stand_in;
