@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use agent_hub_client::{BranchState, ProjectState, Standing, StepId, StepState};
+use agent_hub_client::{
+    BranchState, ProjectState, Role, Seat, Spent, Standing, StepId, StepState, Used,
+};
 use agent_hub_store::{UnfinishedWork, test_hub::TestHub};
 use git::Oid;
 use git::blame::{Blame, BlameEntry};
@@ -281,6 +283,55 @@ async fn somebody_else_can_be_asked_instead(cx: &mut TestAppContext) {
     test.cx.run_until_parked();
     test.click("send-comments");
     assert_eq!(test.sent(), [("docs".into(), "Say why".into(), 2, true)]);
+}
+
+#[gpui::test]
+async fn whoever_did_it_goes_on_unless_the_user_wants_somebody_new(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.change(|state| {
+        let plan = &mut state.plans[0];
+        let branch = &mut plan.branches[0];
+        let step = &mut branch.steps[0];
+        step.attempts.last_mut().unwrap().start = Some(7);
+        plan.used.push(Used {
+            seat: Seat::Employee {
+                plan: plan.id,
+                branch: branch.id.clone(),
+                step: step.draft.id.clone(),
+            },
+            start: 7,
+            role: Role::Writer,
+            cli: "claude".into(),
+            model: None,
+            spent: Spent::default(),
+            conversation: Some("the chat".into()),
+            context: Some(100_000),
+        });
+    });
+    let mut new_chats = |clicks: &[&'static str]| {
+        test.comment_on(&editor, 2..=2);
+        test.type_and_add("Say why");
+        for click in clicks {
+            test.click(click);
+        }
+        test.click("send-comments");
+        let calls = test.hub.take_calls().into_iter();
+        let mut calls = calls.map(|(_, call)| call["in_new_chats"].clone());
+        calls.next().expect("it was sent")
+    };
+    assert_eq!(new_chats(&[]), json!([]));
+    let choose = &["choose-chat", "MENU_ITEM-New chat, ~80k"];
+    assert_eq!(new_chats(choose), json!(["visit"]));
+    // It was for that one time.
+    assert_eq!(new_chats(&[]), json!([]));
+    let change_their_mind = &[
+        "choose-chat",
+        "MENU_ITEM-New chat, ~80k",
+        "choose-chat",
+        "MENU_ITEM-Same chat, ~225k",
+    ];
+    assert_eq!(new_chats(change_their_mind), json!([]));
 }
 
 #[gpui::test]

@@ -158,7 +158,9 @@ impl CommentsPanel {
         }
         let comments = self.comments.read(cx);
         let again = comments.plan(cx)?.again(&comments.branch, step);
-        Some(choose_chat(step, again, self.comments.clone(), cx))
+        let choice = choose_chat(step, again, self.comments.clone(), cx);
+        let choice = div().debug_selector(|| "choose-chat".into()).child(choice);
+        Some(choice.into_any_element())
     }
 
     fn render_comment(
