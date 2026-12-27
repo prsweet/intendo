@@ -9,19 +9,24 @@ pub(super) fn clip(text: &str, limit: usize) -> String {
 }
 
 pub(in crate::core) fn day(at_ms: u64) -> String {
-    in_utc(at_ms, "%Y-%m-%d")
+    in_words(at_ms, "%Y-%m-%d")
 }
 
 fn minute(at_ms: u64) -> String {
-    in_utc(at_ms, "%Y-%m-%d %H:%M UTC")
+    in_words(at_ms, "%Y-%m-%d %H:%M %:z")
 }
 
-fn in_utc(at_ms: u64, format: &str) -> String {
+/// In the time of the user's computer, as what they and Git say about a day is.
+fn in_words(at_ms: u64, format: &str) -> String {
     let time = i64::try_from(at_ms).ok();
     let time = time.and_then(chrono::DateTime::from_timestamp_millis);
     time.map_or_else(
         || "unknown time".to_owned(),
-        |time| time.format(format).to_string(),
+        |time| {
+            time.with_timezone(&chrono::Local)
+                .format(format)
+                .to_string()
+        },
     )
 }
 
@@ -186,16 +191,11 @@ impl Job<'_> {
         } else {
             ""
         };
-        let last = self.step.attempts.last().map(|attempt| attempt.done_ms);
-        // Plans from before there were attempts do not say when.
-        let when = last
-            .filter(|at_ms| *at_ms > 0)
-            .unwrap_or(self.saved.plan.proposed_ms);
         format!(
             "{} · {} [{stopped}{state}, {}]",
             self.id(),
             clip(&self.step.draft.title, 75),
-            day(when)
+            day(self.when_ms())
         )
     }
 

@@ -36,6 +36,26 @@ fn a_new_chat_learns_what_finished_work_was_checked_with() {
 }
 
 #[test]
+fn the_newest_job_comes_first_also_if_its_plan_does_not_say_when_it_was_done() {
+    let (mut world, old) = approved(false, vec![writes("old", None)]);
+    world.finish("pr-1-old", "Done", None).unwrap();
+    world.merge(old, "pr-1").unwrap();
+    world.now_ms += 60_000;
+    let new = world
+        .propose(vec![branch("pr-2", false, vec![writes("new", None)])])
+        .unwrap();
+    world.approve(new);
+    world.finish("pr-2-new", "Done", None).unwrap();
+    // As it is read from a plan that was made before there were attempts.
+    let saved = world.core.plans.get_mut(&new).unwrap();
+    saved.plan.branches[0].steps[0].attempts[0].done_ms = 0;
+    let project = world.core.project_state(Path::new(ROOT)).project;
+    let known = world.core.recent_work(&project).unwrap();
+    let place = |id: &str| known.find(id).unwrap_or_else(|| panic!("{id}: {known}"));
+    assert!(place("pr-2/new") < place("pr-1/old"), "{known}");
+}
+
+#[test]
 fn work_that_was_accepted_as_it_was_says_nothing_about_checks() {
     let steps = ["api", "ui"].map(|id| writes(id, Some("just test")));
     let (mut world, plan) = approved(false, steps.into());

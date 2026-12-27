@@ -18,7 +18,7 @@ agent_hub_client.workspace = true
 agent_launch.workspace = true
 agent_worktrees.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
 hc_client.workspace = true
 log.workspace = true

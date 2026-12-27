@@ -138,15 +138,8 @@ fn answer<'a>(
             if !recent.is_empty() {
                 lines.push("Recent jobs:".into());
             }
-            recent.sort_by_key(|job| {
-                std::cmp::Reverse(
-                    job.step
-                        .attempts
-                        .last()
-                        .map_or(job.saved.plan.proposed_ms, |attempt| attempt.done_ms),
-                )
-            });
-            matches.extend(recent.into_iter().take(3).map(|job| (job, FoundBy::Recent)));
+            recent.sort_by_key(|job| std::cmp::Reverse(job.when_ms()));
+            matches.extend(recent.into_iter().take(5).map(|job| (job, FoundBy::Recent)));
         }
         History::Detail { id } => {
             if let Some(job) = jobs.into_iter().find(|job| job.id() == *id) {
@@ -289,6 +282,13 @@ impl Job<'_> {
 
     fn report(&self) -> Option<&str> {
         self.step.state.answer().filter(|s| !s.is_empty())
+    }
+
+    /// When it was handed in. Plans from before there were attempts do not say that.
+    fn when_ms(&self) -> u64 {
+        let last = self.step.attempts.last().map(|attempt| attempt.done_ms);
+        last.filter(|at_ms| *at_ms > 0)
+            .unwrap_or(self.saved.plan.proposed_ms)
     }
 
     fn words(&self) -> String {
