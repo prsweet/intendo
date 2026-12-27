@@ -28,6 +28,7 @@ shows agents asks it.
 | Tools | `agent_tools` | What an agent can call, and answering hooks | Keep state |
 | Editor's link | `agent_hub_store` | One connection, one entity per project | Draw |
 | Chart | `plan_view` | The chart, the board, and what can be done with a branch | Know the panel |
+| Going through a branch | `agent_review` | The folder of a branch as files: the bar above each, comments, the program that runs there | Decide who may be asked |
 | Choosing an agent | `agent_picker` | Agent, model and effort, the same everywhere | Know plans |
 | Herdr | `hc_client`, `hc_terminal` | The socket to Herdr, terminals, finding and starting it | Know plans |
 | AI mode | `agent_ui/src/agent_panel/herdr/` | Manager and Swarm, wiring the above | Hold rules that the hub should hold |
@@ -132,6 +133,28 @@ failed on the project and the branch together, or to the one that wrote last if 
 lines. Its folder gets what is new in the project first. The manager hears of it when that is done, sees
 what was changed, and says whether it is right, so nobody reviews it again. Sent back for any other
 reason, a branch goes to its manager, who plans what is missing.
+
+**A comment goes straight to whoever wrote the code** (`plan.send_comments`, `core/comments.rs`), and the managers are
+only told.
+
+- Every try at a step is kept as an `Attempt`: its commit, its agent and its conversation. Who wrote a line is what
+  `git blame` says, looked up in those commits. No line numbers are kept, as they are wrong after the next change.
+- If that finds nobody, it is whoever changed the file, or else whoever wrote last. `AuthorReason` says which, so the
+  user sees when it is a guess, and can choose somebody else.
+- `Plan::goes_on_with` decides whether the agent goes on with its conversation, which is cheap only while it is short, or
+  begins anew with the comments and its own change. The user sees which, and about what it takes.
+- Each time is a `Correction` with what was expected, what it used, how long it took, and how many comments the user had
+  given to somebody else. That is all there is to measure by. There are no events.
+- What the user edited in the folder is committed as theirs before anybody goes on (`keep_edits`), and the checks run
+  again before a merge.
+
+**The files of a branch** are a workspace like any other. `agent_review` finds the branch by the folder, so it doesn't
+matter how that was opened. Comments are kept by the editor until they are sent (`BranchComments`), and are still there
+after a restart. While agents work in the folder its files can be read and commented on, and not edited.
+
+**A picture of a program** is drawn from the letters in its terminal (`agent_review::screen`) and not taken from the screen
+of the user. It needs no permission, and has nothing in it but that program. It is in the folder that git has for the branch:
+every agent may read there, it never becomes part of the branch, and git removes it with the branch.
 
 **What is new in a branch** is told by `BranchPlace::started_from`. It moves along when the branch takes in
 what the project got since, so that is not shown as the branch's own work.

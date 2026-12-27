@@ -57,6 +57,7 @@
     "bindings": {
       "cmd-alt-c": "citations::InsertCitation", // INTENDO
       "cmd-alt-o": "citations::OpenSource", // INTENDO
+      "cmd-alt-m": "branch::CommentOnLines", // INTENDO
       "escape": "editor::Cancel",
       "shift-backspace": "editor::Backspace",
       "ctrl-h": "editor::Backspace",

@@ -14,6 +14,7 @@ pub(super) fn comment(step: &str, text: &str) -> Comment {
             last: 7,
             code: "    icon(\"[x]\")".into(),
             before: Some("    icon(\"X\")".into()),
+            has_changed: false,
         },
         is_moved: false,
     }
@@ -127,6 +128,7 @@ fn comments_go_straight_to_whoever_wrote_it_and_nobody_else_works_for_them() {
     assert_eq!(icons.attempts[0].correction, None);
     let correction = icons.attempts[1].correction.expect("a correction");
     assert_eq!((correction.comments, correction.moved), (2, 1));
+    assert_eq!(correction.expected, 80_000);
     assert_ne!(icons.attempts[0].start, icons.attempts[1].start);
 
     // The project manager hears of it with the next thing that it is told.

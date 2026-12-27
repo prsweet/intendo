@@ -36,6 +36,17 @@ pub struct ReviewChanges {
     pub by: ReviewedBy,
 }
 
+/// Opens the files of a branch, to read, comment on and edit them. Handled like
+/// [`ReviewChanges`].
+#[derive(Debug, Clone, PartialEq, Action)]
+#[action(namespace = agent, no_json, no_register)]
+pub struct OpenBranchFiles {
+    /// The branch's own folder.
+    pub root: PathBuf,
+    /// The commit that it began from.
+    pub since: String,
+}
+
 /// Opens what one commit of the project changed. Handled like [`ReviewChanges`].
 #[derive(Debug, Clone, PartialEq, Action)]
 #[action(namespace = agent, no_json, no_register)]

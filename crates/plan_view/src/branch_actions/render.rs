@@ -1,9 +1,11 @@
 //! What is shown of a branch, and its buttons.
 
-use agent_hub_client::{Branch, BranchDecision, BranchState, Merging, PlanState, Standing};
+use agent_hub_client::{
+    Branch, BranchDecision, BranchPlace, BranchState, Merging, PlanState, Standing,
+};
 use ui::{Tooltip, prelude::*};
 
-use super::{Asks, BranchActions, Decides};
+use super::{Asks, BranchActions, Decides, ToolbarOf};
 use crate::buttons::{decides, failure, findable, primary};
 use crate::text::{TextLinks, rendered};
 use crate::tree::TreeBranch;
@@ -52,14 +54,17 @@ impl Render for BranchActions {
                 BranchState::Merged {
                     commit: Some(commit),
                     ..
-                } if !self.is_toolbar => self.render_merged(commit, cx).into_any_element(),
+                } if self.toolbar.is_none() => self.render_merged(commit, cx).into_any_element(),
                 _ => gpui::Empty.into_any_element(),
             },
             // It is over in a moment.
             None if matches!(branch.branch.merging(), Some(Merging::Joining { .. })) => {
                 gpui::Empty.into_any_element()
             }
-            None => self.render_buttons(branch, cx).into_any_element(),
+            None => match self.toolbar {
+                Some(of) => self.render_toolbar(branch, of, cx).into_any_element(),
+                None => self.render_buttons(branch, cx).into_any_element(),
+            },
         };
         let is_refused = is_refused(&branch.branch);
         let links = || TextLinks::new(folder.clone(), cx.entity().downgrade());
@@ -67,11 +72,10 @@ impl Render for BranchActions {
         let refusal =
             is_refused.then(|| self.render_refusal(line.clone(), printed_links, window, cx));
         let failure = self.sending.error().map(|(_, error)| failure(error));
-        if self.is_toolbar {
+        if self.toolbar.is_some() {
             let has_line = branch.branch.state.is_over() || branch.branch.is_merging();
             return v_flex()
                 .key_context("BranchActions")
-                .w_full()
                 .gap_1p5()
                 .when(has_line, |this| {
                     this.child(Label::new(line).size(LabelSize::Small))
@@ -129,22 +133,31 @@ impl Render for BranchActions {
 }
 
 impl BranchActions {
-    fn render_buttons(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(
+        &self,
+        branch: &TreeBranch,
+        of: ToolbarOf,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let place = branch.branch.place.as_ref();
+        let review = place.filter(|_| of == ToolbarOf::Files);
+        let review = review.map(|place| review_button(changes_in(place), cx));
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(place.map(|_| self.render_run(cx)))
+            .children(review)
+            .children(self.render_ways_to_end(branch, cx))
+    }
+
+    /// Merging and what can come between, or closing a branch that changed nothing.
+    fn render_ways_to_end(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity();
         let place = branch.branch.place.as_ref();
         let is_checking = branch.branch.is_merging();
         let is_refused = is_refused(&branch.branch);
-        let is_ready = matches!(branch.branch.state, BranchState::Ready { .. }) && !is_checking;
-        // Then the user has only read it, and no work can be lost.
+        let is_ready = is_ready(&branch.branch);
         let is_to_read = is_ready && branch.branch.only_looks();
-        let can_send_back = is_ready || branch.standing == Standing::Failed;
-        let has_begun = branch.branch.state != BranchState::Waiting;
-        let button = |id, label: SharedString, button, does: fn(&mut Self, &mut Context<Self>)| {
-            let this = this.clone();
-            decides(id, label, button, &self.sending, move |_, cx| {
-                this.update(cx, does)
-            })
-        };
         let close = is_to_read.then(|| {
             let this = this.clone();
             primary(
@@ -157,26 +170,29 @@ impl BranchActions {
             )
             .into_any_element()
         });
-        let can_merge = is_ready && !is_to_read;
-        let merge = place.filter(|_| can_merge && !is_refused).map(|place| {
-            let this = this.clone();
-            primary(
-                "merge-branch",
-                format!("Merge into {}", place.into),
-                Decides::Merge,
-                &self.sending,
-                move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(Decides::Merge, cx)),
-                cx,
-            )
-            .into_any_element()
+        let merge = place.filter(|_| is_ready && !is_to_read && !is_refused);
+        let merge = merge.map(|place| {
+            let label = format!("Merge into {}", place.into);
+            let merge = move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.ask_or_decide(Decides::Merge, cx))
+            };
+            // The button to finish that is the strong one then.
+            if self.unfinished.is_empty() {
+                let (button, sending) = (Decides::Merge, &self.sending);
+                primary("merge-branch", label, button, sending, merge, cx).into_any_element()
+            } else {
+                decides("merge-branch", label, Decides::Merge, &self.sending, merge)
+                    .style(ButtonStyle::Outlined)
+                    .into_any_element()
+            }
         });
         let checking = is_checking.then(|| {
-            let stop = button(
-                "stop-merge",
-                "Stop".into(),
-                Decides::StopMerge,
-                |this, cx| this.decide(Decides::StopMerge, BranchDecision::StopMerge, cx),
-            );
+            let this = cx.entity();
+            let button = Decides::StopMerge;
+            let stop = decides("stop-merge", "Stop", button, &self.sending, move |_, cx| {
+                let decision = BranchDecision::StopMerge;
+                this.update(cx, |this, cx| this.decide(button, decision, cx))
+            });
             let stop = stop
                 .style(ButtonStyle::Outlined)
                 .tooltip(Tooltip::text("Ends the checks and merges nothing"));
@@ -184,20 +200,44 @@ impl BranchActions {
                 .gap_1()
                 .child(findable("stop-merge", stop))
                 .child(self.render_merge_unchecked("Merge without waiting", cx))
+                .into_any_element()
         });
-        let sort_out = is_refused.then(|| self.render_ways_out(cx));
-        let review = place
-            .filter(|_| has_begun && !is_to_read && !self.is_toolbar)
-            .map(|place| {
-                let event = PlanViewEvent::ReviewChanges {
-                    folder: place.folder.clone(),
-                    since: place.started_from.clone(),
-                };
-                review_button(event, cx)
-            });
-        let tries = place
-            .filter(|_| has_begun && !self.is_toolbar)
-            .map(|_| self.render_tries(cx));
+        let sort_out = is_refused.then(|| self.render_ways_out(cx).into_any_element());
+        let close = close.map(|button| findable("close-branch", button).into_any_element());
+        let merge = merge.map(|button| findable("merge-branch", button).into_any_element());
+        let ways = [close, merge, checking, sort_out];
+        ways.into_iter().flatten().collect()
+    }
+
+    fn render_buttons(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let place = branch.branch.place.as_ref();
+        let is_refused = is_refused(&branch.branch);
+        let is_ready = is_ready(&branch.branch);
+        // Then the user has only read it, and no work can be lost.
+        let is_to_read = is_ready && branch.branch.only_looks();
+        let can_merge = is_ready && !is_to_read;
+        let can_send_back = is_ready || branch.standing == Standing::Failed;
+        let has_begun = branch.branch.state != BranchState::Waiting;
+        let button = |id, label: SharedString, button, does: fn(&mut Self, &mut Context<Self>)| {
+            let this = this.clone();
+            decides(id, label, button, &self.sending, move |_, cx| {
+                this.update(cx, does)
+            })
+        };
+        let work = place.filter(|_| has_begun && !is_to_read);
+        let review = work.map(|place| review_button(changes_in(place), cx));
+        let files = work.map(|place| {
+            let event = PlanViewEvent::OpenFiles {
+                folder: place.folder.clone(),
+                since: place.started_from.clone(),
+            };
+            Button::new("open-files", "Open in editor")
+                .tab_index(0_isize)
+                .tooltip(Tooltip::text("Read, comment on and edit its files"))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+        });
+        let tries = place.filter(|_| has_begun).map(|_| self.render_tries(cx));
         let push = place.filter(|_| can_merge).map(|place| {
             let push = button("push-branch", "Push".into(), Decides::Push, |this, cx| {
                 this.decide(Decides::Push, BranchDecision::Push, cx)
@@ -231,11 +271,9 @@ impl BranchActions {
         let fits_one_row = !has_tries || is_to_read || (push.is_none() && send_back.is_none());
         let row = || h_flex().flex_wrap().gap_1();
         let look_and_merge = row()
-            .children(close.map(|button| findable("close-branch", button)))
-            .children(merge.map(|button| findable("merge-branch", button)))
-            .children(checking)
-            .children(sort_out)
+            .children(self.render_ways_to_end(branch, cx))
             .children(review)
+            .children(files.map(|button| findable("open-files", button)))
             .children(tries);
         let hand_on = |row: gpui::Div| {
             row.children(push.map(|button| findable("push-branch", button)))
@@ -258,19 +296,7 @@ impl BranchActions {
 
     /// What the user tries the branch with.
     fn render_tries(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let saved = self.run_command(cx).saved;
-        let is_running = self.terminals.iter().any(|it| it.runs.is_some());
-        let run_tip: SharedString = match (&saved, is_running) {
-            (Some(command), true) => format!("Ends {command} and starts it again").into(),
-            (Some(command), false) => format!("Starts {command} in the branch's folder").into(),
-            (None, _) => "Starts the project in the branch's folder".into(),
-        };
-        let run = Button::new("run-branch", if is_running { "Run again" } else { "Run" })
-            .tab_index(0_isize)
-            .start_icon(Icon::new(IconName::PlayOutlined).size(IconSize::Small))
-            .tooltip(Tooltip::text(run_tip))
-            .on_click(cx.listener(|this, _, window, cx| this.run(false, window, cx)));
-        let change = saved.is_some().then(|| {
+        let change = self.run_command(cx).saved.map(|_| {
             IconButton::new("change-command", IconName::Pencil)
                 .icon_size(IconSize::Small)
                 .tab_index(0_isize)
@@ -284,9 +310,25 @@ impl BranchActions {
             .on_click(cx.listener(|this, _, _, cx| this.open_terminal(None, cx)));
         h_flex()
             .gap_1()
-            .child(findable("run-branch", run))
+            .child(self.render_run(cx))
             .children(change.map(|button| findable("change-command", button)))
             .child(findable("open-terminal", terminal))
+    }
+
+    fn render_run(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let saved = self.run_command(cx).saved;
+        let is_running = self.terminals.iter().any(|it| it.runs.is_some());
+        let tip: SharedString = match (&saved, is_running) {
+            (Some(command), true) => format!("Ends {command} and starts it again").into(),
+            (Some(command), false) => format!("Starts {command} in the branch's folder").into(),
+            (None, _) => "Starts the project in the branch's folder".into(),
+        };
+        let run = Button::new("run-branch", if is_running { "Run again" } else { "Run" })
+            .tab_index(0_isize)
+            .start_icon(Icon::new(IconName::PlayOutlined).size(IconSize::Small))
+            .tooltip(Tooltip::text(tip))
+            .on_click(cx.listener(|this, _, window, cx| this.run(false, window, cx)));
+        findable("run-branch", run)
     }
 
     /// Its folder is gone, but all of it is one commit of the project.
@@ -398,6 +440,17 @@ impl BranchActions {
             move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(button, cx)),
         );
         findable("merge-unchecked", merge)
+    }
+}
+
+fn is_ready(branch: &Branch) -> bool {
+    matches!(branch.state, BranchState::Ready { .. }) && !branch.is_merging()
+}
+
+fn changes_in(place: &BranchPlace) -> PlanViewEvent {
+    PlanViewEvent::ReviewChanges {
+        folder: place.folder.clone(),
+        since: place.started_from.clone(),
     }
 }
 

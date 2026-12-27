@@ -95,9 +95,9 @@ use workspace::{
 
 // INTENDO
 pub use herdr::{
-    ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, ShownAgents, agents_are_terminals,
-    edit_agent_labels, is_agent, reviewed_branch, running_agent_status, running_agent_title,
-    terminal_agent_status,
+    OpenBranchFiles, ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, ShownAgents,
+    agents_are_terminals, edit_agent_labels, is_agent, reviewed_branch, run_in_branch,
+    running_agent_status, running_agent_title, terminal_agent_status,
 };
 
 struct AgentAccountLabels {

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use agent_hub_client::{BranchId, ProjectState};
 use agent_hub_store::{AgentHubStore, ProjectAgents};
-use agent_ui::{ReviewChanges, ReviewedBy, TerminalId};
+use agent_ui::TerminalId;
 use collections::HashSet;
 use gpui::UpdateGlobal as _;
 use gpui::{Context, Window};
@@ -11,15 +11,16 @@ use plan_view::{Example, example_project};
 use settings::SettingsStore;
 use theme::ThemeRegistry;
 
-use super::*;
+use super::{branch::BranchFolder, *};
 
 const NARROW: (f32, f32) = (900., 700.);
 /// Pictures of made-up agents, to look at. One run shows one theme at one width:
-/// `AGENT_PICTURES_LIGHT` and `AGENT_PICTURES_NARROW` choose the other one.
+/// `AGENT_PICTURES_LIGHT` and `AGENT_PICTURES_NARROW` choose the other one, and
+/// `AGENT_PICTURES_BRANCH` only the pictures of a branch in the editor.
 pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
     let folder = tempfile::tempdir()?.keep().canonicalize()?.join("shop");
     std::fs::create_dir_all(&folder)?;
-    let changed_since = commit_a_change(&folder)?;
+    let branch = BranchFolder::make(&folder)?;
     let agents = cx.update(|cx| {
         theme_settings::load_user_theme(
             &ThemeRegistry::global(cx),
@@ -46,36 +47,14 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
         terminals: HashSet::default(),
         own_terminal: None,
         suffix: format!("{width}_{suffix}"),
-        changed_since,
     };
-    shown.take_all(is_narrow, cx)
-}
-
-/// Makes `folder` a git repository with one changed file. Returns the commit
-/// before the change.
-fn commit_a_change(folder: &Path) -> Result<String> {
-    let git = |arguments: &[&str]| -> Result<String> {
-        #[allow(clippy::disallowed_methods, reason = "nothing else runs meanwhile")]
-        let output = std::process::Command::new("git")
-            .current_dir(folder)
-            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
-            .args(arguments)
-            .output()?;
-        anyhow::ensure!(output.status.success(), "git {arguments:?} failed");
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    };
-    let file = folder.join("session.rs");
-    git(&["init", "--quiet"])?;
-    std::fs::write(&file, "const DAYS: u64 = 7;\n\nfn renew() {}\n")?;
-    git(&["add", "."])?;
-    git(&["commit", "--quiet", "-m", "base"])?;
-    let base = git(&["rev-parse", "HEAD"])?;
-    std::fs::write(
-        &file,
-        "const DAYS: u64 = 30;\n\nfn renew() {\n    remember(last_visit());\n}\n",
-    )?;
-    git(&["commit", "--quiet", "--all", "-m", "Keep people signed in"])?;
-    Ok(base)
+    if std::env::var_os("AGENT_PICTURES_BRANCH").is_none() {
+        shown.take_all(is_narrow, cx)?;
+    }
+    let suffix = shown.suffix.clone();
+    shown
+        .app
+        .take_branch_pictures(&branch, &folder, &suffix, cx)
 }
 
 fn use_theme(name: &str, cx: &mut VisualTestAppContext) {
@@ -97,8 +76,6 @@ struct Shown {
     terminals: HashSet<String>,
     own_terminal: Option<TerminalId>,
     suffix: String,
-    /// The commit before the change that the review picture shows.
-    changed_since: String,
 }
 
 impl Shown {
@@ -144,32 +121,7 @@ impl Shown {
             panel.show_agent("u1", window, cx);
         })?;
         settle(cx);
-        self.picture("own", cx)?;
-
-        self.review(cx)
-    }
-
-    /// The changes of a branch that is ready, with what can be done above them.
-    fn review(&mut self, cx: &mut VisualTestAppContext) -> Result<()> {
-        let state = example_project(Example::Ready);
-        let plan = state.plans.first().context("the example has no plan")?.id;
-        self.set(state, cx)?;
-        let folder = self
-            .agents
-            .read_with(cx, |agents, _| agents.directory().to_owned());
-        let action = ReviewChanges {
-            root: folder,
-            since: Some(self.changed_since.clone()),
-            by: ReviewedBy::Branch {
-                plan,
-                branch: BranchId("sessions".into()),
-            },
-        };
-        cx.update_window(self.app.window.into(), |_, window, cx| {
-            window.dispatch_action(Box::new(action), cx);
-        })?;
-        settle(cx);
-        self.picture("review", cx)
+        self.picture("own", cx)
     }
 
     /// The page of the first branch.

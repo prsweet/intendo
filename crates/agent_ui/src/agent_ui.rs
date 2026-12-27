@@ -72,9 +72,9 @@ pub use crate::agent_panel::{
     AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, TerminalId, ThreadTitleRegenerationResult,
 };
 pub use crate::agent_panel::{
-    ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, ShownAgents, agents_are_terminals,
-    edit_agent_labels, is_agent, reviewed_branch, running_agent_status, running_agent_title,
-    terminal_agent_status,
+    OpenBranchFiles, ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, ShownAgents,
+    agents_are_terminals, edit_agent_labels, is_agent, reviewed_branch, run_in_branch,
+    running_agent_status, running_agent_title, terminal_agent_status,
 }; // INTENDO
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::message_editor::MessageEditorEvent;

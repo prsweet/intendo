@@ -47,7 +47,7 @@ use crate::layout::{Direction, Layout, Spot};
 use crate::sending::send;
 use crate::tree::{Place, Tree, TreeBranch, TreeStep};
 
-pub use branch_actions::BranchActions;
+pub use branch_actions::{BranchActions, ToolbarOf};
 pub use buttons::primary_button;
 #[cfg(any(test, feature = "test-support"))]
 pub use example::{Example, example_project};
@@ -64,6 +64,12 @@ pub enum PlanViewEvent {
     ReviewChanges {
         folder: PathBuf,
         /// A commit, or the name of a git branch.
+        since: String,
+    },
+    /// Let the user read and edit the files in `folder`, which began from the commit
+    /// `since`.
+    OpenFiles {
+        folder: PathBuf,
         since: String,
     },
     /// Show what one commit of the project changed.

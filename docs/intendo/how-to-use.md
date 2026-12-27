@@ -52,6 +52,17 @@ There is no download yet, so build it:
 - You can say who should do it: "let Codex write it", "use Haiku for all of them".
 - Is your computer too slow while a plan runs? Let fewer agents work at once, below the chart.
 
+## Say what should be different
+
+1. On the page of a branch, press **Open in editor**, or **Review changes** to see only what is new.
+2. Point at a line and press **+** beside it, or drag over several. With the keyboard: `cmd-alt-m`, or `ctrl-alt-m` on
+   Linux and Windows. Write what should be different and press Enter.
+3. To comment on what the program shows, press **Run**, then **Comment on this**, and drag over what you mean. The agent
+   gets the text and a picture of it.
+4. The list on the right says who gets what. **Show what they get** shows the exact words. Then press **Send**.
+
+You don't have to send small things: change the file yourself and save it. It becomes part of the branch, and the checks run again.
+
 ## If a branch is not merged
 
 Intendo tries the merge before it touches your project. If a check fails or both changed the same lines,

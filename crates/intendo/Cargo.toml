@@ -48,6 +48,7 @@ visual-tests = [
     "hc_terminal/test-support",
     "dep:plan_view",
     "plan_view/test-support",
+    "agent_review/test-support",
     "db/test-support",
     "agent/test-support",
     "language_model/test-support",

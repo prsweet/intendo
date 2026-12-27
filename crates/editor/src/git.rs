@@ -200,6 +200,10 @@ pub struct ReviewComment {
     pub comment: String,
 }
 
+/// INTENDO: takes the lines that somebody wants to comment on.
+pub type ReviewHandler =
+    std::rc::Rc<dyn Fn(&mut Editor, Range<Anchor>, &mut Window, &mut Context<Editor>)>;
+
 /// Represents an active diff review overlay that appears when clicking the "Add Review" button.
 pub(super) struct DiffReviewOverlay {
     pub(super) anchor_range: Range<Anchor>,
@@ -601,6 +605,11 @@ impl Editor {
         );
         let anchor_range =
             buffer_snapshot.anchor_after(start_point)..buffer_snapshot.anchor_before(line_end);
+
+        // INTENDO: comments on the work of a branch are kept by `agent_review`.
+        if let Some(handler) = self.review_handler.clone() {
+            return handler(self, anchor_range, window, cx);
+        }
 
         // Compute the hunk key for this display row
         let file_path = buffer_snapshot
@@ -1066,7 +1075,7 @@ impl Editor {
                     .border_color(icon_color.opacity(0.5))
             })
             .child(Icon::new(IconName::Plus).size(IconSize::Small))
-            .tooltip(Tooltip::text("Add Review (drag to select multiple lines)"))
+            .tooltip(Tooltip::text("Comment on this line, or drag for more") /* INTENDO */)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |editor, _event: &gpui::MouseDownEvent, window, cx| {
@@ -2922,6 +2931,12 @@ impl Editor {
 
 // INTENDO: upstream has these for tests only, since nothing there delivers reviews.
 impl Editor {
+    /// INTENDO: comments on lines go to `handler` and not into a list of this editor.
+    pub fn set_review_handler(&mut self, handler: ReviewHandler, cx: &mut Context<Self>) {
+        self.review_handler = Some(handler);
+        self.set_show_diff_review_button(true, cx);
+    }
+
     /// INTENDO: every stored review comment with the code it is about, in the
     /// order of the files.
     pub fn review_comments(&self, cx: &App) -> Vec<ReviewComment> {

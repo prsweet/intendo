@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use agent_hub_client::{Attempt, BranchState, Merging, ProjectState, Refusal, StepId, StepState};
-use agent_hub_store::{AgentHubStore, branch_terminal_labels};
+use agent_hub_store::{AgentHubStore, branch_terminal_labels, test_hub::TestHub};
 use anyhow::anyhow;
 use gpui::{
     Bounds, KeyBinding, KeyUpEvent, Keystroke, Modifiers, PinchEvent, ScrollDelta, ScrollEvent,
@@ -12,7 +12,6 @@ use hc_terminal::{HcTerminals, TerminalRecord};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::sending::test_hub::TestHub;
 
 struct Test<'a> {
     project: Entity<ProjectAgents>,
@@ -668,10 +667,26 @@ fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
         let actions = view.detail.as_ref().unwrap().actions.clone();
         actions.downcast::<BranchActions>().unwrap()
     });
-    actions.update(test.cx, |actions, cx| actions.show_as_toolbar(cx));
-    test.cx.run_until_parked();
-    assert!(test.is_shown("merge-branch"));
+    let as_toolbar = |of, test: &mut Test| {
+        actions.update(test.cx, |actions, cx| actions.show_as_toolbar(of, cx));
+        test.cx.run_until_parked();
+    };
+    as_toolbar(ToolbarOf::Files, &mut test);
+    for button in ["run-branch", "review-branch", "merge-branch"] {
+        assert!(test.is_shown(button), "{button}");
+    }
+    assert!(!test.is_shown("discard-branch"));
+    as_toolbar(ToolbarOf::Changes, &mut test);
     assert!(!test.is_shown("review-branch"));
+
+    actions.update(test.cx, |actions, cx| {
+        actions.set_unfinished(vec!["2 comments are not sent yet.".into()], cx)
+    });
+    test.cx.run_until_parked();
+    test.click("merge-branch");
+    assert_eq!(test.hub.take_calls(), []);
+    test.click("confirm");
+    assert_eq!(test.decisions(), [json!({"decision": "merge"})]);
 }
 
 #[gpui::test]

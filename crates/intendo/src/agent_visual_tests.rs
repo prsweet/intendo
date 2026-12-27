@@ -1,6 +1,7 @@
 //! INTENDO: AI mode in a window that nobody sees. `pictures` shows made-up agents,
 //! `by_hand` opens a real project with real ones.
 
+mod branch;
 mod by_hand;
 mod pictures;
 

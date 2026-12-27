@@ -3,6 +3,8 @@
 
 mod branch_terminals;
 mod project_agents;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_hub;
 mod words;
 
 use std::path::{Path, PathBuf};
@@ -109,6 +111,10 @@ pub fn call<C: Call + Send + 'static>(call: C, cx: &mut App) -> Task<Result<C::R
 where
     C::Reply: Send,
 {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(hub) = cx.try_global::<test_hub::TestHub>() {
+        return hub.reply_to(&call);
+    }
     let client = client(cx);
     cx.background_spawn(async move { client.await?.call(call).await })
 }

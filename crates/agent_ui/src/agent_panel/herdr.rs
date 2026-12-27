@@ -44,9 +44,11 @@ use self::{
 use super::*;
 use crate::{ShowManager, ShowSwarm};
 
+pub use branch_terminal::run_in_branch;
 pub use running::{edit_agent_labels, is_agent, running_agent_status, running_agent_title};
 pub use tile::{
-    ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, reviewed_branch, terminal_agent_status,
+    OpenBranchFiles, ReviewChanges, ReviewedBranch, ReviewedBy, ShowCommit, reviewed_branch,
+    terminal_agent_status,
 };
 
 /// What of the agents the panel shows, so that the sidebar can mark its row.
@@ -623,6 +625,13 @@ impl AgentPanel {
             PlanViewEvent::OpenFile(path) => self.open_file(path.clone(), window, cx),
             PlanViewEvent::ReviewChanges { folder, since } => {
                 self.review_changes(folder, since, window, cx)
+            }
+            PlanViewEvent::OpenFiles { folder, since } => {
+                let action = OpenBranchFiles {
+                    root: folder.clone(),
+                    since: since.clone(),
+                };
+                window.dispatch_action(action.boxed_clone(), cx);
             }
             PlanViewEvent::ShowCommit { commit } => {
                 let commit = commit.clone();

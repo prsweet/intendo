@@ -20,6 +20,10 @@ The agents are the noisy part. The app around them is calm.
   Branches, not every single agent.
 - It works at 900 px wide: the chart goes over the terminal instead of beside it. Where there is room
   for both, the user drags the edge between them, and a double click gives it back its usual place.
+- **The files of a branch** have a bar above them: back to the project, whose files these are, how the branch stands,
+  and what can be done with it. In a narrow window the sidebar gives way to the code, and then the file tree.
+- **Comments have a number**, the same at the line and in the list. While there are some that were not sent, sending them is
+  the filled button, and merging is not.
 
 ## The chart
 

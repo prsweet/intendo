@@ -28,10 +28,20 @@ pub struct BranchActions {
     asks: Option<Asks>,
     sending: Sending<Decides>,
     page_content: Option<AnyView>,
-    is_toolbar: bool,
+    toolbar: Option<ToolbarOf>,
+    /// What the user has begun elsewhere and would lose with the branch.
+    unfinished: Vec<SharedString>,
     /// Those that the user opened in its folder.
     terminals: Vec<BranchTerminal>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Above what a row of buttons stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarOf {
+    Files,
+    /// What the branch has changed in them.
+    Changes,
 }
 
 /// What it wants to know from the user before it goes on.
@@ -90,7 +100,8 @@ impl BranchActions {
             asks: None,
             sending: Sending::Idle,
             page_content: None,
-            is_toolbar: false,
+            toolbar: None,
+            unfinished: Vec::new(),
             terminals: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -106,11 +117,19 @@ impl BranchActions {
         cx.notify();
     }
 
-    /// Only one row of what can be done, for above the changes of the branch: no
-    /// state, no report, and no button that leads to where this already is.
-    pub fn show_as_toolbar(&mut self, cx: &mut Context<Self>) {
-        self.is_toolbar = true;
+    /// Only one row, with what is needed where the work itself is in view. The page of
+    /// the branch has the rest.
+    pub fn show_as_toolbar(&mut self, of: ToolbarOf, cx: &mut Context<Self>) {
+        self.toolbar = Some(of);
         cx.notify();
+    }
+
+    /// Each is a sentence for the user. They are asked before they merge without it.
+    pub fn set_unfinished(&mut self, unfinished: Vec<SharedString>, cx: &mut Context<Self>) {
+        if self.unfinished != unfinished {
+            self.unfinished = unfinished;
+            cx.notify();
+        }
     }
 
     fn project_changed(&mut self, cx: &mut Context<Self>) {
@@ -212,7 +231,9 @@ impl BranchActions {
                     && (agent.status == AgentStatus::Working || agent.status.needs_user())
             })
             .count();
+        let unfinished = self.unfinished.iter().map(|it| it.to_string());
         let stops = stopped(at_work, self.terminals.len());
+        let stops = unfinished.chain(stops).collect::<Vec<_>>();
         let decision = match button {
             Decides::Discard => BranchDecision::Drop,
             Decides::MergeUnchecked => BranchDecision::MergeUnchecked,

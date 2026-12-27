@@ -1088,6 +1088,7 @@ pub struct Editor {
     show_bookmarks: Option<bool>,
     show_breakpoints: Option<bool>,
     show_diff_review_button: bool,
+    review_handler: Option<git::ReviewHandler>, // INTENDO
     show_wrap_guides: Option<bool>,
     show_indent_guides: Option<bool>,
     highlight_order: usize,
@@ -2475,6 +2476,7 @@ impl Editor {
             show_bookmarks: None,
             show_breakpoints: None,
             show_diff_review_button: false,
+            review_handler: None, // INTENDO
             show_wrap_guides: None,
             show_indent_guides,
             highlight_order: 0,

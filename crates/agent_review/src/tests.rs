@@ -1,0 +1,455 @@
+use std::path::Path;
+
+use agent_hub_client::{BranchState, ProjectState, StepId};
+use agent_hub_store::test_hub::TestHub;
+use git::Oid;
+use git::blame::{Blame, BlameEntry};
+use git::repository::repo_path;
+use gpui::{Focusable as _, KeyBinding, Modifiers, TestAppContext, VisualTestContext, px, size};
+use plan_view::{Example, example_project};
+use project::{FakeFs, Project};
+use serde_json::{Value, json};
+use settings::SettingsStore;
+use util::{path, rel_path::rel_path};
+
+use super::*;
+use crate::comments::{BranchComments, Opened};
+use crate::open_branch::comments_in;
+
+const FOLDER: &str = path!("/intendo/sessions");
+const BEFORE: &str = "one\nthree\nfour\n";
+const NOW: &str = "one\ntwo\nthree\nfour\n";
+
+struct Test<'a> {
+    workspace: Entity<Workspace>,
+    agents: Entity<ProjectAgents>,
+    hub: TestHub,
+    cx: &'a mut VisualTestContext,
+}
+
+/// Whoever did the first step wrote the second line, and nobody in the branch the others.
+fn written_by(sha: Oid) -> Blame {
+    let entry = |sha, range| BlameEntry {
+        sha,
+        range,
+        original_line_number: 1,
+        author: None,
+        author_mail: None,
+        author_time: None,
+        author_tz: None,
+        committer_name: None,
+        committer_email: None,
+        committer_time: None,
+        committer_tz: None,
+        summary: None,
+        previous: None,
+        filename: "session.rs".into(),
+        boundary: false,
+    };
+    let before = Oid::from_bytes(&[9; 20]).unwrap();
+    Blame {
+        entries: vec![entry(before, 0..1), entry(sha, 1..2), entry(before, 2..4)],
+        ..Blame::default()
+    }
+}
+
+fn ready_project() -> ProjectState {
+    let mut state = example_project(Example::Ready);
+    state.root = path!("/shop").into();
+    let branch = &mut state.plans[0].branches[0];
+    branch.place.as_mut().unwrap().folder = FOLDER.into();
+    for (number, step) in branch.steps.iter_mut().enumerate() {
+        for attempt in &mut step.attempts {
+            attempt.commit = Some(commit_of(number).to_string());
+            attempt.done_ms = number as u64 + 1;
+        }
+    }
+    state
+}
+
+fn commit_of(step: usize) -> Oid {
+    Oid::from_bytes(&[step as u8 + 1; 20]).unwrap()
+}
+
+impl<'a> Test<'a> {
+    async fn new(cx: &'a mut TestAppContext) -> Self {
+        let hub = cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            intendo_modes::init(cx);
+            AgentHubStore::init_test(cx);
+            init(cx);
+            cx.bind_keys([
+                KeyBinding::new("enter", menu::Confirm, None),
+                KeyBinding::new("escape", menu::Cancel, None),
+            ]);
+            let hub = TestHub::init(cx);
+            hub.answer(|_| Ok(serde_json::to_value(&ready_project().plans[0])?));
+            hub
+        });
+        let fs = FakeFs::new(cx.executor());
+        let folder = json!({ ".git": {}, "session.rs": NOW, "other.rs": "the same\n" });
+        fs.insert_tree(FOLDER, folder).await;
+        let git = Path::new(FOLDER).join(".git");
+        fs.set_merge_base_content_for_repo(
+            &git,
+            &[
+                ("session.rs", BEFORE.to_string()),
+                ("other.rs", "the same\n".to_string()),
+            ],
+        );
+        let blame = written_by(commit_of(0));
+        fs.set_blame_for_repo(&git, vec![(repo_path("session.rs"), blame)]);
+        let project = Project::test(fs, [FOLDER.as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.simulate_resize(size(px(1400.), px(900.)));
+        let workspace = multi_workspace.read_with(cx, |it, _| it.workspace().clone());
+        let agents = cx.update(|_, cx| {
+            let store = AgentHubStore::try_global(cx).unwrap();
+            store.update(cx, |store, cx| store.project(FOLDER.as_ref(), cx))
+        });
+        agents.update(cx, |agents, cx| agents.set_state(Some(ready_project()), cx));
+        cx.run_until_parked();
+        Self {
+            workspace,
+            agents,
+            hub,
+            cx,
+        }
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut ProjectState)) {
+        self.agents.update(self.cx, |agents, cx| {
+            let mut state = agents.state().unwrap().clone();
+            change(&mut state);
+            agents.set_state(Some(state), cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    async fn open(&mut self, file: &str) -> Entity<Editor> {
+        let path = Path::new(FOLDER).join(file);
+        let opened = self.workspace.update_in(self.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+        });
+        let editor = opened.await.unwrap().downcast::<Editor>().unwrap();
+        self.cx.run_until_parked();
+        editor
+    }
+
+    fn comments(&self) -> Entity<BranchComments> {
+        self.workspace
+            .read_with(self.cx, |workspace, cx| comments_in(workspace, cx).unwrap())
+    }
+
+    /// Selects the lines, counted from 1, and says that they are to be commented on.
+    fn comment_on(&mut self, editor: &Entity<Editor>, lines: std::ops::RangeInclusive<u32>) {
+        editor.update_in(self.cx, |editor, window, cx| {
+            let start = language::Point::new(lines.start() - 1, 0);
+            let end = language::Point::new(lines.end() - 1, 1);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([start..end])
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        self.cx.dispatch_action(comments_panel::CommentOnLines);
+        self.cx.run_until_parked();
+    }
+
+    fn type_and_add(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.cx.simulate_keystrokes("enter");
+        self.cx.run_until_parked();
+    }
+
+    fn is_shown(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let bounds = self.cx.debug_bounds(selector);
+        let bounds = bounds.unwrap_or_else(|| panic!("{selector} is not shown"));
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /// Those that the agents get, as `(step, text, first line, moved)`.
+    fn sent(&self) -> Vec<(String, String, u64, bool)> {
+        let calls = self.hub.take_calls();
+        let sent = calls
+            .iter()
+            .filter(|(method, _)| *method == "plan.send_comments");
+        let comments = sent.flat_map(|(_, call)| call["comments"].as_array().unwrap());
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let comments = comments.map(|it| {
+            (
+                text(&it["step"]),
+                text(&it["text"]),
+                it["about"]["first"].as_u64().unwrap(),
+                it["is_moved"].as_bool().unwrap(),
+            )
+        });
+        comments.collect()
+    }
+}
+
+#[gpui::test]
+async fn a_comment_goes_to_whoever_wrote_the_line(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    assert!(test.is_shown("comment-box"));
+    test.type_and_add("Say why");
+    assert!(!test.is_shown("comment-box"));
+    assert!(
+        test.is_shown("comment-1"),
+        "the list opens with the first one"
+    );
+
+    test.comment_on(&editor, 4..=4);
+    test.type_and_add("Not this one");
+    test.click("send-comments");
+    let first = "visit".to_owned();
+    assert_eq!(
+        test.sent(),
+        [
+            (first.clone(), "Say why".into(), 2, false),
+            (first, "Not this one".into(), 4, false),
+        ]
+    );
+    assert!(!test.is_shown("comment-1"));
+}
+
+#[gpui::test]
+async fn somebody_else_can_be_asked_instead(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=3);
+    test.type_and_add("Say why");
+    test.comments().update(test.cx, |comments, cx| {
+        let ids = comments.by_agent(cx)[0].ids();
+        comments.give_to(&ids, &StepId("docs".into()), cx);
+    });
+    test.cx.run_until_parked();
+    test.click("send-comments");
+    assert_eq!(test.sent(), [("docs".into(), "Say why".into(), 2, true)]);
+}
+
+#[gpui::test]
+async fn escape_takes_back_what_was_typed(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.cx.simulate_input("Say");
+    test.cx.simulate_keystrokes("escape");
+    test.cx.run_until_parked();
+    assert!(!test.is_shown("comment-box"));
+    assert!(!test.is_shown("comment-1"));
+    let is_focused = editor.update_in(test.cx, |editor, window, cx| {
+        editor.focus_handle(cx).is_focused(window)
+    });
+    assert!(is_focused, "the user goes on where they were");
+
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    let id = test
+        .comments()
+        .read_with(test.cx, |it, cx| it.by_agent(cx)[0].ids()[0]);
+    test.cx.update(|_, cx| in_editor::edit(&editor, id, cx));
+    test.cx.run_until_parked();
+    test.cx.simulate_input(" not");
+    test.cx.simulate_keystrokes("escape");
+    test.cx.run_until_parked();
+    test.click("send-comments");
+    assert_eq!(test.sent()[0].1, "Say why");
+}
+
+#[gpui::test]
+async fn nothing_is_lost_when_it_can_not_be_sent_or_intendo_is_closed(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    test.hub.answer(|_| Err(anyhow!("the hub is gone")));
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    test.click("send-comments");
+    assert_eq!(test.sent().len(), 1);
+    assert!(test.is_shown("comment-1"));
+
+    test.comment_on(&editor, 3..=3);
+    test.cx.simulate_input("Half a sen");
+    test.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    test.cx.run_until_parked();
+
+    // The same folder, as if it were opened by the next Intendo.
+    editor.update_in(test.cx, |editor, window, cx| {
+        editor.edit(
+            [(language::Point::zero()..language::Point::zero(), "zero\n")],
+            cx,
+        );
+        window.focus(&editor.focus_handle(cx), cx);
+    });
+    let project = test
+        .workspace
+        .read_with(test.cx, |it, _| it.project().clone());
+    let agents = test.agents.clone();
+    let again = test.cx.update(|_, cx| {
+        let opened = Opened::in_folder(FOLDER.as_ref(), agents.read(cx).plans()).unwrap();
+        cx.new(|cx| BranchComments::new(agents, opened, Path::new(FOLDER).into(), project, cx))
+    });
+    test.cx.run_until_parked();
+    let found = again.read_with(test.cx, |comments, cx| {
+        let by_agent = comments.by_agent(cx);
+        let comments = by_agent.iter().flat_map(|it| &it.comments);
+        let found =
+            comments.map(|(_, it)| (it.text.clone(), it.position(cx).2, it.is_outdated(cx)));
+        found.collect::<Vec<_>>()
+    });
+    let expected = [("Say why", 3, false), ("Half a sen", 4, false)];
+    assert_eq!(
+        found,
+        expected.map(|(text, line, old)| (text.to_owned(), line, old))
+    );
+}
+
+#[gpui::test]
+async fn a_comment_says_so_when_its_code_has_changed(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    let is_outdated = |test: &mut Test| {
+        test.comments().read_with(test.cx, |comments, cx| {
+            comments.by_agent(cx)[0].comments[0].1.is_outdated(cx)
+        })
+    };
+    assert!(!is_outdated(&mut test));
+    editor.update(test.cx, |editor, cx| {
+        let second = language::Point::new(1, 0)..language::Point::new(1, 3);
+        editor.edit([(second, "2")], cx);
+    });
+    test.cx.run_until_parked();
+    assert!(is_outdated(&mut test));
+
+    test.click("send-comments");
+    let is_dirty = editor.read_with(test.cx, |it, cx| it.buffer().read(cx).is_dirty(cx));
+    assert!(!is_dirty, "the agent gets to see the edit");
+}
+
+#[gpui::test]
+async fn files_can_be_edited_only_while_nobody_works_on_them(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    let is_read_only = |test: &mut Test| editor.read_with(test.cx, |it, cx| it.read_only(cx));
+    assert!(!is_read_only(&mut test));
+    test.change(|state| state.plans[0].branches[0].state = BranchState::Working);
+    assert!(is_read_only(&mut test));
+    test.comment_on(&editor, 2..=2);
+    assert!(test.is_shown("comment-box"), "it can be commented on still");
+    test.change(|state| *state = ready_project());
+    assert!(!is_read_only(&mut test));
+}
+
+#[gpui::test]
+async fn above_each_file_is_what_can_be_done_with_the_branch(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    for shown in [
+        "back-to-branch",
+        "run-branch",
+        "review-branch",
+        "merge-branch",
+    ] {
+        assert!(test.is_shown(shown), "{shown}");
+    }
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    test.click("merge-branch");
+    assert_eq!(test.hub.take_calls(), [], "a comment is not sent yet");
+    test.click("confirm");
+    assert_eq!(test.hub.take_calls()[0].0, "plan.decide_branch");
+
+    test.click("review-branch");
+    assert!(test.is_shown("merge-branch"));
+    assert!(!test.is_shown("review-branch"));
+    let title = test.workspace.read_with(test.cx, |workspace, cx| {
+        let item = workspace.active_item(cx).unwrap();
+        item.tab_content_text(0, cx)
+    });
+    assert_eq!(title, "Changes of Sessions last 30 days");
+}
+
+#[gpui::test]
+async fn the_user_marks_what_they_mean_on_a_screen(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    test.workspace.update_in(test.cx, |workspace, window, cx| {
+        let output = "Session of ada\n30 days left\n";
+        show_test_program(workspace, "shop status", output, window, cx)
+    });
+    test.cx.run_until_parked();
+    test.click("comment-on-program");
+    test.cx.simulate_keystrokes("escape");
+    test.cx.run_until_parked();
+    assert!(!test.is_shown("choose-on-screen"));
+
+    test.click("comment-on-program");
+    let screen = test.cx.debug_bounds("choose-on-screen").unwrap();
+    let first_line = screen.origin + gpui::point(px(40.), px(8.));
+    test.cx.simulate_click(first_line, Modifiers::none());
+    test.cx.run_until_parked();
+    test.type_and_add("Say whose it is");
+    assert!(!test.is_shown("comment-box"));
+    assert!(test.is_shown("comment-1"));
+
+    test.click("edit-comment");
+    assert!(test.is_shown("comment-box"));
+    test.type_and_add(", please");
+    assert!(test.is_shown("comment-1"));
+    assert!(!test.is_shown("comment-box"));
+
+    // Nothing in the branch says who wrote that, so it is whoever worked last.
+    test.click("send-comments");
+    let calls = test.hub.take_calls();
+    let comment = &calls[0].1["comments"][0];
+    assert_eq!(comment["step"], "docs");
+    assert_eq!(comment["about"]["subject"], "screen");
+    assert_eq!(comment["about"]["command"], "shop status");
+    assert_eq!(comment["about"]["text"], "Session of ada");
+    assert_eq!(comment["text"], "Say whose it is, please");
+}
+
+#[test]
+fn the_tab_says_what_is_looked_at_and_no_long_hash() {
+    let hash = "1057b00420ee52d9078a78527c5878bae10c5c68";
+    assert_eq!(title_of(Some("Search"), hash), "Changes of Search");
+    assert_eq!(title_of(None, hash), "Changes since 1057b00");
+    assert_eq!(title_of(None, "main"), "Changes since main");
+}
+
+#[test]
+fn a_review_reads_like_a_numbered_list() {
+    assert_eq!(review_message(&[]), None);
+    let comment = |path: &str, first_line, last_line, code: &str, comment: &str| ReviewComment {
+        path: rel_path(path).into(),
+        first_line,
+        last_line,
+        code: code.into(),
+        comment: comment.into(),
+    };
+    let message = review_message(&[
+        comment("src/main.rs", 4, 4, "    let x = 1;", "Name this better"),
+        comment("src/lib.rs", 10, 11, "a\nb", "Two lines.\nWhy both?"),
+    ]);
+    assert_eq!(
+        message.as_deref(),
+        Some(
+            "I read your changes. Please go through these comments:\n\
+             \n1. src/main.rs:4\n   >     let x = 1;\n   Name this better\n\
+             \n2. src/lib.rs:10-11\n   > a\n   > b\n   Two lines.\n   Why both?"
+        )
+    );
+}

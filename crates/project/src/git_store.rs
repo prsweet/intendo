@@ -112,6 +112,7 @@ pub struct GitStore {
     repositories: HashMap<RepositoryId, Entity<Repository>>,
     parked_repositories: Vec<ParkedRepository>,
     diff_base: GitDiffBaseSetting,
+    shown_since: Option<SharedString>, // INTENDO
     display_diffs: HashMap<RepositoryId, DisplayDiff>,
     worktree_ids: HashMap<RepositoryId, HashSet<WorktreeId>>,
     active_repo_id: Option<RepositoryId>,
@@ -1177,6 +1178,9 @@ impl GitStore {
 
         _subscriptions.push(cx.observe_global::<SettingsStore>(|this, cx| {
             let setting = ProjectSettings::get_global(cx).git.diff_base;
+            // INTENDO: `show_since` goes before the setting.
+            let is_shown_since = this.shown_since.is_some();
+            let setting = if is_shown_since { GitDiffBaseSetting::DefaultBranch } else { setting };
             this.set_diff_base(setting, cx);
             this.activate_parked_repositories_where_parking_disabled(cx);
         }));
@@ -1195,6 +1199,7 @@ impl GitStore {
             repositories: HashMap::default(),
             parked_repositories: Vec::new(),
             diff_base: diff_base_setting,
+            shown_since: None, // INTENDO
             display_diffs: HashMap::default(),
             worktree_ids: HashMap::default(),
             active_repo_id: None,
@@ -5194,6 +5199,17 @@ impl GitStore {
         cx.emit(GitStoreEvent::DiffBaseChanged(None));
     }
 
+    // INTENDO: begin. The folder of a branch shows what changed since the branch began,
+    // which is a commit of its own and not the default branch.
+    pub fn show_since(&mut self, commit: SharedString, cx: &mut Context<Self>) {
+        if self.shown_since.as_ref() != Some(&commit) {
+            self.shown_since = Some(commit);
+            self.diff_base = GitDiffBaseSetting::Head;
+            self.set_diff_base(GitDiffBaseSetting::DefaultBranch, cx);
+        }
+    }
+    // INTENDO: end
+
     pub fn display_status_for_buffer_id(
         &self,
         buffer_id: BufferId,
@@ -5293,8 +5309,11 @@ impl GitStore {
         };
 
         let task = cx.spawn(async move |this, cx| {
-            let result: Result<Option<SharedString>> =
-                async { repo.update(cx, |repo, _| repo.default_branch(true)).await? }.await;
+            let shown_since = this.read_with(cx, |this, _| this.shown_since.clone());
+            let result: Result<Option<SharedString>> = match shown_since {
+                Ok(Some(commit)) => Ok(Some(commit)), // INTENDO
+                _ => async { repo.update(cx, |repo, _| repo.default_branch(true)).await? }.await,
+            };
             this.update(cx, |this, cx| {
                 let Some(state) = this.display_diffs.get_mut(&repo_id) else {
                     return;

@@ -45,6 +45,9 @@ pub enum Subject {
         /// What was there before the branch, if that is different.
         #[serde(default)]
         before: Option<String>,
+        /// Whether `code` is not what is there any more.
+        #[serde(default)]
+        has_changed: bool,
     },
     /// What the user saw when the program ran.
     Screen {
@@ -55,6 +58,9 @@ pub enum Subject {
         /// The same as a picture.
         #[serde(default)]
         picture: Option<PathBuf>,
+        /// The file of the branch that has the words in it, relative to its folder.
+        #[serde(default)]
+        written_in: Option<PathBuf>,
     },
 }
 
@@ -80,12 +86,16 @@ impl Subject {
                 last,
                 code,
                 before,
+                has_changed,
             } => {
                 let lines = match first == last {
                     true => format!("line {first}"),
                     false => format!("lines {first}-{last}"),
                 };
                 let mut text = format!("{}, {lines}:{}", file.display(), quoted(code));
+                if *has_changed {
+                    text.push_str("\n   The code there has changed since the user wrote this.");
+                }
                 if let Some(before) = before {
                     text.push_str(&format!("\n   Before this branch:{}", quoted(before)));
                 }
@@ -95,8 +105,13 @@ impl Subject {
                 command,
                 text,
                 picture,
+                written_in,
             } => {
                 let mut words = format!("On the screen of `{command}`:{}", quoted(text));
+                if let Some(file) = written_in {
+                    let file = file.display();
+                    words.push_str(&format!("\n   These words are probably from {file}"));
+                }
                 if let Some(picture) = picture {
                     let picture = picture.display();
                     words.push_str(&format!("\n   How it looked: {picture}"));
@@ -138,6 +153,7 @@ mod tests {
             last,
             code: code.into(),
             before: before.map(str::to_owned),
+            has_changed: false,
         };
         let words = comments_in_words(&[
             comment("Name it better\n", lines(4, 4, "    let x = 1;", None)),
@@ -148,6 +164,7 @@ mod tests {
                     command: "cargo run".into(),
                     text: "Signed i".into(),
                     picture: Some("/tmp/1.png".into()),
+                    written_in: Some("src/status.rs".into()),
                 },
             ),
         ]);
@@ -156,7 +173,8 @@ mod tests {
             "1. src/lib.rs, line 4:\n   >     let x = 1;\n   Name it better\n\n\
              2. src/lib.rs, lines 7-8:\n   > a\n   > b\n   Before this branch:\n   > a\n   \
              Why both?\n   One is enough.\n\n\
-             3. On the screen of `cargo run`:\n   > Signed i\n   How it looked: /tmp/1.png\n   \
+             3. On the screen of `cargo run`:\n   > Signed i\n   \
+             These words are probably from src/status.rs\n   How it looked: /tmp/1.png\n   \
              It is cut off"
         );
         let long = comments_in_words(&[comment("Too long", lines(1, 50, &"x\n".repeat(50), None))]);

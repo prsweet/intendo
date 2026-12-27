@@ -15,7 +15,8 @@ const RUN_LABEL: &str = "intendo.run";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchTerminal {
     pub address: String,
-    key: String,
+    /// What the editor knows it by: see [`HcTerminals::record`].
+    pub key: String,
     /// The command it was opened with. It may have ended, but its shell is there.
     pub runs: Option<String>,
 }

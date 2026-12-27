@@ -80,6 +80,14 @@ that nothing is built from the beginning.
 
 **Reading what changed.** All of a branch, also after it is merged, or only what one step changed.
 
+**Going through a branch.** **Open in editor** shows its files, with what the branch changed marked. Once nobody works in
+it any more, the user can edit them like their own.
+
+**Commenting.** On lines, or on a part of what the running program shows. Each comment goes to the agent that wrote it,
+and the list says who that is, whether that is a guess, whether they still know their work, and about how many tokens it
+takes. The user can give it to somebody else, and read exactly what each agent will get. All are sent together. The
+managers are told, and don't have to do anything.
+
 ## Where to look
 
 - **Manager.** The project manager's terminal, and the chart beside it.

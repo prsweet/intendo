@@ -13,7 +13,7 @@ path = "src/agent_hub_store.rs"
 doctest = false
 
 [features]
-test-support = []
+test-support = ["dep:serde_json"]
 
 [dependencies]
 agent_hub_client.workspace = true
@@ -23,8 +23,10 @@ futures.workspace = true
 gpui.workspace = true
 hc_terminal.workspace = true
 log.workspace = true
+serde_json = { workspace = true, optional = true }
 util.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 hc_terminal = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true

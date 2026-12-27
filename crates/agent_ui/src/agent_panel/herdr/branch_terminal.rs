@@ -2,13 +2,60 @@
 //! on the page of the branch, beside those who work there.
 
 use agent_hub_store::{
-    branch_of_terminal, branch_terminal_labels, branch_terminals, end_terminals,
+    BranchTerminal, branch_of_terminal, branch_terminal_labels, branch_terminals, end_terminals,
 };
 
 use super::{
-    start::{SHELL, with_shell_after},
+    start::{SHELL, program_environment, with_shell_after},
     *,
 };
+
+/// Starts `command` or only a shell in the folder of a branch. There is one with a
+/// command at a time, as two would want the same port.
+pub fn run_in_branch(
+    project: &Entity<Project>,
+    branch: (PlanId, &BranchId),
+    folder: PathBuf,
+    command: Option<String>,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    run_as(TerminalId::new(), project, branch, folder, command, cx)
+}
+
+fn run_as(
+    terminal_id: TerminalId,
+    project: &Entity<Project>,
+    (plan, branch): (PlanId, &BranchId),
+    folder: PathBuf,
+    command: Option<String>,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let ended = end_terminals(runs_already(plan, branch, command.as_deref(), cx), cx);
+    let labels = branch_terminal_labels(plan, branch, command.clone());
+    let environment = program_environment(project, Some(&folder), cx);
+    cx.spawn(async move |cx| {
+        ended.await?;
+        let command = hc_terminal::CommandLine {
+            line: command.map_or(SHELL.to_owned(), |command| with_shell_after(&command)),
+            working_directory: Some(folder),
+            environment: environment.await,
+            labels,
+        };
+        cx.update(|cx| hc_terminal::run(terminal_id.to_key_string(), command, cx))
+            .await
+    })
+}
+
+fn runs_already(
+    plan: PlanId,
+    branch: &BranchId,
+    command: Option<&str>,
+    cx: &App,
+) -> Vec<BranchTerminal> {
+    let terminals = branch_terminals(plan, branch, cx).into_iter();
+    let same = terminals.filter(|terminal| command.is_some() && terminal.runs.is_some());
+    same.collect()
+}
 
 impl AgentPanel {
     /// The branch that this terminal of the user's was opened in, if in any.
@@ -21,9 +68,7 @@ impl AgentPanel {
         branch_of_terminal(terminals.record(&terminal_id.to_key_string())?)
     }
 
-    /// Starts `command` or only a shell in the folder of the branch. There is one with a
-    /// command at a time, as two would want the same port. The page shows it once Herdr
-    /// has it.
+    /// See [`run_in_branch`]. The page shows it once Herdr has it.
     pub(super) fn open_terminal_in_branch(
         &mut self,
         plan: PlanId,
@@ -40,37 +85,26 @@ impl AgentPanel {
         };
         self.show_branch(plan, branch, window, cx);
 
-        let before = branch_terminals(plan, branch, cx).into_iter();
-        let before = before.filter(|terminal| command.is_some() && terminal.runs.is_some());
-        let before = before.collect::<Vec<_>>();
-        let shown_before = before
+        let ends = runs_already(plan, branch, command.as_deref(), cx);
+        let ends = ends
             .iter()
             .filter_map(|terminal| self.terminal_at(&terminal.address, cx))
             .collect::<Vec<_>>();
-        let ended = end_terminals(before, cx);
-
         let terminal_id = TerminalId::new();
         let page = Page::Branch(plan, branch.clone());
         let tiles = self.herdr.swarm.tiles_mut(page);
         tiles.maximized = None;
         tiles.focus(terminal_id);
-        let labels = branch_terminal_labels(plan, branch, command.clone());
-        let environment = self.program_environment(Some(&folder), cx);
+        let branch = (plan, branch);
+        let started = run_as(terminal_id, &self.project, branch, folder, command, cx);
         cx.spawn_in(window, async move |this, cx| {
-            ended.await?;
+            let started = started.await;
             this.update_in(cx, |this, window, cx| {
-                for terminal_id in shown_before {
+                for terminal_id in ends {
                     this.close_terminal(terminal_id, window, cx);
                 }
             })?;
-            let command = hc_terminal::CommandLine {
-                line: command.map_or(SHELL.to_owned(), |command| with_shell_after(&command)),
-                working_directory: Some(folder),
-                environment: environment.await,
-                labels,
-            };
-            cx.update(|_, cx| hc_terminal::run(terminal_id.to_key_string(), command, cx))?
-                .await
+            started
         })
     }
 }

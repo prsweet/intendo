@@ -66,6 +66,9 @@ and debug the code yourself.
 ### Branches that you can try
 
 - **Review changes** shows the whole branch or only one step, also after the merge.
+- **Open in editor** opens its files, with the changes marked. You can edit them.
+- **Comment on a line**, or on a part of what the running program shows. Your comments go straight to the agent that wrote
+  it, all at once, and you see before what that will take.
 - **Run** starts the project in the folder of the branch. **Open terminal** opens a terminal there.
 - **Push**, **Send back** with a note, or **Discard branch**.
 - A branch that was only to read, review or test something offers no merge: you read what it found, send it back with a

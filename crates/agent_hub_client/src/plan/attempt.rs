@@ -31,6 +31,9 @@ pub struct Correction {
     /// How many of them the user gave to somebody else than Intendo would have.
     pub moved: u32,
     pub sent_ms: u64,
+    /// The tokens that it was expected to take.
+    #[serde(default)]
+    pub expected: u64,
 }
 
 /// Lines of a file, counted from 0, and the commit that git says they are from.
@@ -41,13 +44,14 @@ pub struct Blamed {
 }
 
 /// Who is asked about something in a branch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Author {
     pub step: StepId,
     pub reason: AuthorReason,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AuthorReason {
     WroteTheLines,
     /// Nobody in the branch wrote these lines, but it wrote others in the file.
@@ -61,6 +65,13 @@ impl Step {
     pub fn commit(&self) -> Option<&str> {
         let mut attempts = self.attempts.iter().rev();
         attempts.find_map(|attempt| attempt.commit.as_deref())
+    }
+
+    /// Whether somebody can be told that this has to be different: whoever did it, or is
+    /// still at it.
+    pub fn can_be_corrected(&self) -> bool {
+        let writes = matches!(self.draft.kind, StepKind::Write { .. });
+        writes && (!self.attempts.is_empty() || self.agent.is_some())
     }
 
     fn wrote(&self, commit: &str) -> bool {

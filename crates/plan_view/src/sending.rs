@@ -1,6 +1,6 @@
 use agent_hub_client::Call;
 use anyhow::Result;
-use gpui::{App, Context, SharedString, Task};
+use gpui::{Context, SharedString, Task};
 use util::ResultExt as _;
 
 /// What the user decided with one of several buttons, until there is an answer. `B`
@@ -75,7 +75,10 @@ pub(crate) fn send_after<V, B, C>(
     cx.notify();
     cx.spawn(async move |this, cx| {
         let reply = match before.await {
-            Ok(()) => cx.update(|cx| reply_to(call, cx)).await.map(drop),
+            Ok(()) => cx
+                .update(|cx| agent_hub_store::call(call, cx))
+                .await
+                .map(drop),
             Err(error) => Err(error),
         };
         let Some(this) = this.upgrade() else {
@@ -92,64 +95,4 @@ pub(crate) fn send_after<V, B, C>(
         });
     })
     .detach();
-}
-
-fn reply_to<C: Call + Send + 'static>(call: C, cx: &mut App) -> Task<Result<C::Reply>>
-where
-    C::Reply: Send,
-{
-    #[cfg(test)]
-    if let Some(hub) = cx.try_global::<test_hub::TestHub>() {
-        return hub.reply_to(&call);
-    }
-    agent_hub_store::call(call, cx)
-}
-
-#[cfg(test)]
-pub(crate) mod test_hub {
-    use std::{cell::RefCell, rc::Rc};
-
-    use anyhow::anyhow;
-    use gpui::Global;
-    use serde_json::Value;
-
-    use super::*;
-
-    type Answer = Rc<dyn Fn(&str) -> Result<Value>>;
-
-    /// Stands in for the hub: remembers every call and answers it.
-    #[derive(Clone)]
-    pub(crate) struct TestHub {
-        calls: Rc<RefCell<Vec<(&'static str, Value)>>>,
-        answer: Rc<RefCell<Answer>>,
-    }
-
-    impl Global for TestHub {}
-
-    impl TestHub {
-        pub(crate) fn init(cx: &mut App) -> Self {
-            let hub = Self {
-                calls: Rc::default(),
-                answer: Rc::new(RefCell::new(Rc::new(|_| Err(anyhow!("no answer is set"))))),
-            };
-            cx.set_global(hub.clone());
-            hub
-        }
-
-        pub(crate) fn answer(&self, answer: impl Fn(&str) -> Result<Value> + 'static) {
-            *self.answer.borrow_mut() = Rc::new(answer);
-        }
-
-        pub(crate) fn take_calls(&self) -> Vec<(&'static str, Value)> {
-            self.calls.take()
-        }
-
-        pub(super) fn reply_to<C: Call>(&self, call: &C) -> Task<Result<C::Reply>> {
-            let call = serde_json::to_value(call).unwrap();
-            self.calls.borrow_mut().push((C::METHOD, call));
-            let answer = self.answer.borrow().clone();
-            let reply = answer(C::METHOD).map(|reply| serde_json::from_value(reply).unwrap());
-            Task::ready(reply)
-        }
-    }
 }

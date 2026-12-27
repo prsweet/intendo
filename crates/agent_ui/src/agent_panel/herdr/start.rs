@@ -2,6 +2,7 @@
 //! goes on when this window closes. Here it only gets a tile.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use agent_hub_client::{AgentChoice, AgentProgram, NewAgent, Role, StartAgent};
 use hc_terminal::Placement;
@@ -59,7 +60,7 @@ impl AgentPanel {
         let environment = match &start.machine {
             // This machine's environment means nothing over there.
             Some(_) => Task::ready(BTreeMap::new()),
-            None => self.program_environment(start.directory.as_deref(), cx),
+            None => program_environment(&self.project, start.directory.as_deref(), cx),
         };
         let working_directory = start.directory.clone().filter(|_| start.machine.is_none());
         cx.spawn_in(window, async move |this, cx| {
@@ -88,7 +89,7 @@ impl AgentPanel {
         };
         let terminal_id = TerminalId::new();
         let working_directory = self.terminal_working_directory(None, cx);
-        let environment = self.program_environment(working_directory.as_deref(), cx);
+        let environment = program_environment(&self.project, working_directory.as_deref(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let environment = environment.await;
             let command = hc_terminal::CommandLine {
@@ -135,27 +136,27 @@ impl AgentPanel {
             cx,
         );
     }
+}
 
-    /// What a terminal in `directory` would have, direnv included.
-    pub(super) fn program_environment(
-        &self,
-        directory: Option<&std::path::Path>,
-        cx: &mut Context<Self>,
-    ) -> Task<BTreeMap<String, String>> {
-        let environment = self.project.read(cx).environment().clone();
-        let environment = environment.update(cx, |environment, cx| match directory {
-            Some(directory) => environment.directory_environment(directory.into(), cx),
-            None => environment.default_environment(cx),
-        });
-        let settings = TerminalSettings::get_global(cx).env.clone();
-        cx.background_spawn(async move {
-            let mut environment = environment.await.unwrap_or_default();
-            environment.extend(settings);
-            // An editor started from Herdr would pass on whose child it is.
-            environment.retain(|name, _| !name.starts_with("HC_") && name != "SHLVL");
-            environment.into_iter().collect()
-        })
-    }
+/// What a terminal in `directory` would have, direnv included.
+pub(super) fn program_environment(
+    project: &Entity<Project>,
+    directory: Option<&Path>,
+    cx: &mut App,
+) -> Task<BTreeMap<String, String>> {
+    let environment = project.read(cx).environment().clone();
+    let environment = environment.update(cx, |environment, cx| match directory {
+        Some(directory) => environment.directory_environment(directory.into(), cx),
+        None => environment.default_environment(cx),
+    });
+    let settings = TerminalSettings::get_global(cx).env.clone();
+    cx.background_spawn(async move {
+        let mut environment = environment.await.unwrap_or_default();
+        environment.extend(settings);
+        // An editor started from Herdr would pass on whose child it is.
+        environment.retain(|name, _| !name.starts_with("HC_") && name != "SHLVL");
+        environment.into_iter().collect()
+    })
 }
 
 fn add_machine_line(target: &str) -> Result<String> {

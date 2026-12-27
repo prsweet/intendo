@@ -49,7 +49,7 @@ impl Core {
             let step = branch.step(&comment.step);
             let step =
                 step.with_context(|| format!("there is no step {} in {id}", comment.step))?;
-            if step.attempts.is_empty() {
+            if !step.can_be_corrected() {
                 bail!("{} has not changed anything in {id} yet", comment.step);
             }
             if comment.text.trim().is_empty() {
@@ -135,11 +135,16 @@ fn take_comments(
         "The user has read your work and wants this to be different:\n\n{}",
         comments_in_words(comments)
     );
+    let expected = saved.plan.branch(id).and_then(|branch| {
+        let step = branch.step(step_id)?;
+        Some(saved.plan.correction_takes(id, step))
+    });
     go_back(saved, id, step_id, letter)?;
     if let Some((step, record)) = saved.step_mut(id, step_id) {
         step.returned = 0;
         let correction = record.correction.get_or_insert(Correction {
             sent_ms: now_ms,
+            expected: expected.unwrap_or_default(),
             ..Correction::default()
         });
         correction.comments += comments.len() as u32;
