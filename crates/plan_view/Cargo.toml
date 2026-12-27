@@ -16,6 +16,7 @@ doctest = false
 test-support = []
 
 [dependencies]
+agent_changes.workspace = true
 agent_hub_client.workspace = true
 agent_hub_store.workspace = true
 agent_picker.workspace = true

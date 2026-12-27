@@ -13504,6 +13504,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 name = "plan_view"
 version = "0.1.0"
 dependencies = [
+ "agent_changes",
  "agent_hub_client",
  "agent_hub_store",
  "agent_picker",

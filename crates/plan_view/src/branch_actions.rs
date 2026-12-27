@@ -1,14 +1,15 @@
 mod render;
 
 use agent_hub_client::{
-    AgentStatus, Branch, BranchDecision, BranchId, BranchState, DecideBranch, Merging, Plan,
-    PlanId, RunCommand, SaveRunCommand,
+    AgentStatus, Branch, BranchDecision, BranchId, BranchPlace, BranchState, DecideBranch, Merging,
+    Plan, PlanId, RunCommand, SaveRunCommand,
 };
 use agent_hub_store::{BranchTerminal, ProjectAgents, branch_terminals, end_terminals};
 use gpui::{AnyView, DismissEvent, Entity, EventEmitter, Subscription, Task};
 use hc_terminal::HcTerminals;
 use markdown::Markdown;
 use ui::prelude::*;
+use util::ResultExt as _;
 
 use crate::PlanViewEvent;
 use crate::note::{Note, SendNote};
@@ -31,6 +32,9 @@ pub struct BranchActions {
     toolbar: Option<ToolbarOf>,
     /// What the user has begun elsewhere and would lose with the branch.
     unfinished: Vec<SharedString>,
+    /// What the project has checked out, once it can be merged.
+    project_is_on: Option<SharedString>,
+    look_what_project_is_on: Task<()>,
     /// Those that the user opened in its folder.
     terminals: Vec<BranchTerminal>,
     _subscriptions: Vec<Subscription>,
@@ -102,6 +106,8 @@ impl BranchActions {
             page_content: None,
             toolbar: None,
             unfinished: Vec::new(),
+            project_is_on: None,
+            look_what_project_is_on: Task::ready(()),
             terminals: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -148,9 +154,46 @@ impl BranchActions {
             _ => None,
         };
         let printed = printed.map(|printed| format!("~~~~~~\n{}\n~~~~~~", printed.trim_end()));
+        let can_be_merged = branch.is_some_and(|branch| {
+            matches!(branch.state, BranchState::Ready { .. }) && !branch.only_looks()
+        });
+        if can_be_merged {
+            self.look_what_project_is_on(cx);
+        }
         set_text(&self.outcome, &outcome, cx);
         set_text(&self.printed, &printed.unwrap_or_default(), cx);
         cx.notify();
+    }
+
+    fn look_what_project_is_on(&mut self, cx: &mut Context<Self>) {
+        let folder = self.project.read(cx).directory().to_owned();
+        let found = cx.background_spawn(async move { agent_changes::checked_out(&folder).await });
+        self.look_what_project_is_on = cx.spawn(async move |this, cx| {
+            let found = found.await.log_err().flatten();
+            this.update(cx, |this, cx| this.set_project_is_on(found, cx))
+                .log_err();
+        });
+    }
+
+    pub(crate) fn set_project_is_on(
+        &mut self,
+        branch: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_is_on != branch {
+            self.project_is_on = branch;
+            cx.notify();
+        }
+    }
+
+    /// Said if a merge doesn't reach what the user has before them. A branch that began
+    /// from another git branch goes back into that one.
+    fn goes_elsewhere(&self, place: &BranchPlace) -> Option<String> {
+        let on = self.project_is_on.as_ref()?;
+        let into = &place.into;
+        (on != into).then(|| {
+            format!("Merging changes only {into}. Your project is on {on} and stays as it is.")
+        })
     }
 
     fn terminals_changed(&mut self, cx: &mut Context<Self>) {

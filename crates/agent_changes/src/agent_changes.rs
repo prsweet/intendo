@@ -137,6 +137,12 @@ pub async fn summarize(directory: &Path) -> Result<Option<ChangeSummary>> {
     }))
 }
 
+/// The git branch that is checked out in `folder`. A single commit can be instead.
+pub async fn checked_out(folder: &Path) -> Result<Option<SharedString>> {
+    let branch = run_git(folder, ["branch", "--show-current"]).await?;
+    Ok(non_empty_trimmed(&branch).map(SharedString::from))
+}
+
 /// How much of a file is different.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinesChanged {

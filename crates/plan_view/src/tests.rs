@@ -690,6 +690,26 @@ fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn it_says_when_a_merge_does_not_reach_the_project(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::Ready, cx);
+    test.open("sessions");
+    let actions = test.view.read_with(test.cx, |view, _| {
+        let actions = view.detail.as_ref().unwrap().actions.clone();
+        actions.downcast::<BranchActions>().unwrap()
+    });
+    let is_said = |on: Option<&'static str>, test: &mut Test| {
+        actions.update(test.cx, |actions, cx| {
+            actions.set_project_is_on(on.map(Into::into), cx)
+        });
+        test.cx.run_until_parked();
+        test.is_shown("goes-elsewhere")
+    };
+    assert!(!is_said(Some("main"), &mut test));
+    assert!(is_said(Some("cleanup"), &mut test));
+    assert!(!is_said(None, &mut test), "nothing is known");
+}
+
+#[gpui::test]
 fn it_asks_before_something_is_lost_or_stopped(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Running, cx);
     test.open("cart");

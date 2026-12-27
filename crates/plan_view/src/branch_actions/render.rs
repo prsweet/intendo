@@ -142,12 +142,23 @@ impl BranchActions {
         let place = branch.branch.place.as_ref();
         let review = place.filter(|_| of == ToolbarOf::Files);
         let review = review.map(|place| review_button(changes_in(place), cx));
-        h_flex()
+        let buttons = h_flex()
             .flex_wrap()
             .gap_1()
             .children(place.map(|_| self.render_run(cx)))
             .children(review)
-            .children(self.render_ways_to_end(branch, cx))
+            .children(self.render_ways_to_end(branch, cx));
+        let elsewhere = self.render_goes_elsewhere(branch);
+        v_flex().gap_1().child(buttons).children(elsewhere)
+    }
+
+    fn render_goes_elsewhere(&self, branch: &TreeBranch) -> Option<impl IntoElement + use<>> {
+        let can_merge = is_ready(&branch.branch) && !branch.branch.only_looks();
+        let place = branch.branch.place.as_ref().filter(|_| can_merge)?;
+        let text = Label::new(self.goes_elsewhere(place)?).size(LabelSize::Small);
+        // It may take several lines.
+        let text = div().min_w_0().child(text);
+        Some(text.debug_selector(|| "goes-elsewhere".into()))
     }
 
     /// Merging and what can come between, or closing a branch that changed nothing.
@@ -292,6 +303,7 @@ impl BranchActions {
                 let text = "Agents are still at work here, so it runs what is done so far.";
                 this.child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
             })
+            .children(self.render_goes_elsewhere(branch))
     }
 
     /// What the user tries the branch with.

@@ -231,7 +231,9 @@ async fn summarize_handles_detached_head_and_linked_worktree(cx: &mut TestAppCon
         .trim()
         .to_owned();
 
+    assert!(checked_out(&root).await.unwrap().is_some());
     run_repo_git(&root, &["checkout", "--detach", "HEAD"]).await;
+    assert_eq!(checked_out(&root).await.unwrap(), None);
     let detached = summarize(&root).await.unwrap().unwrap();
     assert_eq!(detached.branch.as_deref(), Some(short_head.as_str()));
     assert!(!detached.is_linked_worktree);
