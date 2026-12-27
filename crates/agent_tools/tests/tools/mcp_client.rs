@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 pub const PROGRAM: &str = env!("CARGO_BIN_EXE_intendo-agents");
 
-/// The program, without anything of the Herdr that the tests may run in.
+/// The program, without anything of the Herdr that the tests may run in. A newer program asks
+/// an older hub to leave, so a test that reaches the user's own one ends it.
 pub fn program() -> Command {
     program_at(Path::new(PROGRAM))
 }
@@ -20,10 +21,15 @@ pub fn program() -> Command {
 pub fn program_at(file: &Path) -> Command {
     let mut command = Command::new(file);
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("HC_") {
+        let name = key.to_string_lossy();
+        if ["HC_", "INTENDO_", "XDG_"]
+            .iter()
+            .any(|it| name.starts_with(it))
+        {
             command.env_remove(key);
         }
     }
+    command.env("HOME", "/nowhere");
     command
 }
 

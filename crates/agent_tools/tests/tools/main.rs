@@ -137,10 +137,13 @@ fn inside_the_lock_of_an_agent_a_program_is_held_to_that_one() {
     let closed = folder.path().canonicalize().unwrap().join("closed");
     std::fs::create_dir(&closed).unwrap();
     let rules = format!("(version 1)(allow default)(deny file-write* (subpath {closed:?}))");
-    let mut command = Command::new("/usr/bin/sandbox-exec");
+    let hub = FakeHub::start(project(), None);
+    let mut command = hub.set_up(
+        program_at("/usr/bin/sandbox-exec".as_ref()),
+        Some(Role::Writer),
+    );
     command
         .args(["-p", &rules, PROGRAM])
-        .env(ROLE_VARIABLE, Role::Writer.id())
         .env(agent_hub_client::FOLDER_VARIABLE, folder.path())
         .env(agent_hub_client::LOCK_VARIABLE, "1");
     let mut writer = McpClient::start(command);
@@ -156,11 +159,11 @@ fn inside_the_lock_of_an_agent_a_program_is_held_to_that_one() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_dock_locale_defaults_to_utf8_and_an_explicit_locale_survives() {
+    let hub = FakeHub::start(project(), None);
     let folder = tempfile::tempdir().unwrap();
     for (given, wanted) in [(None, "en_US.UTF-8"), (Some("C"), "C")] {
-        let mut command = program();
+        let mut command = hub.set_up(program(), Some(Role::Writer));
         command
-            .env(ROLE_VARIABLE, Role::Writer.id())
             .env(agent_hub_client::FOLDER_VARIABLE, folder.path())
             .env_remove("LANG")
             .env_remove("LC_ALL")

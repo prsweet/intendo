@@ -249,6 +249,7 @@ impl Hub {
                 if !self.core.is_all_saved() {
                     bail!("the hub is in the middle of something");
                 }
+                log::info!("making room for a newer program");
                 self.is_over = true;
                 now::<ExitHub>(())
             }
