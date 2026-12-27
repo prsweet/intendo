@@ -5,8 +5,9 @@ use agent_hub_client::{BranchId, BranchState, Party, Seat, Step, StepId, StepKin
 
 use super::Core;
 use super::handover::fail_step;
+use super::news::new_in;
 use super::records::{SavedPlan, plan_of};
-use super::starts::Appointment;
+use super::starts::{Appointment, Continued};
 use super::terminals::End;
 
 impl Core {
@@ -109,12 +110,15 @@ impl Core {
     }
 
     /// What whoever does a step again goes on with, if that costs less than to begin anew.
-    fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
+    fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<Continued> {
         step.attempts.last()?;
-        self.for_comments(&saved.plan)
-            .goes_on_with(id, step)?
-            .conversation
-            .clone()
+        let plan = self.for_comments(&saved.plan);
+        let conversation = plan.goes_on_with(id, step)?.conversation.clone()?;
+        let message = new_in(saved, id, step)?;
+        Some(Continued {
+            conversation,
+            message,
+        })
     }
 
     pub(super) fn could_not_seat(&mut self, seat: &Seat, reason: &str) {

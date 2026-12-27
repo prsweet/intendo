@@ -14,6 +14,8 @@ use util::process::Child;
 
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const LINES: usize = 200;
+/// How test runners say that something is fine, at the beginning or the end of a line.
+const FINE: &[&str] = &["ok", "PASS", "PASSED", "✓", "✔", "√"];
 /// One check often keeps all cores busy. With many at once none ends in time, and the
 /// user can't work beside them.
 const AT_ONCE: usize = 2;
@@ -101,6 +103,7 @@ async fn run_with_limit(
         .context("starting the check")?;
     let mut output = BufReader::new(child.stdout.take().context("reading check output")?);
     let mut lines = VecDeque::new();
+    let mut fine = 0;
     let result = smol::future::race(
         async {
             loop {
@@ -108,10 +111,15 @@ async fn run_with_limit(
                 if output.read_until(b'\n', &mut line).await? == 0 {
                     break;
                 }
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if is_fine(&line) {
+                    fine += 1;
+                    continue;
+                }
                 if lines.len() == LINES {
                     lines.pop_front();
                 }
-                lines.push_back(String::from_utf8_lossy(&line).into_owned());
+                lines.push_back(line);
             }
             child.status().await.context("waiting for the check")
         },
@@ -140,8 +148,20 @@ async fn run_with_limit(
             format!("{error:#}")
         }
     };
-    let tail = lines.into_iter().collect::<String>();
+    let mut tail = lines.into_iter().collect::<String>();
+    if fine > 0 {
+        tail.push_str(&format!("({fine} lines about what passed are left out)"));
+    }
     bail!("{command} failed ({reason})\n{tail}")
+}
+
+/// Hundreds of tests can pass beside the one that fails, and whoever repairs it reads and
+/// pays for each line with every request that follows.
+fn is_fine(line: &str) -> bool {
+    let word = |word: Option<&str>| word.is_some_and(|it| FINE.contains(&it.trim_end_matches(':')));
+    let mut words = line.split_whitespace();
+    // `not ok` is how others say that it is not.
+    word(words.clone().next()) || word(words.next_back()) && words.next_back() != Some("not")
 }
 
 #[cfg(test)]
@@ -185,6 +205,42 @@ mod tests {
             assert_eq!(lines[0], "line-2");
             assert_eq!(lines[199], "last");
         });
+    }
+
+    #[test]
+    fn what_passed_does_not_crowd_out_what_failed() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = "echo 'assertion failed: 1 == 2'; i=0; while [ $i -lt 300 ]; do \
+                       echo \"test t$i ... ok\"; i=$((i+1)); done; exit 1";
+        let checks = Checks::new();
+        let error = smol::block_on(checks.run(directory.path(), command, None)).unwrap_err();
+        let error = error.to_string();
+        let printed = error.lines().skip(1).collect::<Vec<_>>();
+        assert_eq!(
+            printed,
+            [
+                "assertion failed: 1 == 2",
+                "(300 lines about what passed are left out)"
+            ]
+        );
+        for fine in [
+            "ok 1 - adds",
+            "  ✓ adds (2 ms)",
+            "PASS [0.01s] shop adds",
+            "ok: adds",
+        ] {
+            assert!(is_fine(fine), "{fine}");
+        }
+        for told in [
+            "not ok 2 - adds",
+            "adds ... not ok",
+            "test adds ... FAILED",
+            "test result: ok. 3 passed; 1 failed",
+            "the books are not ok",
+            "",
+        ] {
+            assert!(!is_fine(told), "{told}");
+        }
     }
 
     #[test]

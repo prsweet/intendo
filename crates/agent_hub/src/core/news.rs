@@ -2,14 +2,14 @@
 //! typed, so nobody hears of something that is no longer true.
 
 use agent_hub_client::{
-    Branch, BranchId, BranchState, PlanId, Seat, StepId, StepKind, StepState, Tool, Verdict,
+    Branch, BranchId, BranchState, PlanId, Seat, Step, StepId, StepKind, StepState, Tool, Verdict,
 };
 
 use anyhow::Result;
 
 use super::changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, what_changed, what_steps_changed};
 use super::effects::Effect;
-use super::first_words::{employee_begins, manager_begins};
+use super::first_words::{employee_begins, employee_goes_on, manager_begins};
 use super::judging::said_by;
 use super::recall::notes_of;
 use super::records::{BranchRecord, SavedPlan, Talk, is_done, plan_of};
@@ -279,10 +279,26 @@ pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
         Some(begins),
         notes_of(branch),
         talk.takes_over.then(|| takes_over.to_owned()),
-        (!talk.given.is_empty())
-            .then(|| format!("What was said since then:\n\n{}", talk.given.join("\n\n"))),
+        since_then(talk),
     ];
     Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+/// What whoever goes on with the conversation of a step has not heard in it.
+pub(super) fn new_in(saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
+    let talk = saved.talk(&saved.employee_seat(id, &step.draft.id))?;
+    let parts = [
+        Some(employee_goes_on(step)),
+        notes_of(saved.plan.branch(id)?),
+        since_then(talk),
+        (!talk.letters.is_empty()).then(|| talk.letters.join("\n\n")),
+    ];
+    Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+fn since_then(talk: &Talk) -> Option<String> {
+    let given = talk.given.join("\n\n");
+    (!given.is_empty()).then(|| format!("What was said since then:\n\n{given}"))
 }
 
 fn add_letters(seat: &Seat, talk: &Talk, news: &mut News) {

@@ -55,13 +55,31 @@ fn found_before(plan: &Plan, branch: &Branch) -> String {
 
 /// Whoever gets this has a small thing to do, and would otherwise read as much for it as
 /// for the whole step.
-fn done_again(branch: &Branch, step: &Step) -> String {
-    format!(
+fn done_again(branch: &Branch, step: &Step, said: &[String]) -> String {
+    let mut text = format!(
         "You go on with a step whose work is in the branch already, and in your folder: {}\n\n\
          Something about it has to be different, which you are told below. Change only that. \
          Read only what you need for it: the rest is done, checked, and stays as it is.\n\n\
          The goal of the branch: {}\n\nThe task of the step was:\n{}",
         step.draft.title, branch.goal, step.draft.task
+    );
+    if !said.is_empty() {
+        text.push_str(&format!(
+            "\n\nWhat was said last time:\n{}",
+            said.join("\n\n")
+        ));
+    }
+    text
+}
+
+/// The same for whoever did the step and still has that conversation. It pays again for all
+/// that it is told twice.
+pub(super) fn employee_goes_on(step: &Step) -> String {
+    format!(
+        "You go on with the step that you handed in: {}\n\nSomething about it has to be \
+         different, which you are told below. Change only that. What you were told about the \
+         step still holds, and your folder has your work as it was committed.",
+        step.draft.title
     )
 }
 
@@ -71,13 +89,13 @@ pub(super) fn employee_begins(
     step_id: &StepId,
 ) -> Option<String> {
     let branch = saved.plan.branch(id)?;
-    let step = branch.step(step_id)?;
+    let (step, record) = saved.step(id, step_id)?;
     if saved.is_try_out {
         return Some(try_out::begins(step));
     }
     let is_in_the_branch = !step.attempts.is_empty();
     let mut text = match is_in_the_branch {
-        true => done_again(branch, step),
+        true => done_again(branch, step, &record.talk.said),
         false => format!(
             "Your step: {}\n\nThe goal of the branch: {}\n\n{}",
             step.draft.title, branch.goal, step.draft.task
@@ -115,7 +133,6 @@ pub(super) fn employee_begins(
             );
         }
         StepKind::Review { .. } | StepKind::Test => {
-            let (_, record) = saved.step(id, step_id)?;
             text.push_str(&format!("\n\n{}", what_is_judged(saved, id, step, record)?));
         }
         StepKind::Read => text.push_str("\n\nWhen done, call `finish` with your answer."),

@@ -207,10 +207,13 @@ fn first_guess(role: Role) -> u64 {
 
 /// How many things somebody does for a few comments: look, change, test, hand in.
 const REQUESTS: u64 = 8;
-/// What the work itself takes, beside what was there before.
+/// What the work itself takes at least, beside what was there before.
 const CORRECTION: u64 = 20_000;
-/// What somebody new takes for a few comments, as long as nobody has done it in the plan.
-const ANEW: u64 = 80_000;
+/// In a large project more is read, changed and tested for each comment as well. Six
+/// corrections of a step that had taken 1.4M took between 113k and 566k.
+const PART_OF_THE_STEP: u64 = 6;
+/// What somebody new takes until they know what they have to.
+const GETTING_IN: u64 = 60_000;
 
 impl Plan {
     /// What was used the last time that a step was done, if whoever does it again can go on
@@ -225,7 +228,11 @@ impl Plan {
     }
 
     fn correction(&self, branch: &BranchId, step: &Step) -> (Option<&Used>, u64) {
-        let anew = self.beginning_anew();
+        let first = step.attempts.first().and_then(|attempt| attempt.start);
+        let first = first.and_then(|start| self.used_in_attempt(branch, step, start));
+        let first = first.map_or(0, |used| used.spent.tokens());
+        let work = CORRECTION.max(first / PART_OF_THE_STEP);
+        let anew = self.beginning_anew(GETTING_IN + work);
         let before = step
             .attempts
             .last()
@@ -240,7 +247,7 @@ impl Plan {
         {
             // Assume the first request fills the cache and later ones read from it.
             let continued =
-                context.saturating_mul(5) / 4 + context.saturating_mul(REQUESTS) / 10 + CORRECTION;
+                context.saturating_mul(5) / 4 + context.saturating_mul(REQUESTS) / 10 + work;
             if continued < anew {
                 return (Some(before), continued);
             }
@@ -256,9 +263,10 @@ impl Plan {
         })
     }
 
-    fn beginning_anew(&self) -> u64 {
-        let mut total = 0u64;
-        let mut count = 0;
+    /// `guess` counts like one that was seen: a single one says little about the next.
+    fn beginning_anew(&self, guess: u64) -> u64 {
+        let mut total = guess;
+        let mut count = 1;
         for branch in &self.branches {
             for step in &branch.steps {
                 for attempt in &step.attempts {
@@ -272,7 +280,7 @@ impl Plan {
                 }
             }
         }
-        total.checked_div(count).unwrap_or(ANEW)
+        total / count
     }
 }
 

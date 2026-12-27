@@ -568,7 +568,10 @@ impl World {
             .iter()
             .rev()
             .find(|(_, launch)| launch.name.as_deref() == Some(name))
-            .and_then(|(_, launch)| launch.message.as_deref())
+            .and_then(|(_, launch)| match &launch.goes_on_with {
+                Some(continued) => Some(continued.message.as_str()),
+                None => launch.message.as_deref(),
+            })
             .expect("a first message")
     }
 }

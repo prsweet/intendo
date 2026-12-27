@@ -155,10 +155,12 @@ fn say_what_was_said(step: &Step, record: &mut StepRecord, letter: &mut String) 
     let Some(former) = step.state.answer() else {
         return;
     };
-    letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
     if matches!(step.draft.kind, StepKind::Write { .. }) {
         letter.push_str(&format!("\n\nCall `finish` again then. {SAY_WHAT_IS_NEW}"));
+        // Whoever has not said it themselves is told with their first words.
         record.talk.keep_said(former.to_owned());
+    } else {
+        letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
     }
 }
 

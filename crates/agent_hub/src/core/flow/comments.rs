@@ -514,10 +514,37 @@ fn only_a_cheaper_conversation_goes_on() {
             .comments(plan, vec![comment("icons", "Smaller")])
             .expect("comments");
         let (_, launch) = world.launches.last().expect("a start");
-        assert_eq!(launch.goes_on_with, before);
+        let goes_on_with = launch.goes_on_with.as_ref();
+        assert_eq!(goes_on_with.map(|it| it.conversation.clone()), before);
+        let message = world.message_of("pr-1-icons");
+        assert!(message.contains("Smaller"), "{message}");
+        // Whoever still has it in the conversation is not told again.
+        for known in ["The task of the step was", "What was said last time"] {
+            assert_eq!(message.contains(known), !goes_on, "{message}");
+        }
         world.finish("pr-1-icons", "Smaller", None).expect("it");
         world.replace_hub();
-        assert_eq!(takes(&world), if goes_on { 61_000 } else { 5_000 });
+        // Between what was expected and the 5,000 that it took.
+        assert_eq!(takes(&world), if goes_on { 61_000 } else { 42_500 });
+    }
+}
+
+#[test]
+fn a_correction_of_a_large_step_is_expected_to_take_more() {
+    let mut world = World::new();
+    world.uses.output = 1_000;
+    world.context = 300_000;
+    let plan = ready(&mut world);
+    let icons = world.step_of(plan, "icons");
+    let mut plan = world.core.plan(plan).expect("plan").clone();
+    for (output, takes) in [(1_000, 80_000), (240_000, 260_000)] {
+        for used in &mut plan.used {
+            used.spent.output = output;
+        }
+        assert_eq!(
+            plan.correction_takes(&BranchId("pr-1".into()), &icons),
+            takes
+        );
     }
 }
 

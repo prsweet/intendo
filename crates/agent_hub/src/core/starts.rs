@@ -24,8 +24,8 @@ pub struct Launch {
     pub program: Program,
     /// What it begins with, if it can have that right away.
     pub message: Option<String>,
-    /// A conversation of the same CLI to go on with, if that is still there.
-    pub goes_on_with: Option<String>,
+    /// Only if that is still there.
+    pub goes_on_with: Option<Continued>,
     pub name: Option<String>,
     pub directory: Option<PathBuf>,
     pub parent: Option<String>,
@@ -33,6 +33,14 @@ pub struct Launch {
     pub environment: BTreeMap<String, String>,
     pub machine: Option<String>,
     pub after_a_crash: AfterACrash,
+}
+
+/// A conversation of the same CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Continued {
+    pub conversation: String,
+    /// Instead of the message of the launch, most of which was said in it before.
+    pub message: String,
 }
 
 /// What happens to a program that ended together with Herdr or the computer.
@@ -109,7 +117,7 @@ pub(super) struct Appointment {
     pub(super) leader: Option<String>,
     pub(super) first: News,
     /// See [`Launch::goes_on_with`].
-    pub(super) goes_on_with: Option<String>,
+    pub(super) goes_on_with: Option<Continued>,
 }
 
 impl Starting {

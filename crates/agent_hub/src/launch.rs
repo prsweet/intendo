@@ -146,8 +146,10 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         Some(Role::ProjectManager | Role::BranchManager) => Some(all_worktrees),
         _ => None,
     };
-    let goes_on_with = launch.goes_on_with.clone();
-    let goes_on_with = goes_on_with.filter(|it| agent_launch::can_go_on(cli, it, directory));
+    let goes_on_with = launch.goes_on_with.as_ref();
+    let goes_on_with =
+        goes_on_with.filter(|it| agent_launch::can_go_on(cli, &it.conversation, directory));
+    let message = goes_on_with.map(|it| &it.message);
     let assignment = Assignment {
         cli,
         model: model.as_deref(),
@@ -155,12 +157,12 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         role,
         instructions: &instructions,
         facts: &facts,
-        message: launch.message.as_deref(),
+        message: message.or(launch.message.as_ref()).map(String::as_str),
         folder: directory,
         project: project.root(),
         session: &session,
         conversation: &uuid::Uuid::new_v4().simple().to_string(),
-        goes_on_with: goes_on_with.as_deref(),
+        goes_on_with: goes_on_with.map(|it| it.conversation.as_str()),
         home: &std::env::home_dir().context("it is not known where your home folder is")?,
         kept: &kept,
         tools: &tools,
