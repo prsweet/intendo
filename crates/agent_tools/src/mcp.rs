@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use agent_hub_client::{ProjectState, SESSION_VARIABLE, TOOL_SERVER};
+use agent_hub_client::{Chat, ProjectState, SESSION_VARIABLE, TOOL_SERVER, now_ms};
 use agent_launch::note_conversation;
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -18,6 +18,7 @@ use crate::tools::{self, ToolOutput, Tools};
 
 /// The argument that starts the program in the place of its former version.
 pub const TAKE_OVER: &str = "take-over";
+const PROGRAM: &str = "INTENDO_TOOL_LIFETIME";
 
 /// Newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -30,7 +31,16 @@ const PARSE_ERROR: i32 = -32700;
 /// Serves the CLI that started this program, until it closes the connection. `client`
 /// is its name if it has introduced itself to a former version of this program.
 pub fn serve(client: Option<&str>) -> Result<()> {
-    let server = Arc::new(Server::default());
+    // exec keeps the pid. A newly launched service, even with the same pid later,
+    // must ask again.
+    let program = client
+        .and_then(|_| variable(PROGRAM))
+        .filter(|key| key.starts_with(&format!("{}-", std::process::id())))
+        .unwrap_or_else(|| format!("{}-{}", std::process::id(), now_ms()));
+    let server = Arc::new(Server {
+        program,
+        ..Server::default()
+    });
     if let Some(client) = client {
         server.introduce(client)?;
         notify("notifications/tools/list_changed", json!({}));
@@ -86,6 +96,7 @@ impl Call {
 
 #[derive(Default)]
 struct Server {
+    program: String,
     /// Set by `initialize`, which says who the caller is.
     tools: OnceLock<Arc<Tools>>,
     client_name: OnceLock<String>,
@@ -151,7 +162,8 @@ impl Server {
             // In order, because everything else depends on it.
             "initialize" => respond(id, self.initialize(&params)),
             "ping" => respond(id, Ok(json!({}))),
-            "tools/list" => self.in_background(move |server| respond(id, server.list_tools())),
+            "tools/list" => self
+                .in_background(move |server| respond(id, server.list_tools(conversation(&params)))),
             "tools/call" => self.call_tool(id, params),
             _ => {
                 let error = failure(METHOD_NOT_FOUND, &format!("there is no method {method}"));
@@ -198,7 +210,7 @@ impl Server {
             .get_or_init(|| Arc::new(Tools::new(caller, role, client_name)));
         // From now on others can see that this agent is able to reply. Whoever
         // is no agent only needs the hub when it uses a tool.
-        if tools.hub().has_terminal() {
+        if tools.hub().has_terminal() || variable(PROGRAM).as_ref() == Some(&self.program) {
             self.connect(tools);
         }
         Ok(tools)
@@ -224,6 +236,7 @@ impl Server {
             use std::os::unix::process::CommandExt as _;
 
             let mut successor = std::process::Command::new(program);
+            successor.env(PROGRAM, &self.program);
             if let Some(client_name) = self.client_name.get() {
                 successor.args([TAKE_OVER, client_name]);
             }
@@ -234,11 +247,12 @@ impl Server {
 
     fn connect(&self, tools: &Arc<Tools>) {
         let listed = self.listed.clone();
-        let connected = tools.hub().start({
+        let program = self.program.clone();
+        let connected = tools.hub().start(self.program.clone(), {
             let tools = tools.clone();
             move |project| {
                 tools.update_role(project);
-                let current = tools.definitions(project);
+                let current = list(&tools, project, &program, None);
                 let mut listed = lock(&listed);
                 if listed.as_ref().is_some_and(|listed| *listed != current) {
                     *listed = Some(current);
@@ -251,16 +265,16 @@ impl Server {
         }
     }
 
-    fn list_tools(&self) -> Result<Value, Value> {
+    fn list_tools(&self, conversation: Option<&str>) -> Result<Value, Value> {
         let tools = self.initialized()?;
-        let project = match tools.hub().has_terminal() {
+        let project = match tools.hub().started() {
             true => tools.hub().project().unwrap_or_else(|error| {
                 log::warn!("listing the tools without knowing the project: {error:#}");
                 ProjectState::default()
             }),
             false => ProjectState::default(),
         };
-        let tools = tools.definitions(&project);
+        let tools = list(tools, &project, &self.program, conversation);
         *lock(&self.listed) = Some(tools.clone());
         Ok(json!({ "tools": tools }))
     }
@@ -273,9 +287,7 @@ impl Server {
 
     /// Codex says with each call which conversation makes it. That is how it is known
     /// later what the agent used.
-    fn note_conversation(&self, params: &Map<String, Value>) {
-        let meta = params.get("_meta");
-        let conversation = meta.and_then(|meta| meta.get("threadId")?.as_str());
+    fn note_conversation(&self, conversation: Option<&str>) {
         let (Some(conversation), Some(session)) = (conversation, variable(SESSION_VARIABLE)) else {
             return;
         };
@@ -289,7 +301,8 @@ impl Server {
     }
 
     fn call_tool(self: &Arc<Self>, id: Value, mut params: Map<String, Value>) {
-        self.note_conversation(&params);
+        let conversation = conversation(&params).map(str::to_owned);
+        self.note_conversation(conversation.as_deref());
         let (sender, cancelled) = oneshot::channel();
         let key = id.to_string();
         lock(&self.calls).insert(key.clone(), sender);
@@ -311,7 +324,7 @@ impl Server {
                 Some(Value::Object(arguments)) => arguments,
                 _ => Map::new(),
             };
-            let result = server.run_tool(&name, arguments, call);
+            let result = server.run_tool(&name, arguments, call, conversation);
             // Whoever cancelled a call does not expect a reply to it.
             if lock(&server.calls).remove(&key).is_some() {
                 respond(id, result);
@@ -324,13 +337,29 @@ impl Server {
         name: &str,
         arguments: Map<String, Value>,
         call: Call,
+        conversation: Option<String>,
     ) -> Result<Value, Value> {
         let tools = self.initialized()?;
-        if name != agent_hub_client::Tool::Look.name()
-            && name != agent_hub_client::Tool::LeadProject.name()
-        {
+        if name != agent_hub_client::Tool::Look.name() {
             self.connect(tools);
         }
+        let scoped;
+        let tools = if tools.hub().has_terminal() || name == agent_hub_client::Tool::Look.name() {
+            tools.as_ref()
+        } else {
+            let project = tools
+                .hub()
+                .project()
+                .map_err(|error| failure(INVALID_REQUEST, &format!("{error:#}")))?;
+            scoped = tools.for_chat(
+                Chat {
+                    program: self.program.clone(),
+                    conversation,
+                },
+                &project,
+            );
+            &scoped
+        };
         let output = tools
             .call(name, arguments, call)
             .ok_or_else(|| failure(INVALID_PARAMS, &format!("there is no tool {name}")))?
@@ -339,6 +368,31 @@ impl Server {
             "content": [{ "type": "text", "text": output.text }],
             "isError": output.is_error,
         }))
+    }
+}
+
+fn conversation(params: &Map<String, Value>) -> Option<&str> {
+    let meta = params.get("_meta")?;
+    ["ai.opencode/sessionID", "threadId"]
+        .into_iter()
+        .find_map(|key| meta.get(key)?.as_str().filter(|id| !id.is_empty()))
+}
+
+fn list(tools: &Tools, project: &ProjectState, program: &str, conversation: Option<&str>) -> Value {
+    if tools.hub().has_terminal() {
+        return tools.definitions(project);
+    }
+    let tools = tools.for_chat(
+        Chat {
+            program: program.into(),
+            conversation: conversation.map(str::to_owned),
+        },
+        project,
+    );
+    if conversation.is_some() {
+        tools.definitions(project)
+    } else {
+        tools.shared_definitions(project)
     }
 }
 

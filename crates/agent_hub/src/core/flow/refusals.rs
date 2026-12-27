@@ -224,6 +224,7 @@ fn a_plan_needs_a_title_and_two_new_agents_two_names() {
     let mut world = World::new();
     let proposal = ProposePlan {
         title: " ".into(),
+        asked: String::new(),
         why_team: String::new(),
         branches: vec![],
     };
@@ -266,6 +267,7 @@ fn a_change_comes_from_whoever_may_with_a_reason() {
     let (mut world, plan) = running();
     let change = |why: &str| ChangePlan {
         id: plan,
+        asked: String::new(),
         why: why.into(),
         branches: vec![],
     };
@@ -409,26 +411,30 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
         ..Remember::default()
     };
     assert_refused(
-        world.core.remember(&writer, &fact(" ")),
+        world.core.remember(&writer, &fact(" "), world.now_ms),
         "there is nothing to remember",
     );
     assert_refused(
-        world.core.remember(&writer, &fact(&"a".repeat(401))),
+        world
+            .core
+            .remember(&writer, &fact(&"a".repeat(401)), world.now_ms),
         "that is 401 characters long",
     );
     for number in 0..30 {
         let kept = world
             .core
-            .remember(&writer, &fact(&format!("Fact {number}")));
+            .remember(&writer, &fact(&format!("Fact {number}")), world.now_ms);
         kept.expect("a note");
     }
     // It is there already, so it takes no room.
     world
         .core
-        .remember(&writer, &fact("Fact  7"))
+        .remember(&writer, &fact("Fact  7"), world.now_ms)
         .expect("the same note");
     assert_refused(
-        world.core.remember(&writer, &fact("One more")),
+        world
+            .core
+            .remember(&writer, &fact("One more"), world.now_ms),
         "this branch has 30 notes already",
     );
     let take_back = Remember {
@@ -436,7 +442,7 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
         ..fact("")
     };
     assert_refused(
-        world.core.remember(&writer, &take_back),
+        world.core.remember(&writer, &take_back, world.now_ms),
         "only whoever leads the branch takes back",
     );
     let start = StartManager {

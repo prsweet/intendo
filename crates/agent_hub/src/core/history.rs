@@ -13,6 +13,8 @@ use super::{Caller, Core, SavedPlan};
 
 mod words;
 
+pub(super) use words::day;
+
 pub(crate) enum Evidence {
     None,
     Line {
@@ -31,7 +33,8 @@ struct Job<'a> {
 }
 
 impl Core {
-    pub(crate) fn history_place(&mut self, caller: &Caller) -> Result<(String, PathBuf)> {
+    /// The project, the folder of the caller, and where the project is.
+    pub(crate) fn history_place(&mut self, caller: &Caller) -> Result<(String, PathBuf, PathBuf)> {
         let (directory, project) = self.place_of(caller, None)?;
         if let Caller::Agent(address) = caller
             && let Some((plan, _)) = self.plan_of_seat(address)
@@ -43,9 +46,13 @@ impl Core {
             } else {
                 saved.root.clone()
             };
-            return Ok((saved.plan.project.clone(), folder));
+            return Ok((saved.plan.project.clone(), folder, saved.root.clone()));
         }
-        Ok((project.id().to_owned(), directory))
+        Ok((
+            project.id().to_owned(),
+            directory,
+            project.root().to_owned(),
+        ))
     }
 
     pub(crate) fn allow_history(&self, caller: &Caller, request: &History) -> Result<()> {
@@ -72,18 +79,30 @@ impl Core {
         Ok(())
     }
 
+    /// `facts`: what is known about the project, one on a line.
     pub(crate) fn history(
         &self,
         project: &str,
         request: &History,
         evidence: Evidence,
+        facts: &str,
     ) -> HistoryAnswer {
-        let plans = self
-            .plans
+        answer(self.plans_in(project), request, evidence, facts)
+    }
+
+    /// None if there never was a plan.
+    pub(crate) fn recent_work(&self, project: &str) -> Option<String> {
+        self.plans_in(project).next()?;
+        let request = History::Recent {};
+        Some(answer(self.plans_in(project), &request, Evidence::None, "").text)
+    }
+
+    /// The newest first.
+    fn plans_in(&self, project: &str) -> impl Iterator<Item = &SavedPlan> {
+        self.plans
             .values()
             .rev()
-            .filter(|p| p.plan.project == project && !p.is_try_out);
-        answer(plans, request, evidence)
+            .filter(move |p| p.plan.project == project && !p.is_try_out)
     }
 }
 
@@ -91,6 +110,7 @@ fn answer<'a>(
     plans: impl Iterator<Item = &'a SavedPlan>,
     request: &History,
     evidence: Evidence,
+    facts: &str,
 ) -> HistoryAnswer {
     let plans = plans.collect::<Vec<_>>();
     let jobs = plans.iter().flat_map(|saved| {
@@ -225,6 +245,12 @@ fn answer<'a>(
     if let Evidence::Missing(reason) = &evidence {
         lines.push(format!("Unknown from Git. {reason}"));
     }
+    if !matches!(request, History::Recent {}) {
+        let query = matches!(request, History::Search { .. }).then_some(hint);
+        let job = matches.first().map(|(job, _)| job.words());
+        let about = format!("{hint} {}", job.unwrap_or_default());
+        lines.extend(words::known(facts, query, &about));
+    }
     for (index, (job, found_by)) in matches.into_iter().take(5).enumerate() {
         let title = job.step.draft.title.clone();
         lines.push(job.heading());
@@ -264,6 +290,12 @@ impl Job<'_> {
         self.step.state.answer().filter(|s| !s.is_empty())
     }
 
+    fn words(&self) -> String {
+        let draft = &self.step.draft;
+        let report = self.report().unwrap_or_default();
+        [&draft.title, &draft.task, &self.branch.goal, report].join(" ")
+    }
+
     fn moments(&self) -> impl DoubleEndedIterator<Item = &Moment> {
         self.saved.past.iter().filter(|m| {
             m.branch.as_ref().is_none_or(|b| *b == self.branch.id)
@@ -300,6 +332,7 @@ impl Job<'_> {
             .into_iter()
             .filter_map(|m| match &m.what {
                 What::Said { text, .. } => score(text, 100),
+                What::Quoted { text } => score(text, 97),
                 _ => None,
             })
             .max();

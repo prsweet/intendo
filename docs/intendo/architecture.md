@@ -47,6 +47,13 @@ user's answer in the window if it is not (`core/permissions.rs`). It is written 
 `Core::end_terminal` never ends such a chat, whoever leads now. Its tools change while it runs, so what a CLI is told only
 once, at the start, has those of a project manager in it too.
 
+**Which terminal a chat is in** can't be read from `HC_TERMINAL_ID`. OpenCode runs the tools of all chats in one service in
+the background, which has the variables of the chat that was opened first and goes on when that one is closed. So a chat of
+the user's own is in a terminal only if its tools run in the session of that terminal (`agent_tools/src/hub_link.rs`). All
+others are assistants: they may look things up, ask and propose. If one of them wants to lead, the user is asked in the
+terminal that shows it, and from then on that terminal belongs to that conversation (`core/chats.rs`), until the service or a
+chat in the terminal itself starts anew. What Intendo starts itself is believed, as it starts it without a service.
+
 A refusal says what is wrong and what is allowed, so that an AI can correct it.
 `plan.decide`, `plan.choose_agent`, `manager.start`, `project.save_run` and `permission.answer` are the
 editor's alone. This is what makes approval the user's.
@@ -155,13 +162,14 @@ only told.
 - Work goes on after it was handed in when a comment came late, a check failed or a review wants changes. What was said
   about it before is kept (`Talk::said`), as others read nothing but the answer.
 - What the user said and decided, and which check passed on which commit, stays with the plan for good (`core/past.rs`).
-  Only what was typed in Intendo counts as said by the user. A manager who writes "the user wants" is not quoted there as
-  the user, and what the user typed into the terminal of an agent is not known to the hub. A merge says that it was checked
+  Only what was typed in Intendo counts as said by the user. What the user typed into the terminal of an agent is not known
+  to the hub: whoever plans quotes it with the plan (`user_asked`), and it is shown as a quote. A merge says that it was checked
   only if git merged exactly what the checks ran on. When a step gets another task, that is written down too, as what
   was said before is not about the new one.
 - `history` answers from the plans (`core/history.rs`), and from git for a line or an exact text (`hub/history.rs`), which is read
   outside of the hub's own loop. A commit that a step has recorded is proof. The title of a step in a commit is only
-  "possible". It gives no more than about 500 tokens, except for one job by its id.
+  "possible". It gives no more than about 500 tokens, except for one job by its id. The facts of the project that share words
+  with the job come first, as the reason for something is often no part of the job that did it.
 - What the user edited in the folder is committed as theirs before anybody goes on (`keep_edits`), and the checks run
   again before a merge.
 
@@ -225,14 +233,15 @@ or open an old one in the same agent, such as with `/resume`. The hub keeps this
 | Its rules: of its role, of the saved agent, and what it knew at the start | The folder of its start (`agent_launch::rules_path`) | That agent |
 | The task or goal, and the last five messages | With the plan (`Talk`) | Whoever has that place in the plan |
 | What holds on one branch: decisions of the user, and what does not work | With the plan (`Branch::notes`), at most 30. It goes with the branch | Everybody who starts on the branch, and whoever proposed the plan once the branch is ready |
-| What holds for the project | `projects/<project>/memory.md` | Everybody who starts in the project |
+| What holds for the project | `projects/<project>/memory.md` | Everybody who starts in the project, and every connected chat that calls `my_work` |
 | What one saved agent keeps in mind | Its own `memory.md` | That agent |
 
 **Two tools do all of it, the same in every CLI.** `remember` writes the last three; the agent says what the fact
 is about, and takes back one that is not true any more with `instead_of`. Whoever is told facts is told that too,
 as a fault that a tester notes is often repaired minutes later. On a branch only its manager takes one back, as
-what the user decided is among them. If two facts differ, the later one counts. `my_work` gives everything in the
-table back, as it is now. What the user writes between `<!--` and `-->` in these files is left out
+what the user decided is among them. If two facts differ, the later one counts. What the user decided says so, with the
+day, as nobody who comes later could tell it from what an agent found out. `my_work` gives everything in the
+table back, as it is now. A chat of the user's own has no rules and no task, and gets what is known about the project. What the user writes between `<!--` and `-->` in these files is left out
 (`agent_files::notes`).
 
 An agent can't tell that its conversation was shortened. It can see whether its task is there. So the rules of

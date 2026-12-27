@@ -43,7 +43,7 @@ use serde::Deserialize;
 use crate::disk::file_name;
 
 pub use crate::herdr_templates::herdr_templates;
-pub use crate::notes::meant_by;
+pub use crate::notes::{decided, is_decided, meant_by};
 
 /// Moves the whole folder, for tests and for running a second set of agents.
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
@@ -288,7 +288,8 @@ impl ProjectFiles {
         Ok(lines[lines.len().saturating_sub(MEMORY_LINES)..].join("\n"))
     }
 
-    /// One fact on one line. A fact that is there already is not added again.
+    /// One fact on one line. A fact that is there already is not added again, but it can
+    /// become a decision of the user.
     pub fn remember(&self, of: Memory, fact: &str) -> Result<()> {
         let fact = notes::one_line(fact);
         if fact.is_empty() {
@@ -297,8 +298,15 @@ impl ProjectFiles {
         let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
         let mut memory = disk::read_if_there(&path)?.unwrap_or_default();
-        if memory.lines().any(|line| notes::fact_on(line) == fact) {
-            return Ok(());
+        let words = notes::without_who(&fact);
+        let known = memory.lines().map(notes::fact_on);
+        let known = known.filter(|known| notes::without_who(known) == words);
+        if let Some(known) = known.max_by_key(|known| notes::is_decided(known)) {
+            if notes::is_decided(known) || !notes::is_decided(&fact) {
+                return Ok(());
+            }
+            let lines = memory.split_inclusive('\n');
+            memory = lines.filter(|line| notes::fact_on(line) != words).collect();
         }
         if !memory.is_empty() && !memory.ends_with('\n') {
             memory.push('\n');

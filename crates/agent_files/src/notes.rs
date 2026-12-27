@@ -60,6 +60,22 @@ pub fn fact_on(line: &str) -> &str {
     line.strip_prefix("- ").unwrap_or(line).trim()
 }
 
+const DECIDED: &str = " (decided by the user, ";
+
+/// A fact that holds because the user wants it so. Without this nobody could tell it from
+/// what an agent found out, and would credit the agent that wrote it down.
+pub fn decided(fact: &str, day: &str) -> String {
+    format!("{}{DECIDED}{day})", without_who(&one_line(fact)))
+}
+
+pub fn is_decided(fact: &str) -> bool {
+    fact.contains(DECIDED)
+}
+
+pub(crate) fn without_who(fact: &str) -> &str {
+    fact.rsplit_once(DECIDED).map_or(fact, |(fact, _)| fact)
+}
+
 /// Which of `facts` an agent means by `quoted`, which may be only a part of it.
 pub fn meant_by<'a>(quoted: &str, facts: impl Iterator<Item = &'a str>) -> Result<&'a str> {
     let quoted = one_line(quoted);
@@ -68,7 +84,8 @@ pub fn meant_by<'a>(quoted: &str, facts: impl Iterator<Item = &'a str>) -> Resul
     }
     let found = facts.filter(|fact| fact.contains(&quoted));
     let found = found.collect::<Vec<_>>();
-    let same = found.iter().find(|fact| **fact == quoted);
+    let words = without_who(&quoted);
+    let same = found.iter().find(|fact| without_who(fact) == words);
     match (same, found.as_slice()) {
         (Some(fact), _) | (None, [fact]) => Ok(fact),
         (None, []) => bail!("no fact says `{quoted}`. Quote it as you were told it"),
@@ -117,11 +134,30 @@ mod tests {
     }
 
     #[test]
+    fn a_decision_says_so_once() {
+        let fact = decided("- No  new packages", "2026-12-27");
+        assert_eq!(fact, "No new packages (decided by the user, 2026-12-27)");
+        assert_eq!(
+            decided(&fact, "2026-12-28"),
+            "No new packages (decided by the user, 2026-12-28)"
+        );
+        assert!(is_decided(&fact) && !is_decided("No new packages"));
+    }
+
+    #[test]
     fn a_part_is_enough_to_say_which_fact_is_meant() {
         let facts = ["Tests are slow", "Tests are slow on Mondays", "Mail is off"];
         let meant = |quoted| meant_by(quoted, facts.into_iter()).map_err(|it| it.to_string());
         assert_eq!(meant("- Mail  is").as_deref(), Ok("Mail is off"));
         assert_eq!(meant("Tests are slow").as_deref(), Ok("Tests are slow"));
+        let facts = [
+            &*decided("Tests are slow", "2026-12-27"),
+            "Tests are slow on Mondays",
+        ];
+        assert_eq!(
+            meant_by("Tests are slow", facts.into_iter()).unwrap(),
+            facts[0]
+        );
         assert!(meant("Tests").is_err_and(|it| it.starts_with("2 facts say")));
         assert!(meant("Mail is on").is_err_and(|it| it.starts_with("no fact says")));
         assert!(meant(" ").is_err());

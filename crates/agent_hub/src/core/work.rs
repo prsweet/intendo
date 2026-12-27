@@ -234,8 +234,13 @@ impl Core {
     }
 
     /// Keeps a fact about a branch, or takes one back. Any other one is only looked at:
-    /// the caller keeps it in a file.
-    pub fn remember(&mut self, caller: &Caller, remember: &Remember) -> Result<()> {
+    /// the caller keeps what this returns in a file.
+    pub fn remember(
+        &mut self,
+        caller: &Caller,
+        remember: &Remember,
+        now_ms: u64,
+    ) -> Result<String> {
         self.allow(caller, Tool::Remember)?;
         let fact = remember.fact.split_whitespace().collect::<Vec<_>>();
         let fact = fact.join(" ");
@@ -249,8 +254,12 @@ impl Core {
                  one sentence, or keep only what others would get wrong without it"
             );
         }
+        let fact = match remember.is_decided && !fact.is_empty() {
+            true => agent_files::decided(&fact, &super::history::day(now_ms)),
+            false => fact,
+        };
         if remember.about != About::Branch {
-            return Ok(());
+            return Ok(fact);
         }
         let seat = match caller {
             Caller::Agent(address) => self.plan_of_seat(address),
@@ -279,7 +288,7 @@ impl Core {
                 branch.notes.retain(|note| *note != former);
             }
             if fact.is_empty() || branch.notes.contains(&fact) {
-                return Ok(());
+                return Ok(fact);
             }
             if branch.notes.len() >= NOTES_KEPT {
                 bail!(
@@ -287,8 +296,8 @@ impl Core {
                      can be told. Say it in your answer instead"
                 );
             }
-            branch.notes.push(fact);
-            Ok(())
+            branch.notes.push(fact.clone());
+            Ok(fact)
         })
         .context("that plan is gone")?
     }

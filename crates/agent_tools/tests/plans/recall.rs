@@ -85,8 +85,8 @@ fn recall(role: Role, name: &str) {
         assert_eq!(before.matches(fact).count(), 1, "{before}");
     }
     world.say(&address, concat!(
-        "> call remember {\"fact\":\"\",\"instead_of\":\"Try Tuesday\",\"about\":\"yourself\"}\n",
-        "> call remember {\"fact\":\"Use blue\",\"instead_of\":\"Use green\",\"about\":\"project\"}\n",
+        "> call remember {\"fact\":\"\",\"instead_of\":\"Try Tuesday\",\"about\":\"yourself\",\"decided_by_user\":false}\n",
+        "> call remember {\"fact\":\"Use blue\",\"instead_of\":\"Use green\",\"about\":\"project\",\"decided_by_user\":true}\n",
         "> call my_work",
     ));
     let after = world.wait("the second recall", |world| {
@@ -120,18 +120,30 @@ fn recall(role: Role, name: &str) {
 
 #[test]
 #[ignore = "needs hc"]
-fn an_outside_chat_has_no_access_to_saved_agents_facts() {
+fn an_outside_chat_shares_what_is_known_and_nothing_of_a_saved_agents_own() {
     let world = World::new();
+    let project = world.core.folder("home/projects/shop");
+    let private = world.core.folder("home/projects/shop/agents/writer");
+    let decided = "- Use green (decided by the user, 2026-12-27)\n";
+    std::fs::write(project.join("memory.md"), decided).unwrap();
+    std::fs::write(private.join("memory.md"), "- Try Tuesday\n").unwrap();
     let mut outside = McpClient::start(world.core.program(&world.project));
-    let listed = outside.call("tools/list", json!({}));
-    let tools = listed["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|tool| tool["name"] == "list_agents"));
-    for name in ["my_work", "remember"] {
-        assert!(!tools.iter().any(|tool| tool["name"] == name));
-        let reply = outside.call("tools/call", json!({"name": name, "arguments": {}}));
-        assert!(
-            reply.get("error").is_some() || reply["result"]["isError"] == true,
-            "{reply}"
-        );
-    }
+    let (known, is_error) = outside.call_tool("my_work", json!({}));
+    assert!(!is_error, "{known}");
+    assert!(known.contains(decided.trim()), "{known}");
+    assert!(!known.contains("Tuesday"), "{known}");
+
+    let fact = json!({ "fact": "Use blue", "instead_of": "Use green", "decided_by_user": true });
+    let (answer, is_error) = outside.call_tool("remember", fact);
+    assert!(!is_error, "{answer}");
+    let kept = std::fs::read_to_string(project.join("memory.md")).unwrap();
+    assert!(
+        kept.starts_with("- Use blue (decided by the user, "),
+        "{kept}"
+    );
+    assert_eq!(kept.lines().count(), 1, "{kept}");
+
+    let private = json!({ "fact": "Mine", "about": "yourself", "decided_by_user": false });
+    let (answer, is_error) = outside.call_tool("remember", private);
+    assert!(is_error, "{answer}");
 }

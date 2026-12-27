@@ -1,9 +1,15 @@
-use agent_hub_client::{FoundBy, History};
+use agent_hub_client::{FoundBy, History, HistoryAnswer};
 
 use super::comments::comment;
 use super::sentences::approved;
 use super::*;
 use crate::core::history::Evidence;
+
+impl World {
+    fn history(&self, project: &str, request: &History, evidence: Evidence) -> HistoryAnswer {
+        self.core.history(project, request, evidence, "")
+    }
+}
 
 #[test]
 fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
@@ -29,7 +35,7 @@ fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
         subject: "old".into(),
         text: "old".into(),
     };
-    let result = world.core.history(&project, &line, blame());
+    let result = world.history(&project, &line, blame());
     assert_eq!(result.origin.as_ref(), Some(&first));
     assert_eq!(result.entries[0].found_by, FoundBy::Commit);
     assert!(result.text.contains("original order"), "{}", result.text);
@@ -41,13 +47,12 @@ fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
     assert!(result.text.contains("cargo test"), "{}", result.text);
     assert!(
         world
-            .core
             .history("elsewhere", &line, blame())
             .entries
             .is_empty()
     );
     let ask = |query: &str| {
-        world.core.history(
+        world.history(
             &project,
             &History::Search {
                 query: query.into(),
@@ -59,9 +64,7 @@ fn a_line_keeps_its_author_after_a_correction_a_merge_and_a_restart() {
     assert_eq!(by_words.entries[0].step.0, "api");
     let found = &by_words.entries[0];
     let id = format!("{}/{}/{}", found.plan, found.branch, found.step);
-    let detail = world
-        .core
-        .history(&project, &History::Detail { id }, Evidence::None);
+    let detail = world.history(&project, &History::Detail { id }, Evidence::None);
     for proof in [
         "src/draw.rs:7",
         "Use the short label",
@@ -94,7 +97,7 @@ fn a_missing_commit_never_turns_a_title_into_proof() {
         subject,
         text: "blue".into(),
     };
-    let answer = world.core.history(
+    let answer = world.history(
         &project,
         &History::Line {
             file: "a".into(),
@@ -126,7 +129,7 @@ fn an_earlier_commit_that_an_old_plan_did_not_keep_is_possibly_of_the_step() {
             subject,
             text: "blue".into(),
         };
-        world.core.history(&project, &request, evidence)
+        world.history(&project, &request, evidence)
     };
     let answer = line_of(step.draft.title.clone());
     assert_eq!(answer.entries[0].found_by, FoundBy::Subject);
@@ -144,7 +147,7 @@ fn a_long_answer_keeps_its_beginning_and_the_matching_passage() {
     );
     world.finish("pr-1-api", &report, None).unwrap();
     let project = &world.core.plan(plan).unwrap().project;
-    let answer = world.core.history(
+    let answer = world.history(
         project,
         &History::Search {
             query: "receipt".into(),
@@ -164,7 +167,7 @@ fn an_unchecked_merge_does_not_inherit_the_writers_check() {
         .decide_branch(plan, "pr-1", BranchDecision::MergeUnchecked)
         .unwrap();
     let project = &world.core.plan(plan).unwrap().project;
-    let result = world.core.history(
+    let result = world.history(
         project,
         &History::Search {
             query: "label".into(),
@@ -207,7 +210,7 @@ fn stopping_a_plan_does_not_erase_a_commit_that_is_in_head() {
         subject: "Do api".into(),
         text: "blue".into(),
     };
-    let result = world.core.history(&project, &request, evidence());
+    let result = world.history(&project, &request, evidence());
     assert_eq!(result.entries[0].found_by, FoundBy::Commit);
     assert!(
         result.text.contains("cancelled, dropped"),
@@ -218,7 +221,6 @@ fn stopping_a_plan_does_not_erase_a_commit_that_is_in_head() {
     world.core.plans.get_mut(&plan).unwrap().is_try_out = true;
     assert!(
         world
-            .core
             .history(&project, &request, evidence())
             .entries
             .is_empty()
@@ -238,7 +240,7 @@ fn an_earlier_comment_is_found_even_after_a_later_one() {
         .unwrap();
     world.finish("pr-1-api", "Spaced.", None).unwrap();
     let project = &world.core.plan(plan).unwrap().project;
-    let reply = world.core.history(
+    let reply = world.history(
         project,
         &History::Search {
             query: "green".into(),
@@ -247,7 +249,7 @@ fn an_earlier_comment_is_found_even_after_a_later_one() {
     );
     assert!(reply.text.contains("Use green here"), "{}", reply.text);
     assert!(!reply.text.contains("Leave a gap"));
-    let reply = world.core.history(
+    let reply = world.history(
         project,
         &History::Detail {
             id: format!("{plan}/pr-1/api"),
@@ -270,7 +272,7 @@ fn a_reused_step_id_is_not_proof_that_an_old_check_ran_on_the_new_job() {
     world.change(plan, vec![branch("pr-1", false, vec![step])]);
     world.approve(plan);
     let project = &world.core.plan(plan).unwrap().project;
-    let answer = world.core.history(
+    let answer = world.history(
         project,
         &History::Search {
             query: "invoice".into(),
@@ -279,7 +281,7 @@ fn a_reused_step_id_is_not_proof_that_an_old_check_ran_on_the_new_job() {
     );
     assert!(!answer.text.contains("test_old"), "{}", answer.text);
     assert!(!answer.text.contains("old menu"), "{}", answer.text);
-    let detail = world.core.history(
+    let detail = world.history(
         project,
         &History::Detail {
             id: format!("{plan}/pr-1/api"),
@@ -304,7 +306,7 @@ fn what_was_said_before_a_change_still_counts_for_a_step_that_stayed_the_same() 
     let steps = vec![same, writes("docs", None)];
     world.change(plan, vec![branch("pr-1", false, steps)]);
     world.approve(plan);
-    let answer = world.core.history(
+    let answer = world.history(
         &world.core.plan(plan).unwrap().project,
         &History::Search {
             query: "green".into(),
@@ -333,6 +335,64 @@ fn a_review_with_the_title_of_a_commit_has_not_written_it() {
         subject: "Add a label".into(),
         text: "blue".into(),
     };
-    let answer = world.core.history(project, &request, evidence);
+    let answer = world.history(project, &request, evidence);
     assert!(answer.entries.is_empty(), "{}", answer.text);
+}
+
+#[test]
+fn a_new_chat_learns_that_the_user_decided_it_and_what_they_asked_for() {
+    let mut step = writes("night", None);
+    step.task = "Say good night by name, in lower case and without an exclamation mark".into();
+    let mut world = World::new();
+    let asked = "Say good night by name, please";
+    let plan = world.propose_for(asked, vec![branch("pr-1", false, vec![step])]);
+    let plan = plan.expect("propose");
+    world.approve(plan);
+    world
+        .finish("pr-1-night", "Added good_night.", None)
+        .unwrap();
+    let plan = world.core.plan(plan).unwrap();
+    let project = &plan.project;
+    let commit = plan.branches[0].steps[0].commit().unwrap().to_owned();
+    let facts = "\
+- Mail goes out at night\n\
+- Every greeting is lower case and has no exclamation mark (decided by the user, 2026-12-27)\n\
+- The lower tests are slow";
+    let ask = |request: History, evidence| world.core.history(project, &request, evidence, facts);
+    let line = History::Line {
+        file: "greet.py".into(),
+        line: 6,
+    };
+    let blame = Evidence::Line {
+        commit,
+        subject: String::new(),
+        text: "return \"good night, \" + name".into(),
+    };
+    let answer = ask(line, blame).text;
+    assert!(
+        answer.contains("Known in this project: Every greeting is lower case"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("(decided by the user, 2026-12-27)"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("as quoted by the planner: \"Say good night by name"),
+        "{answer}"
+    );
+    assert!(!answer.contains("words unknown"), "{answer}");
+    assert!(
+        !answer.contains("Mail") && !answer.contains("slow"),
+        "{answer}"
+    );
+
+    let search = |query: &str| History::Search {
+        query: query.into(),
+    };
+    let only_a_fact = ask(search("mail"), Evidence::None);
+    assert!(only_a_fact.entries.is_empty());
+    assert!(only_a_fact.text.contains("Mail goes out at night"));
+    let nothing = ask(search("invoice"), Evidence::None).text;
+    assert!(!nothing.contains("Known"), "{nothing}");
 }

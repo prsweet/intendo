@@ -96,5 +96,5 @@ pub fn plan_branch(steps: &[Value]) -> String {
 }
 
 pub fn plan(branches: &[Value]) -> Value {
-    json!({ "title": "The work", "why_this_team": "As few as it takes", "branches": branches })
+    json!({ "title": "The work", "user_asked": "Do the work", "why_this_team": "As few as it takes", "branches": branches })
 }

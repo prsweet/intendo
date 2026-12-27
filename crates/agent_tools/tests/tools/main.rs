@@ -61,6 +61,7 @@ fn tools(hub: &FakeHub, role: Option<Role>) -> McpClient {
 fn plan_with(agent: &str) -> Value {
     json!({
         "title": "Fix the typo",
+        "user_asked": "There is a typo in the README",
         "why_this_team": "A typo needs one agent",
         "branches": [{
             "id": "typo", "title": "Typo", "goal": "README is right",
@@ -194,7 +195,9 @@ fn whatever_scope_a_role_is_offered_for_a_fact_is_taken() {
         let about = &remember.expect("remember")["inputSchema"]["properties"]["about"];
         assert_eq!(about["enum"], json!(expected), "{role:?}");
         for scope in expected {
-            let fact = json!({ "fact": "Tests are slow", "about": scope });
+            let fact = json!({
+                "fact": "Tests are slow", "about": scope, "decided_by_user": false,
+            });
             let (answer, is_error) = agent.call_tool(Tool::Remember.name(), fact);
             assert!(!is_error, "{role:?}: {answer}");
         }

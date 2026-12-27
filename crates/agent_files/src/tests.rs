@@ -466,6 +466,22 @@ fn what_is_learned_about_the_project_is_not_one_agents_own() {
 }
 
 #[test]
+fn a_decision_of_the_user_takes_the_place_of_the_same_fact() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let keep = |fact: &str| files.remember(Memory::Project, fact).unwrap();
+    keep("No new packages");
+    keep("Tests are slow");
+    keep(&decided("No new packages", "2026-12-27"));
+    keep("No new packages");
+    keep(&decided("No new packages", "2026-12-28"));
+    let kept = "- Tests are slow\n- No new packages (decided by the user, 2026-12-27)";
+    assert_eq!(files.memory(Memory::Project).unwrap(), kept);
+    files.take_back(Memory::Project, "No new packages").unwrap();
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
+}
+
+#[test]
 fn what_explains_an_empty_file_is_only_for_the_user() {
     let place = Place::new();
     let files = place.files(&place.plain_project("shop"));

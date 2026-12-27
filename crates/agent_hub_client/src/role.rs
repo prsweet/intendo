@@ -74,6 +74,8 @@ pub enum Tool {
 
 /// For an agent of the user's own that is not a saved one.
 pub const OWN_TOOLS: &[Tool] = &[
+    Tool::MyWork,
+    Tool::Remember,
     Tool::LeadProject,
     Tool::History,
     Tool::ListAgents,

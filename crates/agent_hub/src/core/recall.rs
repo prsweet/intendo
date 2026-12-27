@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use agent_hub_client::{Branch, BranchState, PlanState, Role, Seat, StepState};
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use super::delivery::Message;
 use super::news::{known_in, what_intendo_did};
@@ -26,10 +26,10 @@ pub struct Memories {
 
 impl Core {
     pub fn recall(&self, caller: &Caller) -> Result<Vec<String>> {
-        let Caller::Agent(address) = caller else {
-            bail!("only an agent in Herdr is told anything again");
-        };
         let mut parts = Vec::new();
+        let Caller::Agent(address) = caller else {
+            return Ok(parts);
+        };
         if let Some(seat) = self.seat_of(address)
             && let Some(saved) = plan_of(&seat).and_then(|plan| self.plans.get(&plan))
         {

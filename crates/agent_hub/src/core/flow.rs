@@ -417,8 +417,14 @@ impl World {
     }
 
     fn propose(&mut self, branches: Vec<BranchDraft>) -> Result<PlanId> {
+        self.propose_for("", branches)
+    }
+
+    /// `asked`: what the agent says that the user wrote.
+    fn propose_for(&mut self, asked: &str, branches: Vec<BranchDraft>) -> Result<PlanId> {
         let proposal = ProposePlan {
             title: "Orders".into(),
+            asked: asked.into(),
             why_team: String::new(),
             branches,
         };
@@ -496,6 +502,7 @@ impl World {
     fn change(&mut self, plan: PlanId, branches: Vec<BranchDraft>) {
         let change = ChangePlan {
             id: plan,
+            asked: String::new(),
             why: "Something came up".into(),
             branches,
         };

@@ -1,7 +1,7 @@
 //! A hub that only knows what a test tells it and keeps what it is asked. It stands
 //! where the tools look for the hub of a Herdr, so they never start a real one.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,6 +60,12 @@ impl FakeHub {
             watchers: Vec::new(),
         }));
         let hub = Self { folder, shared };
+        let herdr = UnixListener::bind(hub.herdr_socket()).unwrap();
+        std::thread::spawn(move || {
+            for stream in herdr.incoming().flatten() {
+                std::thread::spawn(move || terminal_get(stream));
+            }
+        });
         let location = HubLocation::new(&hub.agents_folder(), hub.herdr_socket());
         std::fs::create_dir_all(location.directory()).expect("make the hub's folder");
         let listener = UnixListener::bind(location.socket()).expect("listen");
@@ -86,6 +92,7 @@ impl FakeHub {
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let mut environment = vec![
             ("INTENDO_AGENTS_DIR", text(&self.agents_folder())),
+            ("INTENDO_HOME", text(self.folder.path())),
             ("HC_TERMINAL_SOCKET", text(&self.herdr_socket())),
             ("HC_TERMINAL_ID", TERMINAL.to_owned()),
         ];
@@ -137,6 +144,39 @@ impl FakeHub {
     }
 }
 
+fn terminal_get(mut stream: UnixStream) {
+    let mut input = BufReader::new(stream.try_clone().unwrap());
+    input.read_line(&mut String::new()).unwrap();
+    writeln!(stream, "{}", json!({"id":0,"result":{"framed":true}})).unwrap();
+    let mut header = [0; 9];
+    input.read_exact(&mut header).unwrap();
+    let mut payload = vec![0; u32::from_le_bytes(header[5..].try_into().unwrap()) as usize];
+    input.read_exact(&mut payload).unwrap();
+    let call: Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(call["method"], "terminal.get");
+    let address = call["params"]["terminal"].as_str().unwrap();
+    let pid = match address {
+        "no-pid" => None,
+        "other" => Some(2),
+        _ => {
+            let session = rustix::process::getsid(None).unwrap();
+            Some(session.as_raw_nonzero().get())
+        }
+    };
+    let state = if address == "finished" {
+        "finished"
+    } else {
+        "live"
+    };
+    let payload = serde_json::to_vec(&json!({"id":call["id"],"result":{
+        "address":address, "state":state, "pid":pid
+    }}))
+    .unwrap();
+    header[5..].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    stream.write_all(&header).unwrap();
+    stream.write_all(&payload).unwrap();
+}
+
 fn serve(stream: UnixStream, shared: &Mutex<Shared>) {
     let mut output = stream.try_clone().expect("share the socket");
     for line in BufReader::new(stream).lines() {
@@ -180,6 +220,7 @@ impl Shared {
                 restarting: false,
             }),
             WatchProject::METHOD => reply::<WatchProject>(self.project.clone()),
+            agent_hub_client::ChatTerminals::METHOD => Ok(json!([])),
             ProposePlan::METHOD => {
                 if let Some(refusal) = self.refusal.take() {
                     return Err(refusal);
@@ -188,6 +229,7 @@ impl Shared {
                     title,
                     branches,
                     why_team,
+                    asked: _,
                 } = read(call);
                 let plan = Plan {
                     why_team,
@@ -245,6 +287,31 @@ impl Shared {
             })
             .map_err(|error| error.to_string()),
             _ => Err(format!("this hub does not know {method}")),
+        }
+    }
+}
+
+#[test]
+fn a_chat_is_only_in_the_live_terminal_that_it_runs_in() {
+    use crate::mcp_client::{McpClient, program};
+    use agent_hub_client::ClientKind;
+    for address in [TERMINAL, "finished", "other", "no-pid"] {
+        let hub = FakeHub::start(ProjectState::default(), None);
+        let mut command = hub.set_up(program(), None);
+        command.env("HC_TERMINAL_ID", address);
+        let mut client = McpClient::start(command);
+        client.call_tool("list_agents", json!({}));
+        match &hub.calls::<Hello>()[0].client {
+            ClientKind::AgentTools { terminal } => {
+                assert_eq!(address, TERMINAL);
+                assert_eq!(terminal, address);
+            }
+            ClientKind::Assistant { name, directory } => {
+                assert_ne!(address, TERMINAL);
+                assert_eq!(name, "test");
+                assert_eq!(directory, &hub.folder.path().canonicalize().unwrap());
+            }
+            ClientKind::Editor => panic!("no editor"),
         }
     }
 }

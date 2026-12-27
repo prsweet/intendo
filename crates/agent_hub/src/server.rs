@@ -24,6 +24,7 @@ pub enum ClientEvent {
 
 #[derive(Deserialize)]
 pub struct Message {
+    pub chat: Option<agent_hub_client::Chat>,
     pub id: u64,
     pub method: String,
     #[serde(default)]

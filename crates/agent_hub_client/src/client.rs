@@ -44,6 +44,7 @@ impl std::error::Error for Rejected {}
 /// A connection to the hub. Clones share it, and it closes with the last one.
 #[derive(Clone)]
 pub struct HubClient {
+    chat: Option<crate::Chat>,
     connection: Arc<Connection>,
 }
 
@@ -124,6 +125,7 @@ impl HubClient {
             .context("starting a thread for the hub")?;
 
         let client_of_hub = Self {
+            chat: None,
             connection: Arc::new(Connection {
                 writer,
                 next_id: AtomicU64::new(1),
@@ -150,12 +152,18 @@ impl HubClient {
         Ok((client_of_hub, received_events))
     }
 
+    pub fn for_chat(mut self, chat: crate::Chat) -> Self {
+        self.chat = Some(chat);
+        self
+    }
+
     pub async fn call<C: Call>(&self, call: C) -> Result<C::Reply> {
         let id = self.connection.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": C::METHOD,
+            "chat": self.chat,
             "params": call,
         }))
         .with_context(|| format!("writing the message {}", C::METHOD))?;

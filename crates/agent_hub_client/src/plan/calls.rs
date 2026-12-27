@@ -9,6 +9,9 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposePlan {
     pub title: String,
+    /// What the user wrote that led to this, as the caller quotes it.
+    #[serde(default)]
+    pub asked: String,
     #[serde(default)]
     pub why_team: String,
     pub branches: Vec<BranchDraft>,
@@ -19,6 +22,9 @@ pub struct ProposePlan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangePlan {
     pub id: PlanId,
+    /// As in [`ProposePlan`]. Empty if the user did not ask for the change.
+    #[serde(default)]
+    pub asked: String,
     pub why: String,
     pub branches: Vec<BranchDraft>,
 }
@@ -248,6 +254,9 @@ pub struct Remember {
     pub instead_of: Option<String>,
     #[serde(default)]
     pub about: About,
+    /// Whether it holds because the user wants it so.
+    #[serde(default)]
+    pub is_decided: bool,
 }
 
 /// Who has to know a fact, and with that for how long it is kept.

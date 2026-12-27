@@ -2,6 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use agent_files::Memory;
 use agent_hub_client::{History, HistoryAnswer, LiteralChange, LiteralHistory};
 use anyhow::{Context as _, Result, bail};
 use util::command::{Stdio, new_command};
@@ -15,6 +16,7 @@ pub(crate) struct Lookup {
     project: String,
     request: History,
     evidence: Evidence,
+    facts: String,
 }
 
 impl Hub {
@@ -26,8 +28,9 @@ impl Hub {
         request: History,
     ) -> Result<Answer> {
         self.core.allow_history(caller, &request)?;
-        let (project, directory) = self.core.history_place(caller)?;
-        if let Some(reply) = from_plans(&self.core, &project, &request) {
+        let (project, directory, root) = self.core.history_place(caller)?;
+        let facts = super::files::project(&root)?.memory(Memory::Project)?;
+        if let Some(reply) = from_plans(&self.core, &project, &request, &facts) {
             return Ok(Answer::Now(serde_json::to_value(reply)?));
         }
         let inputs = self.inputs.clone();
@@ -39,6 +42,7 @@ impl Hub {
                 project,
                 request,
                 evidence,
+                facts,
             };
             if inputs.send(Input::History(Box::new(lookup))).is_err() {
                 log::debug!("the hub ended while reading history");
@@ -49,9 +53,12 @@ impl Hub {
     }
 
     pub(super) fn answer_history(&self, lookup: Lookup) {
-        let result = self
-            .core
-            .history(&lookup.project, &lookup.request, lookup.evidence);
+        let result = self.core.history(
+            &lookup.project,
+            &lookup.request,
+            lookup.evidence,
+            &lookup.facts,
+        );
         self.reply(
             lookup.client,
             lookup.call,
@@ -60,11 +67,16 @@ impl Hub {
     }
 }
 
-fn from_plans(core: &crate::core::Core, project: &str, request: &History) -> Option<HistoryAnswer> {
+fn from_plans(
+    core: &crate::core::Core,
+    project: &str,
+    request: &History,
+    facts: &str,
+) -> Option<HistoryAnswer> {
     if matches!(request, History::Line { .. }) {
         return None;
     }
-    let reply = core.history(project, request, Evidence::None);
+    let reply = core.history(project, request, Evidence::None, facts);
     if let History::Search { query } = request
         && (reply.entries.is_empty() || !query.chars().any(char::is_alphanumeric))
     {

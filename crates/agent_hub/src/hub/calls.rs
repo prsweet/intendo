@@ -2,8 +2,8 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Role, SaveRunCommand,
-    SendComments, SetBudget, StepDraft, StepKind, Tool, Work,
+    About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Project, Role,
+    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Tool, Work,
 };
 
 use super::*;
@@ -19,6 +19,7 @@ const RULES_HOLD: &str = "These are your rules. They hold from now on, also wher
 impl Hub {
     pub(super) fn call(&mut self, id: ClientId, message: Message, now_ms: u64) -> Result<Answer> {
         let Message {
+            chat,
             id: call,
             method,
             params,
@@ -31,6 +32,25 @@ impl Hub {
             .get(&id)
             .and_then(|client| client.caller.clone())
             .context("the first message has to say who is calling")?;
+        if method == agent_hub_client::ChatTerminals::METHOD {
+            let query = read::<agent_hub_client::ChatTerminals>(params)?;
+            let terminals = self.core.chat_terminals(&caller, &query.program);
+            let current = terminals
+                .iter()
+                .map(|it| it.terminal.clone())
+                .collect::<BTreeSet<_>>();
+            let client = self.clients.get_mut(&id).context("the client is gone")?;
+            client.service = Some(query.program);
+            for address in current.difference(&client.linked) {
+                self.core.tools_connected(address, now_ms);
+            }
+            for address in client.linked.difference(&current) {
+                self.core.tools_disconnected(address, now_ms);
+            }
+            client.linked = current;
+            return now::<agent_hub_client::ChatTerminals>(terminals);
+        }
+        let caller = self.core.caller_of_chat(caller, chat.as_ref());
         if let Ok((_, project)) = self.core.place_of(&caller, None) {
             self.follow_files(project.root());
         }
@@ -191,14 +211,11 @@ impl Hub {
             Tell::METHOD => now::<Tell>(self.core.tell(&caller, read(params)?, now_ms)?),
             Remember::METHOD => {
                 let remember = read::<Remember>(params)?;
-                self.core.remember(&caller, &remember)?;
+                let fact = self.core.remember(&caller, &remember, now_ms)?;
                 let memories = self.core.memories(&caller)?;
                 let root = match &memories {
                     Some(saved) => saved.root.clone(),
-                    None if self.core.adopted_manager(&caller) => {
-                        self.core.place_of(&caller, None)?.1.root().to_owned()
-                    }
-                    None => bail!("only a saved agent remembers"),
+                    None => self.core.place_of(&caller, None)?.1.root().to_owned(),
                 };
                 let memory = match remember.about {
                     About::Branch => None,
@@ -215,18 +232,22 @@ impl Hub {
                     if let Some(quoted) = &remember.instead_of {
                         files.take_back(memory, quoted)?;
                     }
-                    if !remember.fact.trim().is_empty() {
-                        files.remember(memory, &remember.fact)?;
+                    if !fact.is_empty() {
+                        files.remember(memory, &fact)?;
                     }
                 }
                 now::<Remember>(())
             }
             LeadProject::METHOD => {
-                read::<LeadProject>(params)?;
-                let work = match self.core.lead_project(&caller, now_ms)? {
-                    Some(text) => Work { text: text.into() },
-                    None => self.my_work(&caller)?,
-                };
+                let lead = read::<LeadProject>(params)?;
+                let work =
+                    match self
+                        .core
+                        .lead_project(&caller, chat, lead.terminal.as_deref(), now_ms)?
+                    {
+                        Some(text) => Work { text },
+                        None => self.my_work(&caller)?,
+                    };
                 now::<LeadProject>(work)
             }
             MyWork::METHOD => {
@@ -275,6 +296,19 @@ impl Hub {
         Ok(Answer::Later)
     }
 
+    /// What everybody who comes to a project should know, whoever started them.
+    fn known_of(&self, project: &Project) -> Result<Vec<String>> {
+        let facts = files::project(project.root())?.memory(Memory::Project)?;
+        let recent = self.core.recent_work(project.id());
+        let facts = (!facts.trim().is_empty()).then(|| {
+            format!(
+                "What is known about this project. What the user decided holds until they decide \
+                 otherwise:\n{facts}"
+            )
+        });
+        Ok(facts.into_iter().chain(recent).collect())
+    }
+
     fn my_work(&mut self, caller: &Caller) -> Result<Work> {
         let mut parts = self.core.recall(caller)?;
         if self.core.adopted_manager(caller) {
@@ -283,21 +317,7 @@ impl Hub {
             let rules = Role::ProjectManager.instructions();
             parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
             parts.push(files.manager_notes()?);
-            let facts = files.memory(Memory::Project)?;
-            if !facts.is_empty() {
-                parts.push(format!(
-                    "What agents have learned in this project:\n{facts}"
-                ));
-            }
-            parts.push(
-                self.core
-                    .history(
-                        project.id(),
-                        &History::Recent {},
-                        crate::core::history::Evidence::None,
-                    )
-                    .text,
-            );
+            parts.extend(self.known_of(&project)?);
             parts.push("Use `remember` only for project facts. If you do not have tools such as `try_out` now, tell the user to start this CLI again in the same terminal and to resume this conversation. You lead the project all the same.".into());
             parts.retain(|part| !part.trim().is_empty());
         } else if let Some(Memories {
@@ -313,6 +333,12 @@ impl Hub {
             let rules = launch::recalled_rules(&files, &name, role, session.as_deref())?;
             if !rules.trim().is_empty() {
                 parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
+            }
+        } else {
+            let (_, project) = self.core.place_of(caller, None)?;
+            parts.extend(self.known_of(&project)?);
+            if parts.is_empty() {
+                parts.push("Intendo knows nothing about this project yet.".to_owned());
             }
         }
         if parts.is_empty() {
@@ -345,6 +371,7 @@ impl Hub {
         }
         client.caller = Some(caller.clone());
         if let Caller::Agent(address) = &caller {
+            self.core.speaks_for_itself(address);
             self.core.tools_connected(address, now_ms);
         }
         now::<Hello>(welcome)

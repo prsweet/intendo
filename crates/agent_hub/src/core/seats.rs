@@ -30,6 +30,8 @@ pub struct SavedHub {
     /// was made, as an address can be used again.
     #[serde(default)]
     pub(super) adopted: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub(super) chats: BTreeMap<String, super::chats::Link>,
     /// What the user did in each project that its manager has not heard of.
     #[serde(default)]
     pub unheard: BTreeMap<String, Vec<String>>,
@@ -41,6 +43,7 @@ impl SavedHub {
             id,
             managers: BTreeMap::new(),
             adopted: BTreeMap::new(),
+            chats: BTreeMap::new(),
             unheard: BTreeMap::new(),
         }
     }
@@ -173,6 +176,11 @@ impl Core {
         let Some(address) = party.address.clone() else {
             return;
         };
+        if self.hub.managers.get(project) == Some(&address) {
+            // A service reconnected to the same chat. No plan changed hands.
+            self.effects.push(Effect::SaveHub(self.hub.clone()));
+            return;
+        }
         let former = self.hub.managers.insert(project.to_owned(), address);
         self.effects.push(Effect::SaveHub(self.hub.clone()));
         let plans = self
@@ -232,6 +240,9 @@ impl Core {
                 .get(address)
                 .is_some_and(|t| t.record.created_ms == *created)
         });
+        self.hub
+            .chats
+            .retain(|address, _| self.hub.adopted.contains_key(address));
         self.hub
             .managers
             .retain(|_, address| terminals.contains_key(address));

@@ -119,10 +119,16 @@ impl Core {
         let request = self
             .request(id)
             .with_context(|| format!("there is no request {id}"))?;
-        let Caller::Agent(address) = caller else {
-            bail!("only the agent that was asked can reply");
+        let asked = request.to.address.as_deref();
+        let was_asked = match caller {
+            Caller::Agent(address) => asked == Some(address),
+            // It can't say in which terminal it is shown, but only who was asked got the number.
+            Caller::Assistant(cli, _) => {
+                asked.is_some_and(|address| self.may_show(address, &request.project, cli))
+            }
+            Caller::Editor => false,
         };
-        if request.to.address.as_ref() != Some(address) {
+        if !was_asked {
             bail!("request {id} was for {}, not for you", request.to.name);
         }
         match &request.outcome {

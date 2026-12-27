@@ -32,7 +32,8 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
                 "id": {"type": "string", "description": "Job id for full details."}
             }
         }),
-        Tool::MyWork | Tool::ListAgents | Tool::LeadProject => schema_of::<input::Nothing>(choices),
+        Tool::MyWork | Tool::ListAgents => schema_of::<input::Nothing>(choices),
+        Tool::LeadProject => schema_of::<input::LeadProject>(choices),
         Tool::ProposePlan => schema_of::<input::ProposePlan>(choices),
         Tool::ChangePlan => {
             // Each request of an agent carries all of this, and whoever has this tool has
@@ -68,6 +69,7 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
         Tool::Remember if role.is_some_and(Role::is_on_a_branch) => {
             schema_of::<input::RememberOnBranch>(choices)
         }
+        Tool::Remember if role.is_none() => schema_of::<input::RememberForAll>(choices),
         Tool::Remember => schema_of::<input::Remember>(choices),
         Tool::AskAgent => schema_of::<input::AskAgent>(choices),
         Tool::CheckRequest => schema_of::<input::CheckRequest>(choices),
@@ -85,6 +87,10 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         }
         Tool::History => {
             "Project history. Give file and line, query, id, or nothing for recent work."
+        }
+        Tool::MyWork if role.is_none() => {
+            "What the user decided in this project, what was learned about it, and what is going \
+             on. Call it once before you explain, plan or change something here."
         }
         Tool::MyWork => {
             "Your rules, your task, what the user decided, what was learned and what is next, as \

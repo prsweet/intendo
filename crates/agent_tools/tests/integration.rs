@@ -17,12 +17,17 @@ impl IsolatedCore {
     /// Runs a program that behaves like an agent: it reports its status, keeps
     /// what it was given, and does what the first line of a task says.
     fn run_agent(&self, name: &str, cwd: &Path) -> String {
+        self.start_terminal(name, cwd, json!({}))
+    }
+
+    fn start_terminal(&self, name: &str, cwd: &Path, mut environment: serde_json::Value) -> String {
+        environment["RECEIVED"] = json!(self.received_path(name));
         let result = self.rpc_call(
             "terminal.run",
             json!({
                 "argv": ["/bin/sh", self.agent_script()],
                 "name": name,
-                "env": { "RECEIVED": self.received_path(name) },
+                "env": environment,
                 "cwd": cwd,
                 "no_notify": true,
             }),
@@ -37,6 +42,9 @@ impl IsolatedCore {
         let script = r#"
 report() { printf '\033]7501;state=%s\007' "$1"; }
 wait_for() { until [ -e "$RECEIVED.$1" ]; do sleep 0.05; done; }
+if [ -n "$TEST_TOOL_SERVER" ]; then
+    "$TEST_TOOL_SERVER" < "$RECEIVED.in" > "$RECEIVED.out" &
+fi
 report idle
 task=
 while IFS= read -r line; do
@@ -107,28 +115,36 @@ done
     }
 }
 
-fn tools(core: &IsolatedCore, caller_address: Option<&str>, cwd: &Path) -> McpClient {
-    tools_with(core, caller_address, cwd, &[])
-}
-
-fn tools_with(
-    core: &IsolatedCore,
-    caller_address: Option<&str>,
-    cwd: &Path,
-    env: &[(&str, &str)],
-) -> McpClient {
-    let mut command = core.program(cwd);
-    command.envs(env.iter().copied());
-    if let Some(address) = caller_address {
-        command.env("HC_TERMINAL_ID", address);
-    }
-    McpClient::start(command)
-}
-
 fn agent(core: &IsolatedCore, name: &str, cwd: &Path) -> (String, McpClient) {
-    let address = core.run_agent(name, cwd);
-    let tools = tools(core, Some(&address), cwd);
-    (address, tools)
+    agent_with_hold(core, name, cwd, "")
+}
+
+// The server has to be a child of the terminal. Pipes let the test play the CLI.
+#[allow(clippy::disallowed_methods)]
+fn agent_with_hold(core: &IsolatedCore, name: &str, cwd: &Path, hold: &str) -> (String, McpClient) {
+    let input = core.root.join(format!("{name}.received.in"));
+    let output = core.root.join(format!("{name}.received.out"));
+    assert!(
+        std::process::Command::new("mkfifo")
+            .args([&input, &output])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let address = core.start_terminal(
+        name,
+        cwd,
+        json!({
+            "TEST_TOOL_SERVER": mcp_client::PROGRAM,
+            "INTENDO_AGENTS_HOLD_SECONDS": hold,
+            "INTENDO_AGENTS_DIR": core.root.join("hub"),
+            "INTENDO_HOME": core.root.join("home"),
+            "HOME": core.root,
+        }),
+    );
+    let stdin = std::fs::OpenOptions::new().write(true).open(input).unwrap();
+    let stdout = std::fs::File::open(output).unwrap();
+    (address, McpClient::connected(None, stdin, stdout, "test"))
 }
 
 /// The tools once they name `text`. Other things change them too, such as the models
@@ -266,7 +282,7 @@ fn agents_only_know_their_own_project() {
         assert!(orc.call_tool("stop_agent", json!({ "agent": name })).1);
     }
 
-    let mut outsider = tools(&core, None, &core.folder("proj-b"));
+    let mut outsider = McpClient::start(core.program(&core.folder("proj-b")));
     let (list, _) = outsider.call_tool("list_agents", json!({}));
     assert!(list.contains("- other ("), "{list}");
     let ask = json!({ "agent": "other", "task": "do it" });
@@ -280,7 +296,11 @@ fn a_saved_agent_starts_when_it_is_asked() {
     let core = IsolatedCore::start();
     let (_, mut orc) = agent(&core, "orc", &core.folder("proj-a"));
     let tools = orc.call("tools/list", json!({}));
-    assert!(!tools.to_string().contains("reviewer"));
+    assert!(
+        !tools
+            .to_string()
+            .contains("Saved agents, started when asked: reviewer")
+    );
     let command = format!(
         "RECEIVED='{}' exec /bin/sh '{}'",
         core.received_path("reviewer").display(),
@@ -331,9 +351,7 @@ fn an_agent_that_never_reports_is_ready_when_quiet() {
 #[ignore = "needs hc"]
 fn an_answer_that_takes_too_long_comes_as_a_message() {
     let core = IsolatedCore::start();
-    let orc = core.run_agent("orc", &core.folder("proj-a"));
-    let hold = [("INTENDO_AGENTS_HOLD_SECONDS", "1")];
-    let mut orc = tools_with(&core, Some(&orc), &core.folder("proj-a"), &hold);
+    let (_, mut orc) = agent_with_hold(&core, "orc", &core.folder("proj-a"), "1");
     let (_, mut worker) = agent(&core, "worker", &core.folder("proj-a"));
     let ask = json!({ "agent": "worker", "task": "do wait" });
     let (answer, _) = orc.call_tool("ask_agent", ask);

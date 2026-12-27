@@ -58,6 +58,9 @@ impl Core {
         plan.budget.tokens = Some(self.enough_tokens(&plan));
         let mut saved = SavedPlan::new(plan.clone(), project.root().to_owned());
         saved.begun_ms = self.turn_began_ms(caller).unwrap_or(now_ms);
+        if let Some(asked) = What::quoted(&proposal.asked) {
+            saved.keep(now_ms, None, None, asked);
+        }
         self.add_plan(saved);
         self.advance(now_ms);
         Ok(plan)

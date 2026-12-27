@@ -10,6 +10,7 @@ mod begin;
 mod budget;
 mod change;
 mod changed;
+mod chats;
 mod comments;
 mod decisions;
 mod delivery;

@@ -2,9 +2,9 @@
 //! of the compiled program.
 #![allow(clippy::disallowed_methods)]
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
@@ -34,15 +34,19 @@ pub fn program_at(file: &Path) -> Command {
 }
 
 pub struct McpClient {
-    child: Child,
-    stdin: ChildStdin,
+    child: Option<Child>,
+    stdin: Box<dyn Write + Send>,
     replies: Receiver<Value>,
     pub notifications: Vec<Value>,
     next_id: u64,
 }
 
 impl McpClient {
-    pub fn start(mut command: Command) -> Self {
+    pub fn start(command: Command) -> Self {
+        Self::start_named(command, "test")
+    }
+
+    pub fn start_named(mut command: Command, name: &str) -> Self {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -50,6 +54,15 @@ impl McpClient {
         let mut child = command.spawn().expect("spawn intendo-agents");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = child.stdout.take().expect("stdout");
+        Self::connected(Some(child), stdin, stdout, name)
+    }
+
+    pub fn connected(
+        child: Option<Child>,
+        stdin: impl Write + Send + 'static,
+        stdout: impl Read + Send + 'static,
+        name: &str,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -67,7 +80,7 @@ impl McpClient {
 
         let mut client = Self {
             child,
-            stdin,
+            stdin: Box::new(stdin),
             replies: rx,
             notifications: Vec::new(),
             next_id: 1,
@@ -77,7 +90,7 @@ impl McpClient {
             json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": { "name": "test", "version": "1.0" }
+                "clientInfo": { "name": name, "version": "1.0" }
             }),
         );
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
@@ -165,10 +178,11 @@ impl McpClient {
 
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if let Err(err) = self.child.kill() {
+        let Some(child) = &mut self.child else { return };
+        if let Err(err) = child.kill() {
             eprintln!("warning: stopping intendo-agents failed: {err}");
         }
-        if let Err(err) = self.child.wait() {
+        if let Err(err) = child.wait() {
             eprintln!("warning: waiting for intendo-agents failed: {err}");
         }
     }

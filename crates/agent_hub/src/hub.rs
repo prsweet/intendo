@@ -63,6 +63,8 @@ pub enum Input {
 
 struct Client {
     outbox: Outbox,
+    service: Option<String>,
+    linked: BTreeSet<String>,
     /// `None` until it introduced itself.
     caller: Option<Caller>,
     /// The projects it watches, as it knows them.
@@ -277,7 +279,10 @@ impl Hub {
             HcEvent::Removed { address } => {
                 core.terminal_ended(&address, End::Finished, now_ms);
             }
-            HcEvent::Title { .. } | HcEvent::Disconnected => {}
+            HcEvent::Title { address, title } => {
+                core.title_changed(&address, title, now_ms);
+            }
+            HcEvent::Disconnected => {}
         }
     }
 
@@ -286,6 +291,8 @@ impl Hub {
             ClientEvent::Connected(outbox) => {
                 let client = Client {
                     outbox,
+                    service: None,
+                    linked: BTreeSet::new(),
                     caller: None,
                     watched: Vec::new(),
                 };
@@ -295,9 +302,16 @@ impl Hub {
             ClientEvent::Disconnected => {
                 self.waits.retain(|wait| wait.client != id);
                 self.held.retain(|(client, _)| *client != id);
-                let client = self.clients.remove(&id);
-                if let Some(Caller::Agent(address)) = client.and_then(|client| client.caller) {
-                    self.core.tools_disconnected(&address, now_ms);
+                if let Some(client) = self.clients.remove(&id) {
+                    if let Some(program) = client.service {
+                        self.core.service_left(&program, now_ms);
+                    }
+                    if let Some(Caller::Agent(address)) = client.caller {
+                        self.core.tools_disconnected(&address, now_ms);
+                    }
+                    for terminal in client.linked {
+                        self.core.tools_disconnected(&terminal, now_ms);
+                    }
                 }
             }
         }

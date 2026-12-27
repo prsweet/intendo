@@ -100,7 +100,10 @@ impl IsolatedCore {
 
     /// Our program, with this Herdr and a hub of its own.
     pub fn program(&self, directory: &Path) -> Command {
-        let mut command = program();
+        self.in_project(program(), directory)
+    }
+
+    pub fn in_project(&self, mut command: Command, directory: &Path) -> Command {
         command
             .current_dir(directory)
             .env("HOME", &self.root)

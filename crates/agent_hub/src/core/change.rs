@@ -32,6 +32,7 @@ impl Core {
         let by = self.party_of(caller)?;
         let ChangePlan {
             id,
+            asked,
             why,
             mut branches,
         } = change;
@@ -58,6 +59,9 @@ impl Core {
         }
         self.check_branches(&plan.project, &plan.follow(branches.clone()))?;
         self.change_plan_of(id, |_, saved| {
+            if let Some(asked) = What::quoted(&asked) {
+                saved.keep(now_ms, None, None, asked);
+            }
             saved.plan.change = Some(PlanChange {
                 by,
                 why,

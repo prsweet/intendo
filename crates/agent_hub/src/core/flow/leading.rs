@@ -14,7 +14,7 @@ fn request(world: &mut World, caller: &Caller) -> u64 {
     assert!(
         world
             .core
-            .lead_project(caller, world.now_ms)
+            .lead_project(caller, None, None, world.now_ms)
             .unwrap()
             .is_some()
     );
@@ -38,7 +38,7 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     assert!(
         world
             .core
-            .lead_project(&first, world.now_ms)
+            .lead_project(&first, None, None, world.now_ms)
             .unwrap()
             .is_none()
     );
@@ -71,7 +71,10 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
 fn a_refusal_expiry_or_a_different_manager_leaves_the_chat_alone() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, None, None, world.now_ms)
+        .unwrap();
     let second = chat(&mut world, "second");
     let third = chat(&mut world, "third");
     let id = request(&mut world, &second);
@@ -109,9 +112,17 @@ fn a_refusal_expiry_or_a_different_manager_leaves_the_chat_alone() {
 fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
     let (mut world, _) = super::sentences::approved(false, vec![writes("api", None)]);
     let writer = Caller::Agent(world.address_of("pr-1-api"));
-    assert!(world.core.lead_project(&writer, world.now_ms).is_err());
+    assert!(
+        world
+            .core
+            .lead_project(&writer, None, None, world.now_ms)
+            .is_err()
+    );
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, None, None, world.now_ms)
+        .unwrap();
     world
         .core
         .terminal_updated(USER_AGENT, world.now_ms, |r| r.created_ms += 1);
@@ -122,7 +133,10 @@ fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
 fn a_cli_known_only_through_mcp_can_ask_without_being_typed_into() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, None, None, world.now_ms)
+        .unwrap();
     let second = chat(&mut world, "unknown");
     world
         .core
@@ -150,7 +164,10 @@ fn only_the_user_ends_a_chat_that_has_led() {
     world.core.terminal_updated(USER_AGENT, world.now_ms, |r| {
         r.parent = Some("second".into())
     });
-    world.core.lead_project(&first, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, None, None, world.now_ms)
+        .unwrap();
     let name = world.core.terminals[USER_AGENT].party().name;
     assert!(world.core.stop(&second, &name).is_err());
     assert!(!world.core.terminals[USER_AGENT].is_ending);
@@ -158,4 +175,176 @@ fn only_the_user_ends_a_chat_that_has_led() {
     world.core.stop(&Caller::Editor, USER_AGENT).unwrap();
     let ends = |effect: &Effect| matches!(effect, Effect::End(address) if address == USER_AGENT);
     assert!(world.core.effects.iter().any(ends));
+}
+
+fn display(world: &mut World, address: &str, title: &str) {
+    let mut terminal = record(&world.root, address, "idle");
+    terminal.title = title.into();
+    terminal.foreground = Some(Foreground {
+        name: "opencode".into(),
+        ..Foreground::default()
+    });
+    world.core.terminal_changed(terminal, world.now_ms);
+}
+
+fn service() -> Caller {
+    Caller::Assistant("OpenCode".into(), ROOT.into())
+}
+
+fn conversation(name: &str) -> agent_hub_client::Chat {
+    agent_hub_client::Chat {
+        program: "first".into(),
+        conversation: Some(name.into()),
+    }
+}
+
+fn lead(world: &mut World, choice: Option<&str>) -> String {
+    world
+        .core
+        .lead_project(&service(), Some(conversation("one")), choice, world.now_ms)
+        .unwrap()
+        .unwrap()
+}
+
+fn card(world: &mut World, address: &str) -> agent_hub_client::Permission {
+    let project = world.core.project_state(Path::new(ROOT));
+    match &project.agent(address).unwrap().status {
+        AgentStatus::NeedsUser(Need::Permission(permission)) => permission.clone(),
+        status => panic!("wanted the permission card, got {status:?}"),
+    }
+}
+
+#[test]
+fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
+    let mut world = World::new();
+    for (address, title) in [
+        ("other", "Other CLI"),
+        ("owned", "Our start"),
+        ("gone", "Finished"),
+        ("away", "Elsewhere"),
+    ] {
+        display(&mut world, address, title);
+    }
+    world.core.terminal_updated("other", world.now_ms, |r| {
+        r.foreground.as_mut().unwrap().name = "codex".into()
+    });
+    world.core.terminal_updated("owned", world.now_ms, |r| {
+        r.labels
+            .insert(directory::STARTED_BY_LABEL.into(), "editor".into());
+    });
+    world
+        .core
+        .terminal_updated("gone", world.now_ms, |r| r.state = "finished".into());
+    world
+        .core
+        .terminal_updated("away", world.now_ms, |r| r.cwd = "/elsewhere".into());
+    assert!(lead(&mut world, None).contains("resume this conversation"));
+    display(&mut world, "t2", "Cases");
+    display(&mut world, "t3", "Buttons");
+    for choice in [None, Some("owned"), Some("t9")] {
+        let choices = lead(&mut world, choice);
+        assert!(
+            choices.contains("t2  Cases") && choices.contains("t3  Buttons"),
+            "{choices}"
+        );
+        assert_eq!(choices.lines().count(), 3);
+        assert!(world.core.permissions.is_empty());
+    }
+    assert!(lead(&mut world, Some("t2")).contains("confirm in Intendo"));
+    let permission = card(&mut world, "t2");
+    assert!(permission.detail.contains("Cases"));
+    assert_eq!(world.core.seat_of("t2"), None);
+    let no = AnswerPermission {
+        id: permission.id,
+        allow: false,
+    };
+    world
+        .core
+        .answer_permission(&Caller::Editor, no, world.now_ms)
+        .unwrap();
+    assert!(world.core.chat_terminals(&service(), "first").is_empty());
+    assert_eq!(world.core.seat_of("t2"), None);
+}
+
+#[test]
+fn a_single_display_still_needs_a_yes_and_belongs_to_that_chat_alone() {
+    let mut world = World::new();
+    display(&mut world, "t2", "New chat");
+    assert!(lead(&mut world, None).contains("confirm in Intendo"));
+    assert!(card(&mut world, "t2").detail.contains("“New chat”"));
+    // CLIs name a new chat after its first message, which can be this one.
+    world
+        .core
+        .title_changed("t2", "Lead the project".into(), world.now_ms);
+    assert!(card(&mut world, "t2").detail.contains("“Lead the project”"));
+    assert_eq!(world.core.seat_of("t2"), None);
+    allow(&mut world, "t2");
+    world.replace_hub();
+    let identity = |world: &mut World, chat: Option<&agent_hub_client::Chat>| {
+        world.core.caller_of_chat(service(), chat)
+    };
+    assert_eq!(
+        identity(&mut world, Some(&conversation("one"))),
+        Caller::Agent("t2".into())
+    );
+    assert_eq!(identity(&mut world, Some(&conversation("two"))), service());
+    assert_eq!(identity(&mut world, None), service());
+    world
+        .core
+        .terminal_updated("t2", world.now_ms, |r| r.created_ms += 1);
+    assert_eq!(identity(&mut world, Some(&conversation("one"))), service());
+}
+
+fn allow(world: &mut World, address: &str) {
+    let yes = AnswerPermission {
+        id: card(world, address).id,
+        allow: true,
+    };
+    world
+        .core
+        .answer_permission(&Caller::Editor, yes, world.now_ms)
+        .unwrap();
+}
+
+#[test]
+fn a_terminal_with_tools_of_its_own_speaks_for_itself() {
+    let mut world = World::new();
+    display(&mut world, "t2", "Cases");
+    lead(&mut world, None);
+    allow(&mut world, "t2");
+    let chat = conversation("one");
+    let identity = |world: &mut World| world.core.caller_of_chat(service(), Some(&chat));
+    assert_eq!(identity(&mut world), Caller::Agent("t2".into()));
+
+    world.core.speaks_for_itself("t2");
+    world.core.tools_connected("t2", world.now_ms);
+    assert_eq!(identity(&mut world), service());
+    assert!(world.core.adopted_manager(&Caller::Agent("t2".into())));
+    assert!(lead(&mut world, None).contains("resume this conversation"));
+    assert!(lead(&mut world, Some("t2")).contains("resume this conversation"));
+}
+
+#[test]
+fn an_expired_service_cannot_take_the_lead_on_a_late_yes() {
+    let mut world = World::new();
+    display(&mut world, "t2", "Cases");
+    world.core.terminal_updated("t2", world.now_ms, |r| {
+        r.foreground.as_mut().unwrap().name = "codex".into()
+    });
+    let caller = Caller::Assistant("codex-mcp-client".into(), ROOT.into());
+    let chat = conversation("thread");
+    world
+        .core
+        .lead_project(&caller, Some(chat), None, world.now_ms)
+        .unwrap();
+    let id = card(&mut world, "t2").id;
+    world.core.service_left("first", world.now_ms);
+    let yes = AnswerPermission { id, allow: true };
+    assert!(
+        world
+            .core
+            .answer_permission(&Caller::Editor, yes, world.now_ms)
+            .is_err()
+    );
+    assert_eq!(world.core.seat_of("t2"), None);
 }

@@ -22,9 +22,21 @@ pub struct Nothing {}
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
+pub struct LeadProject {
+    /// Only if asked, the address showing this conversation.
+    pub terminal: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
 pub struct ProposePlan {
     /// A few words for the whole plan.
     pub title: String,
+    /// What the user wrote that led to this plan, copied from the conversation and not
+    /// rephrased. Only what matters for why it is done and how. Whoever asks later why
+    /// something is as it is gets this as the words of the user.
+    pub user_asked: String,
     pub branches: Vec<Branch>,
     /// Why these agents, models and efforts, in two or three short sentences for the
     /// user: which work needs a strong model and which does not, what is left out to save
@@ -38,6 +50,10 @@ pub struct ProposePlan {
 pub struct ChangePlan {
     /// The number of the plan.
     pub plan: u64,
+    /// What the user wrote that led to this change, as for `propose_plan`. Left out if
+    /// it was not the user who wanted it.
+    #[serde(default)]
+    pub user_asked: Option<String>,
     /// What is different and why, in a sentence for the user.
     pub why: String,
     /// Only what is new or different. All other branches stay as they are, and so does
@@ -328,6 +344,24 @@ pub struct Remember {
     /// such as a trap in it; `yourself` for you alone, such as how you work here.
     #[schemars(with = "WhoKnows")]
     pub about: Option<About>,
+    /// True if the user decided it. False if you found it out or concluded it.
+    pub decided_by_user: bool,
+}
+
+/// [`Remember`] for a chat of the user's own, which has nothing of itself that is kept.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct RememberForAll {
+    /// One fact in one sentence that makes sense without this conversation. Empty if you
+    /// only take another one back.
+    #[serde(default)]
+    pub fact: String,
+    /// The fact that is not true any more, as you were told it. Never a decision of the
+    /// user, unless they have decided otherwise.
+    pub instead_of: Option<String>,
+    /// True if the user decided it. False if you found it out or concluded it.
+    pub decided_by_user: bool,
 }
 
 /// [`Remember`] for whoever is on a branch.
@@ -348,6 +382,8 @@ pub struct RememberOnBranch {
     /// for you alone, such as how you work here.
     #[schemars(with = "WhoKnowsOnBranch")]
     pub about: Option<About>,
+    /// True if the user decided it. False if you found it out or concluded it.
+    pub decided_by_user: bool,
 }
 
 /// [`About`] in a schema, without what the caller can't choose.

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use agent_hub_client::{AnswerPermission, AskPermission, Need, Permission, Permitted, Seat, Tool};
 use anyhow::{Context as _, Result, bail};
 
+use super::chats::Link;
 use super::delivery::BEGIN_LIMIT_MS;
 use super::terminals::Activity;
 use super::{Answer, Caller, Core, Effect, Ticket};
@@ -25,23 +26,30 @@ pub(super) struct Asked {
 
 #[derive(PartialEq, Eq)]
 struct Transfer {
+    link: Option<Link>,
     project: String,
     created: u64,
     previous: Option<(String, u64)>,
 }
 
 impl Core {
-    fn transfer(&self, address: &str) -> Result<Transfer> {
+    fn transfer(&self, address: &str, link: Option<Link>) -> Result<Transfer> {
         self.require_herdr()?;
         let terminal = self.terminals.get(address).context("this chat is gone")?;
         let project = terminal
             .project
             .clone()
             .context("open this chat in a local project")?;
+        if link
+            .as_ref()
+            .is_some_and(|link| !self.may_show(address, &link.project, &link.cli))
+        {
+            bail!("This terminal no longer shows that CLI in this project.");
+        }
         if !terminal.is_live()
             || terminal.is_ending
-            || !self.has_tools(address)
-            || self.role_of(address).is_some()
+            || (link.is_none() && !self.has_tools(address))
+            || (self.role_of(address).is_some() && !self.was_adopted(address))
             || self.labelled_seat(terminal).is_some()
         {
             bail!("Only your own running chat can take the lead.");
@@ -59,6 +67,7 @@ impl Core {
             .get(&project)
             .and_then(|old| Some((old.clone(), self.terminals.get(old)?.record.created_ms)));
         Ok(Transfer {
+            link,
             project,
             created: terminal.record.created_ms,
             previous,
@@ -71,6 +80,10 @@ impl Core {
             .get(address)
             .context("this chat is gone")?
             .party();
+        if let Some(link) = transfer.link {
+            self.hub.chats.retain(|_, old| old.chat != link.chat);
+            self.hub.chats.insert(address.to_owned(), link);
+        }
         self.hub
             .adopted
             .insert(address.to_owned(), transfer.created);
@@ -78,38 +91,59 @@ impl Core {
         Ok(())
     }
 
-    pub fn lead_project(&mut self, caller: &Caller, now_ms: u64) -> Result<Option<&'static str>> {
-        let Caller::Agent(address) = caller else {
-            bail!("Open this chat in an Intendo terminal.")
+    pub(crate) fn lead_project(
+        &mut self,
+        caller: &Caller,
+        chat: Option<agent_hub_client::Chat>,
+        choice: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Option<String>> {
+        self.require_herdr()?;
+        let (address, link) = match caller {
+            Caller::Agent(address) => {
+                if choice.is_some_and(|chosen| chosen != address) {
+                    bail!(
+                        "This chat is in {address}. It cannot take the lead from another terminal."
+                    );
+                }
+                if self.adopted_manager(caller) {
+                    return Ok(None);
+                }
+                (address.clone(), None)
+            }
+            Caller::Assistant(name, _) => {
+                let (_, project) = self.place_of(caller, None)?;
+                let link = Link {
+                    chat: chat.context("Ask again with the current Intendo tools.")?,
+                    project: project.id().into(),
+                    cli: name.clone(),
+                };
+                match self.choose_chat(&link, choice) {
+                    Ok(address) => (address, Some(link)),
+                    Err(directions) => return Ok(Some(directions)),
+                }
+            }
+            Caller::Editor => bail!("Ask in the chat that should lead."),
         };
-        if self.adopted_manager(caller) {
-            return Ok(None);
-        }
-        let transfer = self.transfer(address)?;
-        let Some((previous, _)) = &transfer.previous else {
-            self.adopt(address, transfer)?;
+        let transfer = self.transfer(&address, link)?;
+        if transfer.previous.is_none() && transfer.link.is_none() {
+            self.adopt(&address, transfer)?;
             self.advance(now_ms);
             return Ok(None);
-        };
+        }
+        let background = transfer.link.is_some();
         if !self.permissions.values().any(|asked| {
-            asked.address == *address
+            asked.address == address
                 && asked.transfer.as_ref() == Some(&transfer)
                 && asked.until_ms > now_ms
         }) {
             let id = self.next_ticket().0;
-            let name = self.terminals.get(previous).map(|it| it.party().name);
-            let name = name.unwrap_or_else(|| previous.clone());
-            let becomes = match self.was_adopted(previous) {
-                true => "It stays open as a chat of yours.",
-                false => "It is closed then.",
-            };
-            let detail = format!("{name} leads the project now. {becomes} The plans go on.");
             self.permissions.insert(
                 id,
                 Asked {
-                    address: address.clone(),
+                    address,
                     tool: Tool::LeadProject.name().into(),
-                    detail,
+                    detail: String::new(),
                     until_ms: now_ms.saturating_add(300_000),
                     was_blocked: false,
                     transfer: Some(transfer),
@@ -117,9 +151,47 @@ impl Core {
             );
             self.advance(now_ms);
         }
-        Ok(Some(
-            "You do not lead yet. Ask the user to confirm in Intendo within five minutes. After approval call `my_work`. If it is missing, the user has to start this CLI again in the same terminal and resume this conversation.",
-        ))
+        let again = if background {
+            "If the CLI service restarts, ask to lead again."
+        } else {
+            "If it is missing, the user has to start this CLI again in the same terminal and resume this conversation."
+        };
+        Ok(Some(format!(
+            "You do not lead yet. Ask the user to confirm in Intendo within five minutes. After approval call `my_work`. {again}"
+        )))
+    }
+
+    pub(super) fn is_asked_to_lead(&self, address: &str) -> bool {
+        self.permissions
+            .values()
+            .any(|asked| asked.address == address && asked.transfer.is_some())
+    }
+
+    /// In words as it is now: a new chat gets its title while the user reads this.
+    fn describe(&self, address: &str, transfer: &Transfer) -> String {
+        let mut parts = Vec::new();
+        if transfer.link.is_some()
+            && let Some(terminal) = self.terminals.get(address)
+        {
+            parts.push(format!(
+                "Allow the chat shown in {address} “{}” to lead?",
+                terminal.chat_title()
+            ));
+        }
+        if let Some((previous, _)) = &transfer.previous
+            && previous != address
+        {
+            let name = self.terminals.get(previous).map(|it| it.party().name);
+            let name = name.unwrap_or_else(|| previous.clone());
+            let becomes = match self.was_adopted(previous) {
+                true => "It stays open as a chat of yours.",
+                false => "It is closed then.",
+            };
+            parts.push(format!(
+                "{name} leads the project now. {becomes} The plans go on."
+            ));
+        }
+        parts.join(" ")
     }
 
     pub fn ask_permission(
@@ -161,7 +233,11 @@ impl Core {
         if let Some(transfer) = asked.transfer {
             if answer.allow {
                 if now_ms >= asked.until_ms
-                    || self.transfer(&asked.address).as_ref().ok() != Some(&transfer)
+                    || self
+                        .transfer(&asked.address, transfer.link.clone())
+                        .as_ref()
+                        .ok()
+                        != Some(&transfer)
                 {
                     self.advance(now_ms);
                     bail!("The request expired or the chats changed. Ask again in the chat.");
@@ -231,6 +307,18 @@ impl Core {
         }
     }
 
+    pub(crate) fn service_left(&mut self, program: &str, now_ms: u64) {
+        // A late yes must not displace the manager for a service that ended.
+        self.permissions.retain(|_, asked| {
+            asked
+                .transfer
+                .as_ref()
+                .and_then(|it| it.link.as_ref())
+                .is_none_or(|link| link.chat.program != program)
+        });
+        self.advance(now_ms);
+    }
+
     /// What an agent needs the user for, the most pressing first.
     pub(super) fn need_of(&mut self, address: &str, now_ms: u64) -> Option<Need> {
         let permission = self
@@ -241,7 +329,10 @@ impl Core {
             return Some(Need::Permission(Permission {
                 id: *id,
                 tool: asked.tool.clone(),
-                detail: asked.detail.clone(),
+                detail: match &asked.transfer {
+                    Some(transfer) => self.describe(address, transfer),
+                    None => asked.detail.clone(),
+                },
             }));
         }
         let terminal = self.terminals.get(address)?;

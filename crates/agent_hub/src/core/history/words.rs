@@ -8,7 +8,7 @@ pub(super) fn clip(text: &str, limit: usize) -> String {
     util::truncate_and_trailoff(text, limit)
 }
 
-fn day(at_ms: u64) -> String {
+pub(in crate::core) fn day(at_ms: u64) -> String {
     in_utc(at_ms, "%Y-%m-%d")
 }
 
@@ -54,6 +54,41 @@ pub(super) fn tokens(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|s| s.len() > 2)
         .map(str::to_lowercase)
+        .collect()
+}
+
+/// The facts about the project that have to do with the question, what the user decided
+/// first. The reason for something is often no part of the job that did it.
+pub(super) fn known(facts: &str, query: Option<&str>, about: &str) -> Vec<String> {
+    // Short words are in every text.
+    let telling = |text: &str| {
+        let words = tokens(text).into_iter();
+        words
+            .filter(|word| word.chars().count() > 3)
+            .collect::<BTreeSet<_>>()
+    };
+    let about = telling(about);
+    let query = query.map(str::to_lowercase);
+    let asked = query.as_deref().map(tokens).unwrap_or_default();
+    let mut found = facts
+        .lines()
+        .map(|line| line.trim().trim_start_matches("- "))
+        .filter(|fact| {
+            let words = telling(fact);
+            let shared = words.intersection(&about).count();
+            let is_asked = query
+                .as_ref()
+                .is_some_and(|query| fact.to_lowercase().contains(query))
+                || (!asked.is_empty() && asked.is_subset(&tokens(fact)));
+            is_asked || (shared >= 2 && shared * 3 >= words.len())
+        })
+        .collect::<Vec<_>>();
+    // The later one counts if two of them differ.
+    found.reverse();
+    found.sort_by_key(|fact| !agent_files::is_decided(fact));
+    let found = found.into_iter().take(2);
+    found
+        .map(|fact| format!("Known in this project: {}", clip(fact, 220)))
         .collect()
 }
 
@@ -228,6 +263,7 @@ impl Job<'_> {
 
     fn evidence(&self, lines: &mut Vec<String>, hint: &str, full: bool, origin: Option<&str>) {
         let said = |m: &&Moment| matches!(m.what, What::Said { .. });
+        let quoted = |m: &&Moment| matches!(m.what, What::Quoted { .. });
         if full {
             let moments = self.moments();
             lines.extend(moments.map(|m| format!("{} · {}", minute(m.at_ms), describe(m))));
@@ -240,11 +276,13 @@ impl Job<'_> {
             });
             if let Some(m) = matching.or_else(|| latest().find(said)) {
                 lines.push(clip(&describe(m), 140));
+            } else if let Some(m) = latest().find(quoted) {
+                lines.push(clip(&describe(m), 260));
             } else if self.moments().any(|m| said(&m)) {
                 lines.push("Earlier notes are about a different task. Use id to see them.".into());
             }
         }
-        if !self.moments().any(|m| said(&m)) {
+        if !self.moments().any(|m| said(&m) || quoted(&m)) {
             lines.push("User's words unknown.".into());
         }
         let check = self.moments().rev().find_map(|m| match &m.what {
@@ -303,6 +341,7 @@ fn describe(m: &Moment) -> String {
             };
             format!("{scope} · User said{place}: {text:?}")
         }
+        What::Quoted { text } => format!("The user asked, as quoted by the planner: {text:?}"),
         What::Passed { check, commit } => format!("Check passed on {commit}: {check}"),
         What::Merged { commit: None, .. } => "Nothing new to merge.".into(),
         What::Merged {

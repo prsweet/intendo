@@ -52,6 +52,7 @@ calls! {
     "work.remember" => Remember, ();
     "work.mine" => MyWork, Work;
     "project.lead" => LeadProject, Work;
+    "project.terminals" => ChatTerminals, Vec<ChatTerminal>;
     "user.news" => HearUser, Vec<String>;
     "permission.ask" => AskPermission, Permitted;
     "permission.answer" => AnswerPermission, ();
@@ -71,7 +72,27 @@ pub struct MyWork {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LeadProject {}
+pub struct LeadProject {
+    pub terminal: Option<String>,
+}
+
+/// Passed by the tool server, never part of the arguments the model fills in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chat {
+    pub program: String,
+    pub conversation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTerminals {
+    pub program: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTerminal {
+    pub conversation: Option<String>,
+    pub terminal: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {

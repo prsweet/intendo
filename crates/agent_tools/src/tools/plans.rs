@@ -24,6 +24,7 @@ impl Tools {
         problems.check()?;
         let plan = self.hub.call(ProposePlan {
             title: input.title,
+            asked: input.user_asked,
             why_team: input.why_this_team,
             branches,
         })?;
@@ -73,6 +74,7 @@ impl Tools {
         problems.check()?;
         let plan = self.hub.call(ChangePlan {
             id,
+            asked: input.user_asked.unwrap_or_default(),
             why: input.why,
             branches,
         })?;
@@ -247,6 +249,7 @@ impl Tools {
         fact: String,
         instead_of: Option<String>,
         about: Option<About>,
+        is_decided: bool,
     ) -> Result<String> {
         let about = about.unwrap_or_default();
         let is_only_taken_back = fact.trim().is_empty();
@@ -254,6 +257,7 @@ impl Tools {
             fact,
             instead_of,
             about,
+            is_decided,
         })?;
         Ok(match about {
             _ if is_only_taken_back => "Nobody who starts from now on is told that any more.",

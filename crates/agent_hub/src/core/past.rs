@@ -1,8 +1,9 @@
 //! What is kept of a plan for whoever asks about it when everybody who worked on it is gone:
 //! what the user said and decided, and which check passed on which commit.
 //!
-//! Only what the user typed in Intendo counts as said by the user. How an agent understood it
-//! is in the plan and in the answers, and is never written down here as if it were the same.
+//! Only what the user typed in Intendo counts as said by the user. What they typed in a chat is
+//! only known as the agent quotes it, and says so. How an agent understood it is in the plan and
+//! in the answers, and is never written down here as if it were the same.
 
 use agent_hub_client::{BranchId, Comment, Decision, StepId};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,10 @@ pub(super) enum What {
         text: String,
         /// The lines or the screen that it is about.
         about: Option<String>,
+    },
+    /// By the user in a chat, as whoever planned it quotes them.
+    Quoted {
+        text: String,
     },
     /// The plan, or a change to it.
     Approved,
@@ -56,7 +61,15 @@ pub(super) enum What {
     },
 }
 
+/// Enough for what the user wants, and not for a file that they pasted with it.
+const QUOTE_LENGTH: usize = 2_000;
+
 impl What {
+    pub(super) fn quoted(text: &str) -> Option<Self> {
+        let text = util::truncate_and_trailoff(text.trim(), QUOTE_LENGTH);
+        (!text.is_empty()).then_some(Self::Quoted { text })
+    }
+
     pub(super) fn said(text: &str) -> Self {
         Self::Said {
             text: text.trim().to_owned(),

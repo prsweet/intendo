@@ -219,6 +219,28 @@ fn a_task_is_typed_once_and_answered_with_the_reply_tool() {
 }
 
 #[test]
+fn a_chat_that_a_service_answers_for_can_reply_too() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let service = |cli: &str| Caller::Assistant(cli.into(), PROJECT.into());
+    let first = world.ask("t1", "worker", "First").unwrap();
+    let reply = |world: &mut World, cli: &str, id| {
+        world
+            .core
+            .reply(&service(cli), id, "Done", world.now_ms)
+            .is_ok()
+    };
+    assert!(!reply(&mut world, "claude-code", first));
+    world.reply("t2", first, "Done").unwrap();
+
+    world.core.tools_disconnected("t2", world.now_ms);
+    let second = world.ask("t1", "worker", "Second").unwrap();
+    assert!(!reply(&mut world, "OpenCode", second));
+    assert!(reply(&mut world, "claude-code", second));
+    let text = "Done".to_owned();
+    assert_eq!(world.outcome(second), Outcome::Answered { text });
+}
+
+#[test]
 fn a_busy_agent_gets_one_task_after_the_other() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
     world.works("t2");

@@ -128,7 +128,7 @@ fn branch(value: Value) -> Value {
 }
 
 fn plan_of(branches: Value) -> Value {
-    json!({ "title": "Work", "why_this_team": "It is small", "branches": branches })
+    json!({ "title": "Work", "user_asked": "Do it", "why_this_team": "It is small", "branches": branches })
 }
 
 /// The problems that a plan is refused with.
@@ -226,7 +226,7 @@ fn a_plan_becomes_what_the_hub_takes() {
 #[test]
 fn small_mistakes_that_can_only_mean_one_thing_are_put_right() {
     let sloppy = propose(json!({
-        "title": "Work",
+        "title": "Work", "user_asked": "Do it",
         "why_this_team": "It is small",
         // One branch instead of a list, and written as text.
         "branches": branch(json!({
