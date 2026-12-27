@@ -1,6 +1,6 @@
 # Plan
 
-As of 26 December 2026.
+As of 27 December 2026.
 
 ## Done
 
@@ -58,14 +58,46 @@ As of 26 December 2026.
 
 ## Next, in this order
 
-Proposed, not promised. Each one is discussed before it is built.
+Decided on 27 December 2026 after measuring a real branch: one writer and four corrections of how the
+result looked. All numbers are tokens weighted by price. The work took 1.38M, the corrections 1.41M, because each went
+through the project manager to a new agent that read the project again. The first agent read 505,000
+characters before its first change, and none of the five ever saw what it had made.
 
-1. **Any CLI in real plans.** OpenCode and Codex are done. Next Antigravity in a whole plan, then Copilot,
-   which takes tools for one start, and Grok if it does too.
-2. **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large
-   ones.
-3. **Tidying up the repository.** The points under "Before it is given to others", and what the app still
-   carries of Zed's shared editing and calls.
+One goal at a time. Each has a picture or a trial before it is built, and it is done when the user has used it.
+
+1. **Go through a branch, edit it, comment on it.** A branch opens in the editor, with its changes marked.
+   Comments are collected and sent together, each to the agent that wrote those lines, without a manager in
+   between. The project manager is only told. A comment can also be about the running program, with a picture of it.
+   - Who wrote a line is what git says about the commit of its step. Line numbers are not stored, as they are wrong
+     after the next change. If git can't say, the last one to change the file gets it, and the user can choose another.
+     For a picture, the words in it are looked for in what the branch changed. If they aren't there, the user chooses.
+   - Missing for that: every commit of a step that came back, not only the last, and which conversation it was.
+   - Who goes on is chosen by what it costs: the same conversation while that is small, otherwise a new agent
+     with the comments, the lines, that change and the user's decisions. The whole task only if the goal is another one.
+   - The user edits once the branch is ready. That is a commit of its own, and the checks run again. Today an edit
+     that is not committed is left out of the merge without a word.
+   - *Done when* a small correction takes less than 100k.
+2. **Agents that see what they made.** An agent runs the program and gets its screen as text, or as a picture
+   where the look matters. *Done when* an agent finds a fault in the look before the user does.
+3. **A map of the code**, as a tool of ours for every CLI: a function, who calls it and its tests, within a size
+   that the agent names. Tried by hand first, on the branch that was measured: the same task with and without a map, and
+   again only if the results are close. *Done when* that task takes less than 900k and all tests pass.
+4. **Memory that notices when it is wrong.** A fact about the code names the files that it is from, and is checked
+   again when they change. A decision of the user stays until the user decides otherwise. *Done when* the fact that
+   was wrong in the measured project would have been found.
+5. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
+   manager with `lead_project`. Then the rule that no settings of a CLI are changed is another one: one entry, only
+   after a yes, removed with one click.
+
+## Later
+
+- **What happens, as events**, and routines that start by them. Taken out of the five above once several of them need the
+  same, not built ahead of them.
+- **Any CLI in real plans.** OpenCode and Codex are done. Antigravity in a whole plan, then Copilot, which takes
+  tools for one start, and Grok if it does too.
+- **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large ones.
+- **Tidying up the repository.** The points under "Before it is given to others", and what the app still
+  carries of Zed's shared editing and calls.
 
 ## Known limits
 
@@ -101,12 +133,6 @@ Proposed, not promised. Each one is discussed before it is built.
 - Read what each company allows for its agent inside another app, and ask where it is not clear.
 - See the tests run on GitHub. They are written (`.github/workflows/intendo-tests.yml`) and start with the
   first push.
-
-## Looked at and left out
-
-- **A tool that looks up code** (where something is defined and used). Agents search first and read only the lines
-  they need: in jobs as short as a step, reading and searching is 8 to 14% of the tokens. A tool for it needs a
-  parser for each language and could save a small part of that.
 
 ## Not now
 
