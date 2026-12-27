@@ -2,7 +2,7 @@
 //! be in HEAD, and the answer to an earlier attempt may describe different code.
 
 use agent_hub_client::{
-    Branch, FoundBy, History, HistoryAnswer, HistoryEntry, LiteralHistory, Step, Tool,
+    Branch, FoundBy, History, HistoryAnswer, HistoryEntry, LiteralHistory, Step, StepKind, Tool,
 };
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
@@ -157,6 +157,7 @@ fn answer<'a>(
                         matches.push((job, FoundBy::Commit));
                     } else if !subject.is_empty()
                         && job.step.draft.title == *subject
+                        && matches!(job.step.draft.kind, StepKind::Write { .. })
                         && (job.report().is_some() || job.step.commit().is_some())
                     {
                         candidates.push((job, FoundBy::Subject));

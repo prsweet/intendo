@@ -46,8 +46,8 @@ pub(super) enum What {
         /// Whether the checks of the branch passed on exactly what this resulted in.
         is_checked: bool,
     },
-    /// The step got a different task under the same name, or is gone. What was said about it
-    /// before is about another one.
+    /// The step is another one under the same id now, or is gone. What was said about it
+    /// before is not about the new one.
     Replaced,
     /// This command ended without an error on exactly the files of this commit.
     Passed {

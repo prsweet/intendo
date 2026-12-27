@@ -26,6 +26,10 @@ pub struct SavedHub {
     pub id: String,
     /// The address of the project manager of each project.
     pub managers: BTreeMap<String, String>,
+    /// The chats of the user's own that lead a project or have led one, with when their terminal
+    /// was made, as an address can be used again.
+    #[serde(default)]
+    pub(super) adopted: BTreeMap<String, u64>,
     /// What the user did in each project that its manager has not heard of.
     #[serde(default)]
     pub unheard: BTreeMap<String, Vec<String>>,
@@ -36,6 +40,7 @@ impl SavedHub {
         Self {
             id,
             managers: BTreeMap::new(),
+            adopted: BTreeMap::new(),
             unheard: BTreeMap::new(),
         }
     }
@@ -58,7 +63,12 @@ impl Core {
     /// Where an agent sits. What its labels say is not enough, as anybody can write
     /// those: what is saved has to say so too.
     pub(super) fn seat_of(&self, address: &str) -> Option<Seat> {
-        let seat = self.labelled_seat(self.terminals.get(address)?)?;
+        let terminal = self.terminals.get(address)?;
+        if self.was_adopted(address) {
+            let manager = self.hub.managers.get(terminal.project.as_ref()?)?;
+            return (manager == address).then_some(Seat::ProjectManager);
+        }
+        let seat = self.labelled_seat(terminal)?;
         let sits_there = match plan_of(&seat) {
             Some(plan) => self.plans.get(&plan)?.address_in(&seat) == Some(address),
             None => self.hub.managers.values().any(|manager| manager == address),
@@ -98,13 +108,17 @@ impl Core {
     }
 
     /// The user may do everything that is not an agent's own.
-    pub(super) fn allow(&self, caller: &Caller, tool: Tool) -> Result<()> {
+    pub(crate) fn allow(&self, caller: &Caller, tool: Tool) -> Result<()> {
         let role = match caller {
             Caller::Editor => return Ok(()),
             Caller::Agent(address) => self.role_of(address),
             Caller::Assistant(..) => None,
         };
-        let tools = role.map_or(OWN_TOOLS, Role::tools);
+        let tools = if self.adopted_manager(caller) {
+            agent_hub_client::adopted_tools()
+        } else {
+            role.map_or(OWN_TOOLS, Role::tools)
+        };
         if tools.contains(&tool) {
             return Ok(());
         }
@@ -211,12 +225,17 @@ impl Core {
             let end = ends.get(address.as_str()).copied();
             self.leave_seat(&address, end.unwrap_or(End::Finished));
         }
-        let managers = self.hub.managers.len();
+        let managers = self.hub.managers.len() + self.hub.adopted.len();
         let terminals = &self.terminals;
+        self.hub.adopted.retain(|address, created| {
+            terminals
+                .get(address)
+                .is_some_and(|t| t.record.created_ms == *created)
+        });
         self.hub
             .managers
             .retain(|_, address| terminals.contains_key(address));
-        if self.hub.managers.len() != managers {
+        if self.hub.managers.len() + self.hub.adopted.len() != managers {
             self.effects.push(Effect::SaveHub(self.hub.clone()));
         }
     }
@@ -235,11 +254,32 @@ impl Core {
             .map(|(address, _)| address.clone())
             .collect::<Vec<_>>();
         for address in unseated {
-            if let Some(terminal) = self.terminals.get_mut(&address) {
+            if self.end_terminal(&address)
+                && let Some(terminal) = self.terminals.get_mut(&address)
+            {
                 terminal.is_ending = true;
-                self.effects.push(Effect::End(address));
             }
         }
+    }
+
+    pub(super) fn was_adopted(&self, address: &str) -> bool {
+        self.terminals.get(address).is_some_and(|terminal| {
+            self.hub.adopted.get(address) == Some(&terminal.record.created_ms)
+        })
+    }
+
+    pub(crate) fn adopted_manager(&self, caller: &Caller) -> bool {
+        matches!(caller, Caller::Agent(address) if self.was_adopted(address) && self.seat_of(address) == Some(Seat::ProjectManager))
+    }
+
+    /// Whatever Intendo ends by itself or for an agent goes through here. A chat that the user
+    /// brought along is theirs, whoever leads now. Says whether it is ended.
+    pub(super) fn end_terminal(&mut self, address: &str) -> bool {
+        if self.was_adopted(address) {
+            return false;
+        }
+        self.effects.push(Effect::End(address.to_owned()));
+        true
     }
 
     /// Whether Herdr shows it already, but has not said yet that it is started.

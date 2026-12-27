@@ -184,10 +184,10 @@ impl Step {
         self.draft == *draft || (self.state.can_change_hands() && by_another == *draft)
     }
 
-    /// Whether the same is to be done, no matter by whom and after what.
-    pub fn has_the_task_of(&self, draft: &StepDraft) -> bool {
-        let its = &self.draft;
-        (&its.title, &its.task, &its.kind) == (&draft.title, &draft.task, &draft.kind)
+    /// Whether it is still the same step, or another one under its id. A task is often written
+    /// anew because of what the user said about the step, and keeps its title.
+    pub fn is_still(&self, draft: &StepDraft) -> bool {
+        self.draft.title == draft.title || self.draft.task == draft.task
     }
 
     /// Work goes on after it has failed.

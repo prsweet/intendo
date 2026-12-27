@@ -37,6 +37,11 @@ shows agents asks it.
 
 ## Who may do what
 
+A chat of the user's own can take the seat of the project manager with `lead_project`, at once if it is empty, and with the
+user's answer in the window if it is not (`core/permissions.rs`). It is written down as adopted (`SavedHub::adopted`), and
+`Core::end_terminal` never ends such a chat, whoever leads now. Its tools change while it runs, so what a CLI is told only
+once, at the start, has those of a project manager in it too.
+
 An agent's **seat** says where it is in the tree: project manager, branch manager of a branch,
 employee of a step, or none if it is the user's own. The hub knows it from the terminal that a call
 comes from and checks it on every call. The tools that an agent is offered follow from its `Role`,

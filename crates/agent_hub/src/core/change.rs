@@ -339,7 +339,7 @@ impl Core {
         for old in &branch.steps {
             let step_id = &old.draft.id;
             let new = steps.iter().find(|it| it.draft.id == *step_id);
-            if new.is_none_or(|new| !old.has_the_task_of(&new.draft)) {
+            if new.is_none_or(|new| !old.is_still(&new.draft)) {
                 saved.keep(now_ms, Some(id), Some(step_id), What::Replaced);
             }
             let is_kept =

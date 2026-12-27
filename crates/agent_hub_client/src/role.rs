@@ -50,6 +50,7 @@ pub enum Tool {
     /// What the hub keeps for the caller. The one way to get it back in every CLI,
     /// whatever became of the conversation.
     MyWork,
+    LeadProject,
     History,
     ListAgents,
     ProposePlan,
@@ -73,6 +74,7 @@ pub enum Tool {
 
 /// For an agent of the user's own that is not a saved one.
 pub const OWN_TOOLS: &[Tool] = &[
+    Tool::LeadProject,
     Tool::History,
     Tool::ListAgents,
     Tool::AskAgent,
@@ -84,6 +86,18 @@ pub const OWN_TOOLS: &[Tool] = &[
     Tool::ChangePlan,
     Tool::CheckPlan,
 ];
+
+/// An existing chat can still answer requests it took before it began to lead.
+pub fn adopted_tools() -> &'static [Tool] {
+    static TOOLS: std::sync::LazyLock<Vec<Tool>> = std::sync::LazyLock::new(|| {
+        let manager = Role::ProjectManager.tools();
+        let extra = OWN_TOOLS
+            .iter()
+            .filter(|tool| **tool != Tool::LeadProject && !manager.contains(tool));
+        manager.iter().chain(extra).copied().collect()
+    });
+    &TOOLS
+}
 
 impl Role {
     pub const ALL: [Self; 8] = [
@@ -227,8 +241,9 @@ impl Role {
 }
 
 impl Tool {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::MyWork,
+        Self::LeadProject,
         Self::History,
         Self::ListAgents,
         Self::ProposePlan,
@@ -253,6 +268,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::MyWork => "my_work",
+            Self::LeadProject => "lead_project",
             Self::History => "history",
             Self::ListAgents => "list_agents",
             Self::ProposePlan => "propose_plan",
@@ -295,6 +311,18 @@ mod tests {
         }
         assert_eq!(Role::from_id("boss"), None);
         assert_eq!(Tool::from_name("delete_everything"), None);
+    }
+
+    #[test]
+    fn only_an_unassigned_chat_can_offer_to_lead() {
+        assert!(OWN_TOOLS.contains(&Tool::LeadProject));
+        assert!(!adopted_tools().contains(&Tool::LeadProject));
+        for role in Role::ALL {
+            assert!(!role.tools().contains(&Tool::LeadProject));
+        }
+        for tool in OWN_TOOLS.iter().chain(Role::ProjectManager.tools()) {
+            assert!(*tool == Tool::LeadProject || adopted_tools().contains(tool));
+        }
     }
 
     #[test]

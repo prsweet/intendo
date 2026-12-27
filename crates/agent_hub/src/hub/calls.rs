@@ -2,8 +2,8 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, BranchScreen, ChooseAgent, HearUser, History, MyWork, SaveRunCommand, SendComments,
-    SetBudget, StepDraft, StepKind, Work,
+    About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Role, SaveRunCommand,
+    SendComments, SetBudget, StepDraft, StepKind, Tool, Work,
 };
 
 use super::*;
@@ -193,14 +193,25 @@ impl Hub {
                 let remember = read::<Remember>(params)?;
                 self.core.remember(&caller, &remember)?;
                 let memories = self.core.memories(&caller)?;
-                let memories = memories.context("only a saved agent remembers")?;
+                let root = match &memories {
+                    Some(saved) => saved.root.clone(),
+                    None if self.core.adopted_manager(&caller) => {
+                        self.core.place_of(&caller, None)?.1.root().to_owned()
+                    }
+                    None => bail!("only a saved agent remembers"),
+                };
                 let memory = match remember.about {
                     About::Branch => None,
                     About::Project => Some(Memory::Project),
-                    About::Yourself => Some(Memory::Agent(&memories.name)),
+                    About::Yourself => {
+                        let saved = memories
+                            .as_ref()
+                            .context("This chat has no private memory. Keep only project facts.")?;
+                        Some(Memory::Agent(&saved.name))
+                    }
                 };
                 if let Some(memory) = memory {
-                    let files = files::project(&memories.root)?;
+                    let files = files::project(&root)?;
                     if let Some(quoted) = &remember.instead_of {
                         files.take_back(memory, quoted)?;
                     }
@@ -210,30 +221,18 @@ impl Hub {
                 }
                 now::<Remember>(())
             }
+            LeadProject::METHOD => {
+                read::<LeadProject>(params)?;
+                let work = match self.core.lead_project(&caller, now_ms)? {
+                    Some(text) => Work { text: text.into() },
+                    None => self.my_work(&caller)?,
+                };
+                now::<LeadProject>(work)
+            }
             MyWork::METHOD => {
                 read::<MyWork>(params)?;
-                let mut parts = self.core.recall(&caller)?;
-                if let Some(Memories {
-                    root,
-                    name,
-                    role,
-                    start,
-                }) = self.core.memories(&caller)?
-                {
-                    let directory = self.location.directory();
-                    let session = start.map(|start| launch::session(directory, start));
-                    let files = files::project(&root)?;
-                    let rules = launch::recalled_rules(&files, &name, role, session.as_deref())?;
-                    if !rules.trim().is_empty() {
-                        parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
-                    }
-                }
-                if parts.is_empty() {
-                    parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());
-                }
-                now::<MyWork>(Work {
-                    text: parts.join("\n\n"),
-                })
+                self.core.allow(&caller, Tool::MyWork)?;
+                now::<MyWork>(self.my_work(&caller)?)
             }
             AskPermission::METHOD => {
                 let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;
@@ -274,6 +273,54 @@ impl Hub {
     fn later(&mut self, ticket: Ticket, client: ClientId, call: u64) -> Result<Answer> {
         self.awaited.insert(ticket, (client, call));
         Ok(Answer::Later)
+    }
+
+    fn my_work(&mut self, caller: &Caller) -> Result<Work> {
+        let mut parts = self.core.recall(caller)?;
+        if self.core.adopted_manager(caller) {
+            let (_, project) = self.core.place_of(caller, None)?;
+            let files = files::project(project.root())?;
+            let rules = Role::ProjectManager.instructions();
+            parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
+            parts.push(files.manager_notes()?);
+            let facts = files.memory(Memory::Project)?;
+            if !facts.is_empty() {
+                parts.push(format!(
+                    "What agents have learned in this project:\n{facts}"
+                ));
+            }
+            parts.push(
+                self.core
+                    .history(
+                        project.id(),
+                        &History::Recent {},
+                        crate::core::history::Evidence::None,
+                    )
+                    .text,
+            );
+            parts.push("Use `remember` only for project facts. If you do not have tools such as `try_out` now, tell the user to start this CLI again in the same terminal and to resume this conversation. You lead the project all the same.".into());
+            parts.retain(|part| !part.trim().is_empty());
+        } else if let Some(Memories {
+            root,
+            name,
+            role,
+            start,
+        }) = self.core.memories(caller)?
+        {
+            let directory = self.location.directory();
+            let session = start.map(|start| launch::session(directory, start));
+            let files = files::project(&root)?;
+            let rules = launch::recalled_rules(&files, &name, role, session.as_deref())?;
+            if !rules.trim().is_empty() {
+                parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
+            }
+        }
+        if parts.is_empty() {
+            parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());
+        }
+        Ok(Work {
+            text: parts.join("\n\n"),
+        })
     }
 
     fn hello(&mut self, id: ClientId, hello: Hello, now_ms: u64) -> Result<Answer> {

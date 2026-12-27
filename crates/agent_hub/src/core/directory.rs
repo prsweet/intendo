@@ -34,7 +34,8 @@ impl Core {
         self.agents()
             .filter(|terminal| {
                 let role = self.role_of(&terminal.record.address);
-                role.is_none_or(|role| role.may_change_files() && !role.has_a_copy())
+                self.was_adopted(&terminal.record.address)
+                    || role.is_none_or(|role| role.may_change_files() && !role.has_a_copy())
             })
             .filter_map(|terminal| {
                 Some(Worker {
@@ -51,9 +52,13 @@ impl Core {
     }
 
     fn agents(&self) -> impl Iterator<Item = &Terminal> {
-        self.terminals
-            .values()
-            .filter(|terminal| terminal.is_agent())
+        self.terminals.values().filter(|terminal| {
+            terminal.is_agent()
+                || (terminal.is_live()
+                    && !terminal.is_ending
+                    && self.has_tools(&terminal.record.address)
+                    && (terminal.need.is_some() || self.was_adopted(&terminal.record.address)))
+        })
     }
 
     pub(super) fn agents_in(&self, project: &Project) -> Vec<Agent> {

@@ -45,8 +45,13 @@ impl Core {
         let led = led.map(|plan| format!("plan {}, \"{}\"", plan.id, plan.title));
         let led = led.collect::<Vec<_>>();
         if !led.is_empty() {
+            let action = if self.adopted_manager(caller) {
+                "now lead"
+            } else {
+                "proposed"
+            };
             parts.push(format!(
-                "You proposed {}. Call `check_plan` to see how far it is and what is next.",
+                "You {action} {}. Call `check_plan` to see how far it is and what is next.",
                 led.join(", and ")
             ));
         }

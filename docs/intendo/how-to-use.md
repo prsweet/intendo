@@ -122,6 +122,12 @@ entry to its settings, and Enter once more takes it out. What you have there alr
 Every chat that you open after that can look up what was done in a project and why, ask your other agents, and propose a plan. A
 chat that is open already has to be opened again. The first time it uses one of the tools it may ask you.
 
+**An old chat as the project manager:** open a terminal in your project in Intendo, resume the chat there, and tell it: "Lead
+this project." It gets the rules, the plans and the project memory, and goes on with what it knows from your conversation. If
+another project manager is there, Intendo asks you first. A chat that you brought along is never closed by Intendo, also when
+somebody else leads later. Intendo can't keep it from changing files as it does with its own project managers, it is only told
+not to.
+
 ## Agents, teams and notes of your own
 
 **Save an agent:** **…** → **New agent…**. Give it a name, what it is for, what it runs on, and its

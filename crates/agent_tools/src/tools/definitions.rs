@@ -32,7 +32,7 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
                 "id": {"type": "string", "description": "Job id for full details."}
             }
         }),
-        Tool::MyWork | Tool::ListAgents => schema_of::<input::Nothing>(choices),
+        Tool::MyWork | Tool::ListAgents | Tool::LeadProject => schema_of::<input::Nothing>(choices),
         Tool::ProposePlan => schema_of::<input::ProposePlan>(choices),
         Tool::ChangePlan => {
             // Each request of an agent carries all of this, and whoever has this tool has
@@ -80,6 +80,9 @@ fn schema(tool: Tool, role: Option<Role>, choices: &Choices) -> Value {
 fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String {
     let leads_branch = role == Some(Role::BranchManager);
     let text = match tool {
+        Tool::LeadProject => {
+            "Take the lead of this project only when the user's own words in this chat explicitly ask you to."
+        }
         Tool::History => {
             "Project history. Give file and line, query, id, or nothing for recent work."
         }

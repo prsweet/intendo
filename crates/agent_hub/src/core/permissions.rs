@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use agent_hub_client::{AnswerPermission, AskPermission, Need, Permission, Permitted, Seat};
-use anyhow::{Result, bail};
+use agent_hub_client::{AnswerPermission, AskPermission, Need, Permission, Permitted, Seat, Tool};
+use anyhow::{Context as _, Result, bail};
 
 use super::delivery::BEGIN_LIMIT_MS;
 use super::terminals::Activity;
@@ -20,9 +20,108 @@ pub(super) struct Asked {
     detail: String,
     until_ms: u64,
     was_blocked: bool,
+    transfer: Option<Transfer>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Transfer {
+    project: String,
+    created: u64,
+    previous: Option<(String, u64)>,
 }
 
 impl Core {
+    fn transfer(&self, address: &str) -> Result<Transfer> {
+        self.require_herdr()?;
+        let terminal = self.terminals.get(address).context("this chat is gone")?;
+        let project = terminal
+            .project
+            .clone()
+            .context("open this chat in a local project")?;
+        if !terminal.is_live()
+            || terminal.is_ending
+            || !self.has_tools(address)
+            || self.role_of(address).is_some()
+            || self.labelled_seat(terminal).is_some()
+        {
+            bail!("Only your own running chat can take the lead.");
+        }
+        if self.starting.values().any(|start| {
+            start.is_wanted
+                && start.project.as_ref() == Some(&project)
+                && start.seat == Some(Seat::ProjectManager)
+        }) {
+            bail!("A project manager is starting. Wait for it and ask again.");
+        }
+        let previous = self
+            .hub
+            .managers
+            .get(&project)
+            .and_then(|old| Some((old.clone(), self.terminals.get(old)?.record.created_ms)));
+        Ok(Transfer {
+            project,
+            created: terminal.record.created_ms,
+            previous,
+        })
+    }
+
+    fn adopt(&mut self, address: &str, transfer: Transfer) -> Result<()> {
+        let party = self
+            .terminals
+            .get(address)
+            .context("this chat is gone")?
+            .party();
+        self.hub
+            .adopted
+            .insert(address.to_owned(), transfer.created);
+        self.take_seat(&transfer.project, Seat::ProjectManager, party, false);
+        Ok(())
+    }
+
+    pub fn lead_project(&mut self, caller: &Caller, now_ms: u64) -> Result<Option<&'static str>> {
+        let Caller::Agent(address) = caller else {
+            bail!("Open this chat in an Intendo terminal.")
+        };
+        if self.adopted_manager(caller) {
+            return Ok(None);
+        }
+        let transfer = self.transfer(address)?;
+        let Some((previous, _)) = &transfer.previous else {
+            self.adopt(address, transfer)?;
+            self.advance(now_ms);
+            return Ok(None);
+        };
+        if !self.permissions.values().any(|asked| {
+            asked.address == *address
+                && asked.transfer.as_ref() == Some(&transfer)
+                && asked.until_ms > now_ms
+        }) {
+            let id = self.next_ticket().0;
+            let name = self.terminals.get(previous).map(|it| it.party().name);
+            let name = name.unwrap_or_else(|| previous.clone());
+            let becomes = match self.was_adopted(previous) {
+                true => "It stays open as a chat of yours.",
+                false => "It is closed then.",
+            };
+            let detail = format!("{name} leads the project now. {becomes} The plans go on.");
+            self.permissions.insert(
+                id,
+                Asked {
+                    address: address.clone(),
+                    tool: Tool::LeadProject.name().into(),
+                    detail,
+                    until_ms: now_ms.saturating_add(300_000),
+                    was_blocked: false,
+                    transfer: Some(transfer),
+                },
+            );
+            self.advance(now_ms);
+        }
+        Ok(Some(
+            "You do not lead yet. Ask the user to confirm in Intendo within five minutes. After approval call `my_work`. If it is missing, the user has to start this CLI again in the same terminal and resume this conversation.",
+        ))
+    }
+
     pub fn ask_permission(
         &mut self,
         caller: &Caller,
@@ -39,6 +138,7 @@ impl Core {
             detail: ask.detail,
             until_ms: now_ms.saturating_add(ask.seconds.saturating_mul(1_000)),
             was_blocked: false,
+            transfer: None,
         };
         self.permissions.insert(ticket.0, asked);
         self.advance(now_ms);
@@ -54,18 +154,39 @@ impl Core {
         if *caller != Caller::Editor {
             bail!("only the user can allow that");
         }
-        if !self.permissions.contains_key(&answer.id) {
-            bail!("nothing waits for that answer any more");
+        let asked = self
+            .permissions
+            .remove(&answer.id)
+            .context("nothing waits for that answer any more")?;
+        if let Some(transfer) = asked.transfer {
+            if answer.allow {
+                if now_ms >= asked.until_ms
+                    || self.transfer(&asked.address).as_ref().ok() != Some(&transfer)
+                {
+                    self.advance(now_ms);
+                    bail!("The request expired or the chats changed. Ask again in the chat.");
+                }
+                self.adopt(&asked.address, transfer)?;
+            }
+        } else {
+            self.permitted(answer.id, Some(answer.allow));
         }
-        self.end_permission(answer.id, Some(answer.allow));
         self.advance(now_ms);
         Ok(())
     }
 
-    fn end_permission(&mut self, id: u64, allowed: Option<bool>) {
-        if self.permissions.remove(&id).is_some() {
-            let answer = Answer::Permitted(Permitted { allowed });
-            self.effects.push(Effect::Answer(Ticket(id), Ok(answer)));
+    fn permitted(&mut self, id: u64, allowed: Option<bool>) {
+        let answer = Answer::Permitted(Permitted { allowed });
+        self.effects.push(Effect::Answer(Ticket(id), Ok(answer)));
+    }
+
+    fn withdraw_permission(&mut self, id: u64) {
+        if self
+            .permissions
+            .remove(&id)
+            .is_some_and(|asked| asked.transfer.is_none())
+        {
+            self.permitted(id, None);
         }
     }
 
@@ -75,7 +196,8 @@ impl Core {
         for (id, asked) in &self.permissions {
             let activity = self.terminals.get(&asked.address).map(|it| it.activity());
             // The user answered in the terminal.
-            let went_on = asked.was_blocked
+            let went_on = asked.transfer.is_none()
+                && asked.was_blocked
                 && matches!(activity, Some(Activity::Working | Activity::Stopped));
             if now_ms >= asked.until_ms || went_on {
                 over.push(*id);
@@ -84,7 +206,7 @@ impl Core {
             }
         }
         for id in over {
-            self.end_permission(id, None);
+            self.withdraw_permission(id);
         }
         for (id, is_blocked) in blocked {
             if let Some(asked) = self.permissions.get_mut(&id) {
@@ -105,7 +227,7 @@ impl Core {
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         for id in gone {
-            self.end_permission(id, None);
+            self.withdraw_permission(id);
         }
     }
 

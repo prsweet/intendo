@@ -268,7 +268,15 @@ impl Core {
         if !is_allowed {
             bail!("only whoever started {} may stop it", party.name);
         }
-        self.effects.push(Effect::End(address));
+        if *caller == Caller::Editor {
+            // The user's own click also ends a chat that nobody else may end.
+            self.effects.push(Effect::End(address));
+        } else if !self.end_terminal(&address) {
+            bail!(
+                "{} is a chat of the user's own. Only the user can end it.",
+                party.name
+            );
+        }
         if *caller == Caller::Editor
             && let Some(project) = project
         {

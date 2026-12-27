@@ -237,6 +237,7 @@ impl Server {
         let connected = tools.hub().start({
             let tools = tools.clone();
             move |project| {
+                tools.update_role(project);
                 let current = tools.definitions(project);
                 let mut listed = lock(&listed);
                 if listed.as_ref().is_some_and(|listed| *listed != current) {
@@ -325,7 +326,9 @@ impl Server {
         call: Call,
     ) -> Result<Value, Value> {
         let tools = self.initialized()?;
-        if name != agent_hub_client::Tool::Look.name() {
+        if name != agent_hub_client::Tool::Look.name()
+            && name != agent_hub_client::Tool::LeadProject.name()
+        {
             self.connect(tools);
         }
         let output = tools

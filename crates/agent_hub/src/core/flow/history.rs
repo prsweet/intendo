@@ -265,6 +265,7 @@ fn a_reused_step_id_is_not_proof_that_an_old_check_ran_on_the_new_job() {
         .comments(plan, vec![comment("api", "Make the old menu green")])
         .unwrap();
     let mut step = writes("api", None);
+    step.title = "Invoices".into();
     step.task = "Print an invoice".into();
     world.change(plan, vec![branch("pr-1", false, vec![step])]);
     world.approve(plan);
@@ -297,7 +298,10 @@ fn what_was_said_before_a_change_still_counts_for_a_step_that_stayed_the_same() 
         .comments(plan, vec![comment("api", "Use green here")])
         .unwrap();
     world.finish("pr-1-api", "Green.", None).unwrap();
-    let steps = vec![writes("api", None), writes("docs", None)];
+    // The manager writes it anew after that comment, with another check, and it is still that step.
+    let mut same = writes("api", Some("cargo test"));
+    same.task = "Do it in green".into();
+    let steps = vec![same, writes("docs", None)];
     world.change(plan, vec![branch("pr-1", false, steps)]);
     world.approve(plan);
     let answer = world.core.history(
@@ -308,4 +312,27 @@ fn what_was_said_before_a_change_still_counts_for_a_step_that_stayed_the_same() 
         Evidence::None,
     );
     assert!(answer.text.contains("Use green here"), "{}", answer.text);
+}
+
+#[test]
+fn a_review_with_the_title_of_a_commit_has_not_written_it() {
+    let mut review = reviews("review", "api");
+    review.title = "Add a label".into();
+    let (mut world, plan) = approved(false, vec![writes("api", None), review]);
+    world.finish("pr-1-api", "Blue.", None).unwrap();
+    world
+        .finish("pr-1-review", "Fine.", Some(Verdict::Good))
+        .unwrap();
+    let project = &world.core.plan(plan).unwrap().project;
+    let request = History::Line {
+        file: "a".into(),
+        line: 1,
+    };
+    let evidence = Evidence::Line {
+        commit: "abc123".into(),
+        subject: "Add a label".into(),
+        text: "blue".into(),
+    };
+    let answer = world.core.history(project, &request, evidence);
+    assert!(answer.entries.is_empty(), "{}", answer.text);
 }

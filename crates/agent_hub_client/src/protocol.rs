@@ -51,6 +51,7 @@ calls! {
     "work.tell" => Tell, Party;
     "work.remember" => Remember, ();
     "work.mine" => MyWork, Work;
+    "project.lead" => LeadProject, Work;
     "user.news" => HearUser, Vec<String>;
     "permission.ask" => AskPermission, Permitted;
     "permission.answer" => AnswerPermission, ();
@@ -67,6 +68,10 @@ pub struct HearUser {}
 /// Everything that the caller has to know: its rules, its task, and what came after it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MyWork {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadProject {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {

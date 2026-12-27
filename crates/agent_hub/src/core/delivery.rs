@@ -55,14 +55,17 @@ impl Core {
             self.end_old_permissions(now_ms);
             self.advance_plans(now_ms);
             for address in self.terminals.keys().cloned().collect::<Vec<_>>() {
-                if self.is_gone(&address, now_ms) {
+                // A CLI we do not recognise can ask through MCP. A connection
+                // alone is never evidence that it is safe to type into a terminal.
+                if !self.is_gone(&address, now_ms) {
+                    self.notice_beginning(&address);
+                    self.notice_answer(&address);
+                    self.judge(&address, now_ms);
+                    self.notice_error(&address);
+                    self.deliver(&address, now_ms);
+                } else if !self.has_tools(&address) {
                     continue;
                 }
-                self.notice_beginning(&address);
-                self.notice_answer(&address);
-                self.judge(&address, now_ms);
-                self.notice_error(&address);
-                self.deliver(&address, now_ms);
                 let need = self.need_of(&address, now_ms);
                 if let Some(terminal) = self.terminals.get_mut(&address) {
                     terminal.need = need;

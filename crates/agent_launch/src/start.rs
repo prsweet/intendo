@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{FOLDER_VARIABLE, LOCK_VARIABLE, ROLE_VARIABLE, Role, Tool};
+use agent_hub_client::{FOLDER_VARIABLE, LOCK_VARIABLE, ROLE_VARIABLE, Role, Tool, adopted_tools};
 use anyhow::{Context as _, Result, bail};
 
 use crate::cli::Guard;
@@ -201,7 +201,15 @@ pub(crate) fn environment(assignment: &Assignment) -> BTreeMap<String, String> {
 }
 
 pub(crate) fn tool_names(role: Option<Role>) -> impl Iterator<Item = &'static str> {
-    lock::tools_for(role).iter().map(|tool| tool.name())
+    let tools = lock::tools_for(role);
+    // A chat of the user's own can lead the project later. Codex and the permissions of the
+    // others are told only once, at the start.
+    let later = match role {
+        Some(_) => &[],
+        None => adopted_tools(),
+    };
+    let later = later.iter().filter(|tool| !tools.contains(tool));
+    tools.iter().chain(later).map(|tool| tool.name())
 }
 
 /// The line that runs our program as the hook of `cli`, in words for a shell.

@@ -1,4 +1,4 @@
-use agent_hub_client::{Agent, AgentStatus, Branch, Merging, Need};
+use agent_hub_client::{Agent, AgentStatus, Branch, Merging, Need, Tool};
 
 /// How far the merge of a branch is, if the user asked for one.
 pub fn merging_in_words(branch: &Branch) -> Option<String> {
@@ -22,6 +22,9 @@ pub fn need_in_words(agent: &Agent) -> Option<String> {
     };
     Some(match need {
         Need::Screen => "asks something".into(),
+        Need::Permission(permission) if permission.tool == Tool::LeadProject.name() => {
+            "wants to lead the project".into()
+        }
         Need::Permission(permission) => format!("wants to use {}", permission.tool),
         Need::Answer { question } => format!("asks: {question}"),
         Need::Unfinished => "stopped without handing in its work".into(),
