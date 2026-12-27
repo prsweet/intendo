@@ -12,9 +12,10 @@ use anyhow::{Context as _, Result, bail};
 use hc_client::TerminalRecord;
 
 use super::delivery::Message;
+use super::directory::{self, Starter};
 use super::news::{News, Told};
 use super::terminals::Startup;
-use super::{Answer, Caller, Core, Effect, Ticket, directory, seats};
+use super::{Answer, Caller, Core, Effect, Ticket, seats};
 
 const RETRY_MS: u64 = 1_000;
 
@@ -260,10 +261,9 @@ impl Core {
         let project = terminal.project.clone();
         let is_allowed = match caller {
             Caller::Editor => true,
-            Caller::Agent(caller) => terminal.record.parent.as_ref() == Some(caller),
-            Caller::Assistant { name, .. } => {
-                terminal.record.labels.get(directory::STARTED_BY_LABEL) == Some(name)
-            }
+            // It can start one with Herdr alone too.
+            Caller::Agent(address) => terminal.record.parent.as_ref() == Some(address),
+            Caller::Assistant { .. } => Starter::of(&terminal.record) == Some(caller.into()),
         };
         if !is_allowed {
             bail!("only whoever started {} may stop it", party.name);
@@ -367,17 +367,12 @@ impl Core {
     }
 
     fn launch(&mut self, caller: &Caller, mut launch: Launch, starting: Starting) -> Ticket {
-        let started_by = match caller {
-            Caller::Agent(address) => {
-                launch.parent = Some(address.clone());
-                address.as_str()
-            }
-            Caller::Assistant { name, .. } => name,
-            Caller::Editor => directory::STARTED_BY_USER,
-        };
+        if let Caller::Agent(address) = caller {
+            launch.parent = Some(address.clone());
+        }
         let ticket = self.next_ticket();
         let labels = &mut launch.labels;
-        labels.insert(directory::STARTED_BY_LABEL.into(), started_by.to_owned());
+        labels.extend([Starter::from(caller).label()]);
         if let Some(name) = &starting.saved_as {
             labels.insert(directory::SAVED_AS_LABEL.into(), name.clone());
         }

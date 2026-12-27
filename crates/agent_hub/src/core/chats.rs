@@ -4,8 +4,9 @@ use agent_hub_client::{Chat, ChatTerminal, Party};
 use agent_launch::is_same_name;
 use serde::{Deserialize, Serialize};
 
+use super::directory::{self, Starter};
 use super::terminals::Terminal;
-use super::{Caller, Core, Effect, SavedPlan, directory, seats};
+use super::{Caller, Core, Effect, SavedPlan, seats};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Link {
@@ -17,11 +18,10 @@ pub(super) struct Link {
 impl Terminal {
     pub(super) fn shows(&self, project: &str, name: &str) -> bool {
         let name = name.strip_suffix("-mcp-client").unwrap_or(name);
-        let started_by = self.record.labels.get(directory::STARTED_BY_LABEL);
         self.project.as_deref() == Some(project)
             && self.record.state == "live"
             && !self.is_ending
-            && started_by.is_none_or(|by| by == directory::STARTED_BY_USER)
+            && Starter::of(&self.record).is_none_or(|by| by == Starter::User)
             && ![
                 directory::SAVED_AS_LABEL,
                 seats::HUB_LABEL,

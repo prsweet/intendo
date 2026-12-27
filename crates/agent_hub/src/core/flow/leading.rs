@@ -1,6 +1,7 @@
 use agent_hub_client::{AnswerPermission, Need, Seat, Tool};
 
 use super::*;
+use crate::core::directory::Starter;
 use crate::core::seats::SESSION_LABEL;
 
 fn chat(world: &mut World, address: &str) -> Caller {
@@ -230,8 +231,8 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
         r.foreground.as_mut().unwrap().name = "codex".into()
     });
     world.core.terminal_updated("owned", world.now_ms, |r| {
-        r.labels
-            .insert(directory::STARTED_BY_LABEL.into(), "t1".into());
+        r.parent = Some("t1".into());
+        r.labels.extend([Starter::Agent("t1".into()).label()]);
     });
     world
         .core
@@ -244,8 +245,7 @@ fn a_service_may_only_choose_a_live_free_display_of_its_cli_in_its_project() {
     display(&mut world, "t3", "Buttons");
     // The user chose a CLI in the app, left it and started another chat there.
     world.core.terminal_updated("t3", world.now_ms, |r| {
-        let by_user = directory::STARTED_BY_USER.to_owned();
-        r.labels.insert(directory::STARTED_BY_LABEL.into(), by_user);
+        r.labels.extend([Starter::User.label()]);
         r.labels.insert(SESSION_LABEL.into(), "7".into());
     });
     for choice in [None, Some("owned"), Some("t9")] {

@@ -3,17 +3,62 @@
 use agent_files::{AgentFile, Program};
 use agent_hub_client::{Agent, AgentStatus, Need, Project, SavedAgent};
 use agent_launch::is_same_name;
+use hc_client::TerminalRecord;
 
-use super::Core;
 use super::terminals::{Activity, StopReport, Terminal};
+use super::{Caller, Core};
 
 /// Names the saved agent that a terminal was started from.
 pub const SAVED_AS_LABEL: &str = "intendo.agent";
-/// Marks what the hub started, with who asked for it.
-pub const STARTED_BY_LABEL: &str = "intendo.started-by";
-pub const STARTED_BY_USER: &str = "editor";
+/// Marks what the hub started, see [`Starter`].
+const STARTED_BY_LABEL: &str = "intendo.started-by";
+const USER: &str = "editor";
+const ASSISTANT: &str = "chat:";
 
 const MAX_PURPOSE_CHARS: usize = 200;
+
+/// Who asked the hub to start a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Starter {
+    User,
+    /// By its address.
+    Agent(String),
+    /// A chat outside of our terminals, by the name of its CLI.
+    Assistant(String),
+}
+
+impl Starter {
+    /// `None` if the hub did not start it.
+    pub(super) fn of(record: &TerminalRecord) -> Option<Self> {
+        let by = record.labels.get(STARTED_BY_LABEL)?;
+        Some(match by.strip_prefix(ASSISTANT) {
+            Some(name) => Self::Assistant(name.to_owned()),
+            None if by == USER => Self::User,
+            None if Some(by) == record.parent.as_ref() => Self::Agent(by.clone()),
+            // An older hub wrote only the name.
+            None => Self::Assistant(by.clone()),
+        })
+    }
+
+    pub(super) fn label(&self) -> (String, String) {
+        let by = match self {
+            Self::User => USER.to_owned(),
+            Self::Agent(address) => address.clone(),
+            Self::Assistant(name) => format!("{ASSISTANT}{name}"),
+        };
+        (STARTED_BY_LABEL.to_owned(), by)
+    }
+}
+
+impl From<&Caller> for Starter {
+    fn from(caller: &Caller) -> Self {
+        match caller {
+            Caller::Editor => Self::User,
+            Caller::Agent(address) => Self::Agent(address.clone()),
+            Caller::Assistant { name, .. } => Self::Assistant(name.clone()),
+        }
+    }
+}
 
 /// An agent and the folder in which it may be changing files that others get.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,4 +266,37 @@ fn purpose_of(agent: &AgentFile) -> Option<String> {
         .filter(|part| !part.is_empty() && !is_same_name(&agent.name, part))
         .collect::<Vec<_>>();
     (!parts.is_empty()).then(|| util::truncate_and_trailoff(&parts.join(". "), MAX_PURPOSE_CHARS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_started_a_program_is_known_again_by_its_labels() {
+        let started = |by: Option<String>, parent: Option<&str>| {
+            let mut record = TerminalRecord {
+                parent: parent.map(str::to_owned),
+                ..TerminalRecord::default()
+            };
+            let label = by.map(|by| (STARTED_BY_LABEL.to_owned(), by));
+            record.labels.extend(label);
+            Starter::of(&record)
+        };
+        let agent = Starter::Agent("t1".into());
+        // Nobody takes a chat that calls itself so for the user.
+        let assistant = Starter::Assistant(USER.into());
+        for (starter, parent) in [
+            (Starter::User, None),
+            (agent, Some("t1")),
+            (assistant, None),
+        ] {
+            let (_, by) = starter.label();
+            assert_eq!(started(Some(by), parent), Some(starter));
+        }
+        assert_eq!(started(None, Some("t1")), None);
+        // As an older hub wrote it.
+        let codex = Starter::Assistant("codex".into());
+        assert_eq!(started(Some("codex".into()), None), Some(codex));
+    }
 }

@@ -7,9 +7,10 @@ use agent_hub_client::{Need, Outcome, Party, RequestId};
 use agent_launch::AgentCli;
 use hc_client::TerminalRecord;
 
+use super::Core;
 use super::delivery::{BEGIN_LIMIT_MS, Message, TOOLS_GRACE_MS};
+use super::directory::Starter;
 use super::news::Told;
-use super::{Core, directory};
 
 /// A program that was started and has not been given anything yet.
 #[derive(Clone, Debug)]
@@ -143,7 +144,7 @@ impl Terminal {
             && !self.is_ending
             && (self.record.status.is_some()
                 || self.startup.is_some()
-                || self.record.labels.contains_key(directory::STARTED_BY_LABEL)
+                || Starter::of(&self.record).is_some()
                 || self.cli().is_some())
     }
 
