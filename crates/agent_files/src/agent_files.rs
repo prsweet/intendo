@@ -43,7 +43,7 @@ use serde::Deserialize;
 use crate::disk::file_name;
 
 pub use crate::herdr_templates::herdr_templates;
-pub use crate::notes::{decided, is_decided, meant_by, undecided};
+pub use crate::notes::{Fact, meant_by};
 
 /// Moves the whole folder, for tests and for running a second set of agents.
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
@@ -290,24 +290,19 @@ impl ProjectFiles {
 
     /// One fact on one line. A fact that is there already is not added again, but it can
     /// become a decision of the user.
-    pub fn remember(&self, of: Memory, fact: &str) -> Result<()> {
-        let fact = notes::one_line(fact);
-        if fact.is_empty() {
+    pub fn remember(&self, of: Memory, fact: &Fact) -> Result<()> {
+        if fact.text.is_empty() {
             bail!("there is nothing to remember in it");
         }
         let path = self.memory_path(of)?;
         project::claim(&self.folder, &self.root)?;
-        let mut memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let words = notes::undecided(&fact);
-        let known = memory.lines().map(notes::fact_on);
-        let known = known.filter(|known| notes::undecided(known) == words);
-        if let Some(known) = known.max_by_key(|known| notes::is_decided(known)) {
-            if notes::is_decided(known) || !notes::is_decided(&fact) {
-                return Ok(());
-            }
-            let lines = memory.split_inclusive('\n');
-            memory = lines.filter(|line| notes::fact_on(line) != words).collect();
+        let memory = disk::read_if_there(&path)?.unwrap_or_default();
+        if !fact.is_new_to(memory.lines()) {
+            return Ok(());
         }
+        let kept = memory.split_inclusive('\n');
+        let kept = kept.filter(|line| Fact::on(line).text != fact.text);
+        let mut memory = kept.collect::<String>();
         if !memory.is_empty() && !memory.ends_with('\n') {
             memory.push('\n');
         }
@@ -319,10 +314,10 @@ impl ProjectFiles {
     pub fn take_back(&self, of: Memory, quoted: &str) -> Result<()> {
         let path = self.memory_path(of)?;
         let facts = notes::read(&path)?;
-        let former = notes::meant_by(quoted, facts.lines().map(notes::fact_on))?;
+        let former = notes::meant_by(quoted, facts.lines())?;
         let memory = disk::read_if_there(&path)?.unwrap_or_default();
         let kept = memory.split_inclusive('\n');
-        let kept = kept.filter(|line| notes::fact_on(line) != former);
+        let kept = kept.filter(|line| line.trim_end() != former.trim_end());
         disk::write(&path, &kept.collect::<String>())
     }
 

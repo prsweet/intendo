@@ -298,7 +298,7 @@ pub fn clear_sessions(directory: &Path, in_use: &BTreeSet<Ticket>) {
 
 #[cfg(test)]
 mod tests {
-    use agent_files::Home;
+    use agent_files::{Fact, Home};
 
     use super::*;
 
@@ -330,9 +330,11 @@ mod tests {
             }
             assert_eq!(recall(Some(session.as_path())), "My rules\n\n- A fact");
         }
-        files.remember(Memory::Project, "Use just").unwrap();
         files
-            .remember(Memory::Agent("somebody-else"), "Private")
+            .remember(Memory::Project, &Fact::found_out("Use just"))
+            .unwrap();
+        files
+            .remember(Memory::Agent("somebody-else"), &Fact::found_out("Private"))
             .unwrap();
         let facts = recall(None);
         assert!(facts.contains("Use just"));

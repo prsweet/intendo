@@ -43,7 +43,10 @@ impl Place {
     fn kept_as(&self, root: &Path) -> String {
         let files = self.files(root);
         files
-            .remember(Memory::Agent("reviewer"), "Tests are slow")
+            .remember(
+                Memory::Agent("reviewer"),
+                &Fact::found_out("Tests are slow"),
+            )
             .unwrap();
         name_of(files.folder())
     }
@@ -378,7 +381,11 @@ fn a_name_can_not_leave_its_folder_or_differ_only_in_capitals() {
         assert!(files.save_agent(&named(name), false).is_err());
         assert_eq!(files.agent(name).unwrap(), None);
         assert_eq!(files.agent_path(name).unwrap(), None);
-        assert!(files.remember(Memory::Agent(name), "x").is_err());
+        assert!(
+            files
+                .remember(Memory::Agent(name), &Fact::found_out("x"))
+                .is_err()
+        );
     }
 
     place.write("agents/My Agent/agent.md", "---\ncli: claude\n---\n");
@@ -399,18 +406,22 @@ fn an_agent_remembers_each_fact_once_and_only_in_its_project() {
         "-5 is allowed",
         "-5 is allowed",
     ] {
-        shop.remember(Memory::Agent("reviewer"), fact).unwrap();
+        shop.remember(Memory::Agent("reviewer"), &Fact::on(fact))
+            .unwrap();
     }
     assert_eq!(
         shop.memory(Memory::Agent("reviewer")).unwrap(),
         "- Tests are slow\n- -5 is allowed"
     );
-    assert!(shop.remember(Memory::Agent("reviewer"), " \n").is_err());
+    assert!(
+        shop.remember(Memory::Agent("reviewer"), &Fact::found_out(" \n"))
+            .is_err()
+    );
 
     fs::write(&path, "# My notes\n\nUse `just`").unwrap();
-    shop.remember(Memory::Agent("reviewer"), "Use `just`")
+    shop.remember(Memory::Agent("reviewer"), &Fact::found_out("Use `just`"))
         .unwrap();
-    shop.remember(Memory::Agent("reviewer"), "Ask first")
+    shop.remember(Memory::Agent("reviewer"), &Fact::found_out("Ask first"))
         .unwrap();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -443,7 +454,10 @@ fn only_the_end_of_a_long_memory_is_read() {
     let files = place.files(&place.plain_project("shop"));
     for number in 0..MEMORY_LINES + 5 {
         files
-            .remember(Memory::Agent("reviewer"), &format!("fact {number}"))
+            .remember(
+                Memory::Agent("reviewer"),
+                &Fact::found_out(&format!("fact {number}")),
+            )
             .unwrap();
     }
     let memory = files.memory(Memory::Agent("reviewer")).unwrap();
@@ -456,9 +470,14 @@ fn what_is_learned_about_the_project_is_not_one_agents_own() {
     let place = Place::new();
     let files = place.files(&place.plain_project("shop"));
     files.save_agent(&reviewer(), false).unwrap();
-    files.remember(Memory::Project, "Tests are slow").unwrap();
     files
-        .remember(Memory::Agent("reviewer"), "Look at the theme too")
+        .remember(Memory::Project, &Fact::found_out("Tests are slow"))
+        .unwrap();
+    files
+        .remember(
+            Memory::Agent("reviewer"),
+            &Fact::found_out("Look at the theme too"),
+        )
         .unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
     files.remove_agent("reviewer").unwrap();
@@ -469,12 +488,13 @@ fn what_is_learned_about_the_project_is_not_one_agents_own() {
 fn a_decision_of_the_user_takes_the_place_of_the_same_fact() {
     let place = Place::new();
     let files = place.files(&place.plain_project("shop"));
-    let keep = |fact: &str| files.remember(Memory::Project, fact).unwrap();
-    keep("No new packages");
-    keep("Tests are slow");
-    keep(&decided("No new packages", "2026-12-27", "none"));
-    keep("No new packages");
-    keep(&decided("No new packages", "2026-12-28", "none"));
+    let keep = |fact: Fact| files.remember(Memory::Project, &fact).unwrap();
+    let decided = |day: &str| Fact::decided("No new packages", day.into(), "none");
+    keep(Fact::found_out("No new packages"));
+    keep(Fact::found_out("Tests are slow"));
+    keep(decided("2026-12-27"));
+    keep(Fact::found_out("No new packages"));
+    keep(decided("2026-12-28"));
     let kept = "- Tests are slow\n- No new packages (decided by the user, 2026-12-27: \"none\")";
     assert_eq!(files.memory(Memory::Project).unwrap(), kept);
     files.take_back(Memory::Project, "No new packages").unwrap();
@@ -494,10 +514,14 @@ fn what_explains_an_empty_file_is_only_for_the_user() {
     );
     assert_eq!(files.memory(Memory::Project).unwrap(), "");
 
-    files.remember(Memory::Project, "Tests are slow").unwrap();
+    files
+        .remember(Memory::Project, &Fact::found_out("Tests are slow"))
+        .unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
 
-    files.remember(Memory::Project, "Mail is off").unwrap();
+    files
+        .remember(Memory::Project, &Fact::found_out("Mail is off"))
+        .unwrap();
     files.take_back(Memory::Project, "Tests are").unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Mail is off");
     assert!(files.take_back(Memory::Project, "Tests are").is_err());
@@ -696,7 +720,10 @@ fn a_folder_that_another_project_got_meanwhile_is_left_alone() {
     let late = place.files(&place.plain_project("one/shop"));
     let first = place.plain_project("two/shop");
     assert_eq!(place.kept_as(&first), "shop");
-    assert!(late.remember(Memory::Agent("reviewer"), "Mine").is_err());
+    assert!(
+        late.remember(Memory::Agent("reviewer"), &Fact::found_out("Mine"))
+            .is_err()
+    );
     assert_eq!(
         place
             .files(&first)

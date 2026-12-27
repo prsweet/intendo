@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use agent_files::Fact;
 use agent_hub_client::{BranchState, PlanState, StepKind};
 
 use super::{Job, Moment, SavedPlan, What, commands};
@@ -90,7 +91,7 @@ pub(super) fn known(facts: &str, query: Option<&str>, about: &str) -> Vec<String
         .collect::<Vec<_>>();
     // The later one counts if two of them differ.
     found.reverse();
-    found.sort_by_key(|fact| !agent_files::is_decided(fact));
+    found.sort_by_key(|fact| !Fact::on(fact).is_decided());
     let found = found.into_iter().take(2);
     found
         .map(|fact| format!("Known in this project: {}", clip(fact, 220)))

@@ -1,6 +1,7 @@
 //! Files that the user writes freely. Comments in them, from `<!--` to `-->` on lines of
 //! their own, are for people: agents would pay for them at every start.
 
+use std::fmt::{self, Display, Formatter};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -49,54 +50,104 @@ pub fn to_edit(path: PathBuf, about: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// One line of it, as it is kept.
-pub fn one_line(fact: &str) -> String {
-    let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
-    fact_on(&fact).to_owned()
+/// What a memory holds on one line. The user edits that file, so everything is a fact there,
+/// and a line that nobody changes stays as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    pub text: String,
+    pub origin: Origin,
 }
 
-pub fn fact_on(line: &str) -> &str {
-    let line = line.trim();
-    line.strip_prefix("- ").unwrap_or(line).trim()
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// An agent found it out or concluded it.
+    FoundOut,
+    /// It holds because the user wants it so. An agent can take its own conclusion for a
+    /// decision, so it has to say in which words the user made it.
+    Decided { day: String, words: String },
 }
 
 const DECIDED: &str = " (decided by the user, ";
 const WORDS_LENGTH: usize = 120;
 
-/// A fact that holds because the user wants it so. Without this nobody could tell it from
-/// what an agent found out, and would credit the agent that wrote it down. An agent can
-/// take its own conclusion for a decision, so it has to say in which words the user made it.
-pub fn decided(fact: &str, day: &str, words: &str) -> String {
-    let words = one_line(words).replace('"', "'");
-    let words = util::truncate_and_trailoff(&words, WORDS_LENGTH);
-    format!("{}{DECIDED}{day}: \"{words}\")", undecided(&one_line(fact)))
+impl Fact {
+    pub fn found_out(text: &str) -> Self {
+        Self {
+            text: one_line(text),
+            origin: Origin::FoundOut,
+        }
+    }
+
+    pub fn decided(text: &str, day: String, words: &str) -> Self {
+        let words = one_line(words).replace('"', "'");
+        Self {
+            text: one_line(text),
+            origin: Origin::Decided {
+                day,
+                words: util::truncate_and_trailoff(&words, WORDS_LENGTH),
+            },
+        }
+    }
+
+    /// As it stands on a line.
+    pub fn on(line: &str) -> Self {
+        let line = line.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line);
+        let decision = line.strip_suffix(')').and_then(|it| it.split_once(DECIDED));
+        let Some((text, decision)) = decision else {
+            return Self::found_out(line);
+        };
+        let (day, words) = decision.split_once(": ").unwrap_or((decision, ""));
+        Self::decided(text, day.to_owned(), words.trim_matches('"'))
+    }
+
+    pub fn is_decided(&self) -> bool {
+        matches!(self.origin, Origin::Decided { .. })
+    }
+
+    /// Whether these lines don't say as much yet: a fact can become a decision.
+    pub fn is_new_to<'a>(&self, lines: impl Iterator<Item = &'a str>) -> bool {
+        let mut same = lines.map(Self::on).filter(|it| it.text == self.text);
+        same.all(|it| self.is_decided() && !it.is_decided())
+    }
 }
 
-pub fn is_decided(fact: &str) -> bool {
-    fact.contains(DECIDED)
+/// As it is kept and told. Without who decided it, everybody would credit the agent that
+/// wrote it down.
+impl Display for Fact {
+    fn fmt(&self, formatter: &mut Formatter) -> fmt::Result {
+        let Self { text, origin } = self;
+        match origin {
+            Origin::FoundOut => write!(formatter, "{text}"),
+            Origin::Decided { day, words } => {
+                write!(formatter, "{text}{DECIDED}{day}: \"{words}\")")
+            }
+        }
+    }
 }
 
-/// Without who decided it.
-pub fn undecided(fact: &str) -> &str {
-    fact.split_once(DECIDED).map_or(fact, |(fact, _)| fact)
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Which of `facts` an agent means by `quoted`, which may be only a part of it.
-pub fn meant_by<'a>(quoted: &str, facts: impl Iterator<Item = &'a str>) -> Result<&'a str> {
-    let quoted = one_line(quoted);
-    if quoted.is_empty() {
+/// Which of `lines` an agent means by `quoted`, which may be only a part of it.
+pub fn meant_by<'a>(quoted: &str, lines: impl Iterator<Item = &'a str>) -> Result<&'a str> {
+    let wanted = Fact::on(quoted);
+    if wanted.text.is_empty() {
         bail!("quote the fact that is not true any more");
     }
-    let found = facts.filter(|fact| fact.contains(&quoted));
-    let found = found.collect::<Vec<_>>();
-    let words = undecided(&quoted);
-    let same = found.iter().find(|fact| undecided(fact) == words);
-    match (same, found.as_slice()) {
-        (Some(fact), _) | (None, [fact]) => Ok(fact),
-        (None, []) => bail!("no fact says `{quoted}`. Quote it as you were told it"),
-        (None, several) => bail!(
+    let lines = lines.collect::<Vec<_>>();
+    if let Some(same) = lines.iter().find(|it| Fact::on(it).text == wanted.text) {
+        return Ok(same);
+    }
+    let quoted = wanted.text;
+    let mut found = lines.iter().filter(|it| one_line(it).contains(&quoted));
+    match (found.next(), found.count()) {
+        (Some(line), 0) => Ok(line),
+        (None, _) => bail!("no fact says `{quoted}`. Quote it as you were told it"),
+        (Some(_), others) => bail!(
             "{} facts say `{quoted}`. Quote all of the one that you mean",
-            several.len()
+            others + 1
         ),
     }
 }
@@ -139,37 +190,42 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_says_so_once() {
-        let fact = decided(
-            "- No  new packages",
-            "2026-12-27",
-            "please \"no\"\npackages",
-        );
+    fn a_decision_can_be_read_again() {
+        let day = || "2026-12-27".to_owned();
+        let fact = Fact::decided("No  new packages", day(), "please \"no\"\npackages");
+        let line = "No new packages (decided by the user, 2026-12-27: \"please 'no' packages\")";
+        assert_eq!(fact.to_string(), line);
+        assert_eq!(Fact::on(&format!(" - {line}\n")), fact);
+        // The user wrote these.
+        let line = "Ask first (decided by the user, on Monday)";
         assert_eq!(
-            fact,
-            "No new packages (decided by the user, 2026-12-27: \"please 'no' packages\")"
+            Fact::on(line),
+            Fact::decided("Ask first", "on Monday".into(), "")
         );
-        assert_eq!(
-            decided(&fact, "2026-12-28", "none"),
-            "No new packages (decided by the user, 2026-12-28: \"none\")"
-        );
-        assert!(is_decided(&fact) && !is_decided("No new packages"));
+        for line in [
+            "Mail is off (since May)",
+            "It says (decided by the user, x) there",
+        ] {
+            assert_eq!(Fact::on(line), Fact::found_out(line));
+        }
     }
 
     #[test]
     fn a_part_is_enough_to_say_which_fact_is_meant() {
-        let facts = ["Tests are slow", "Tests are slow on Mondays", "Mail is off"];
-        let meant = |quoted| meant_by(quoted, facts.into_iter()).map_err(|it| it.to_string());
-        assert_eq!(meant("- Mail  is").as_deref(), Ok("Mail is off"));
-        assert_eq!(meant("Tests are slow").as_deref(), Ok("Tests are slow"));
-        let facts = [
-            &*decided("Tests are slow", "2026-12-27", "They are slow"),
-            "Tests are slow on Mondays",
+        let lines = [
+            "- Tests are slow",
+            "- Tests are slow on Mondays",
+            "-  Mail is off",
         ];
-        assert_eq!(
-            meant_by("Tests are slow", facts.into_iter()).unwrap(),
-            facts[0]
-        );
+        let meant = |quoted| meant_by(quoted, lines.into_iter()).map_err(|it| it.to_string());
+        assert_eq!(meant("- Mail  is").as_deref(), Ok("-  Mail is off"));
+        assert_eq!(meant("Tests are slow").as_deref(), Ok("- Tests are slow"));
+        let decided = Fact::decided("Tests are slow", "2026-12-27".into(), "They are slow");
+        let decided = decided.to_string();
+        let lines = [decided.as_str(), "Tests are slow on Mondays"];
+        for quoted in ["Tests are slow", &decided] {
+            assert_eq!(meant_by(quoted, lines.into_iter()).unwrap(), decided);
+        }
         assert!(meant("Tests").is_err_and(|it| it.starts_with("2 facts say")));
         assert!(meant("Mail is on").is_err_and(|it| it.starts_with("no fact says")));
         assert!(meant(" ").is_err());

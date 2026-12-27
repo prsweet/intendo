@@ -232,7 +232,7 @@ impl Hub {
                     if let Some(quoted) = &remember.instead_of {
                         files.take_back(memory, quoted)?;
                     }
-                    if !fact.is_empty() {
+                    if let Some(fact) = fact {
                         files.remember(memory, &fact)?;
                     }
                 }

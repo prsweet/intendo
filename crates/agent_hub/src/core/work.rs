@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use agent_files::Fact;
 use agent_hub_client::{
     About, AskManager, Asked, BranchScreen, BranchState, Finish, Party, PlanId, Remember, Role,
     Seat, StepId, StepKind, StepState, Tell, Tool, Verdict,
@@ -246,25 +247,24 @@ impl Core {
         caller: &Caller,
         remember: &Remember,
         now_ms: u64,
-    ) -> Result<String> {
+    ) -> Result<Option<Fact>> {
         self.allow(caller, Tool::Remember)?;
-        let fact = remember.fact.split_whitespace().collect::<Vec<_>>();
-        let fact = fact.join(" ");
-        if fact.is_empty() && remember.instead_of.is_none() {
+        // Who decided it is for the caller to say, and not a part of the fact.
+        let text = Fact::on(&remember.fact).text;
+        if text.is_empty() && remember.instead_of.is_none() {
             bail!("there is nothing to remember");
         }
-        let length = fact.chars().count();
+        let length = text.chars().count();
         if length > FACT_LENGTH {
             bail!(
                 "that is {length} characters long, and a fact has {FACT_LENGTH} at most. Say it in \
                  one sentence, or keep only what others would get wrong without it"
             );
         }
-        let fact = agent_files::undecided(&fact);
-        let fact = match remember.users_words.trim() {
-            words if fact.is_empty() || words.is_empty() => fact.to_owned(),
-            words => agent_files::decided(fact, &super::history::day(now_ms), words),
-        };
+        let fact = (!text.is_empty()).then(|| match remember.users_words.trim() {
+            "" => Fact::found_out(&text),
+            words => Fact::decided(&text, super::history::day(now_ms), words),
+        });
         if remember.about != About::Branch {
             return Ok(fact);
         }
@@ -294,17 +294,19 @@ impl Core {
                 let former = agent_files::meant_by(quoted, notes)?.to_owned();
                 branch.notes.retain(|note| *note != former);
             }
-            if fact.is_empty() || branch.notes.contains(&fact) {
-                return Ok(fact);
+            let Some(fact) = fact else { return Ok(None) };
+            if !fact.is_new_to(branch.notes.iter().map(String::as_str)) {
+                return Ok(Some(fact));
             }
+            branch.notes.retain(|note| Fact::on(note).text != fact.text);
             if branch.notes.len() >= NOTES_KEPT {
                 bail!(
                     "this branch has {NOTES_KEPT} notes already, which is all that everybody on it \
                      can be told. Say it in your answer instead"
                 );
             }
-            branch.notes.push(fact.clone());
-            Ok(fact)
+            branch.notes.push(fact.to_string());
+            Ok(Some(fact))
         })
         .context("that plan is gone")?
     }
