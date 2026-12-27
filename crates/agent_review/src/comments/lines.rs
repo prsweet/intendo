@@ -104,7 +104,7 @@ impl Chosen {
 impl Drafted {
     pub fn place(&self) -> Option<(&Entity<Buffer>, &Range<language::Anchor>)> {
         match &self.place {
-            Place::Found(buffer, range) => Some((buffer, range)),
+            Place::Found(buffer, range) | Place::Similar(buffer, range) => Some((buffer, range)),
             Place::Unknown | Place::Gone => None,
         }
     }
@@ -135,10 +135,11 @@ impl Drafted {
         match &self.place {
             Place::Unknown => {}
             Place::Gone => *has_changed = true,
-            Place::Found(buffer, range) => {
+            place @ (Place::Found(buffer, range) | Place::Similar(buffer, range)) => {
                 let buffer = buffer.read(cx).snapshot();
                 let rows = rows_of(&buffer, range);
-                *has_changed = text_of(&buffer, &rows) != *code;
+                let is_similar = matches!(place, Place::Similar(..));
+                *has_changed = is_similar || text_of(&buffer, &rows) != *code;
                 (*first, *last) = (rows.start + 1, rows.end);
             }
         }
@@ -174,8 +175,12 @@ impl Drafted {
         let found = buffer.and_then(|buffer| {
             let snapshot = buffer.read(cx).snapshot();
             let row = first.saturating_sub(1);
-            let rows = found_again(&snapshot.text(), code, row, &self.surroundings)?;
-            Some(Place::Found(buffer.clone(), anchored(&snapshot, &rows)))
+            let (rows, is_sure) = found_again(&snapshot.text(), code, row, &self.surroundings)?;
+            let range = anchored(&snapshot, &rows);
+            Some(match is_sure {
+                true => Place::Found(buffer.clone(), range),
+                false => Place::Similar(buffer.clone(), range),
+            })
         });
         self.place = found.unwrap_or(Place::Gone);
     }
@@ -229,13 +234,13 @@ impl Surroundings {
 }
 
 /// The lines that read like `code` in the same surroundings, as near as possible to where
-/// they were. Not all of these have to be the same, as somebody may have worked there.
+/// they were, and whether these are all the same. Somebody may have worked there.
 fn found_again(
     text: &str,
     code: &str,
     row: u32,
     surroundings: &Surroundings,
-) -> Option<Range<u32>> {
+) -> Option<(Range<u32>, bool)> {
     let lines = text.split('\n').collect::<Vec<_>>();
     let code = code.split('\n').collect::<Vec<_>>();
     let same = lines.windows(code.len()).enumerate();
@@ -246,8 +251,9 @@ fn found_again(
         (rows, kept)
     });
     let found = same.filter(|(_, kept)| kept * 2 >= surroundings.len());
-    let (rows, _) = found.min_by_key(|(rows, kept)| (Reverse(*kept), rows.start.abs_diff(row)))?;
-    Some(rows)
+    let nearest = |(rows, kept): &(Range<u32>, usize)| (Reverse(*kept), rows.start.abs_diff(row));
+    let (rows, kept) = found.min_by_key(nearest)?;
+    Some((rows, kept == surroundings.len()))
 }
 
 #[cfg(test)]
@@ -262,27 +268,33 @@ mod tests {
     fn lines_are_found_again_where_they_are_now() {
         let before = "a\nb\nc\nd";
         let next_to_b = next_to(1..2, before);
-        assert_eq!(found_again(before, "b", 1, &next_to_b), Some(1..2));
-        assert_eq!(found_again("0\n0\na\nb\nc", "b", 1, &next_to_b), Some(3..4));
-        assert_eq!(found_again("a\nb\nother", "b", 1, &next_to_b), None);
-        assert_eq!(found_again("a\nc\nd", "b", 1, &next_to_b), None);
-        assert_eq!(
-            found_again("b", "b", 0, &Surroundings::default()),
-            Some(0..1)
-        );
+        let find = |text: &str| found_again(text, "b", 1, &next_to_b);
+        assert_eq!(find(before), Some((1..2, true)));
+        assert_eq!(find("0\n0\na\nb\nc"), Some((3..4, false)));
+        assert_eq!(find("a\nb\nother"), None);
+        assert_eq!(find("a\nc\nd"), None);
+        let alone = found_again("b", "b", 0, &Surroundings::default());
+        assert_eq!(alone, Some((0..1, true)));
     }
 
     #[test]
     fn the_same_words_elsewhere_are_not_meant() {
         let text = "fn paid() {\n    if late {\n        return false;\n    }\n    true\n}\n\n\
                     fn sent() {\n    if lost {\n        return false;\n    }\n    found()\n}\n";
-        let code = "        return false;";
-        let in_paid = next_to(2..3, text);
-        assert_eq!(found_again(text, code, 2, &in_paid), Some(2..3));
+        let in_paid = |text: &str| next_to(2..3, text);
+        let find = |text: &str, next_to| found_again(text, "        return false;", 2, &next_to);
+        assert_eq!(find(text, in_paid(text)), Some((2..3, true)));
         // Somebody has written much above it.
         let moved = format!("{}{text}", "use this;\n".repeat(20));
-        assert_eq!(found_again(&moved, code, 2, &in_paid), Some(22..23));
-        let changed = text.replacen("return false;", "return is_paid;", 1);
-        assert_eq!(found_again(&changed, code, 2, &in_paid), None);
+        assert_eq!(find(&moved, in_paid(text)), Some((22..23, true)));
+        let change = |text: &str| text.replacen("return false;", "return is_paid;", 1);
+        assert_eq!(find(&change(text), in_paid(text)), None);
+
+        // It may have moved there, or not.
+        let alike = text
+            .replace("if lost", "if late")
+            .replace("found()", "true");
+        let found = find(&change(&alike), in_paid(&alike));
+        assert_eq!(found, Some((9..10, false)));
     }
 }

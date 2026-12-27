@@ -136,8 +136,7 @@ impl BranchActions {
 
     /// The user is asked before they merge without it.
     fn unfinished(&self, cx: &App) -> Unfinished {
-        let unfinished = self.unfinished.read(cx).of(self.plan, &self.branch);
-        unfinished.unwrap_or_default()
+        self.unfinished.read(cx).of(self.plan, &self.branch)
     }
 
     fn project_changed(&mut self, cx: &mut Context<Self>) {

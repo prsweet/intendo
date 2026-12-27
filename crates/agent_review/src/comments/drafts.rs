@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use agent_hub_client::{Branch, BranchId, PlanId, StepId, Subject};
+use agent_hub_client::{BranchId, PlanId, StepId, Subject};
 use agent_hub_store::{ProjectAgents, Unfinished, UnfinishedWork};
 use anyhow::Result;
 use collections::HashSet;
@@ -31,32 +31,39 @@ fn read(key: &str, cx: &App) -> Vec<Drafted> {
     comments.unwrap_or_default()
 }
 
+fn forget(key: String, cx: &App) {
+    let store = KeyValueStore::global(cx);
+    let forgotten = cx.background_spawn(async move { store.delete_kvp(key).await });
+    forgotten.detach_and_log_err(cx);
+}
+
 /// Finds out in which branches of a project the user has begun to comment before Intendo
 /// was closed. Nobody has opened them since, and they can be merged without that.
 pub(crate) fn look_for_saved(agents: &Entity<ProjectAgents>, cx: &mut App) {
     let work = UnfinishedWork::global(cx);
-    let is_new = |(plan, branch): &(PlanId, Branch)| {
-        let known = work.read(cx).of(*plan, &branch.id);
-        // Nobody will send them any more.
-        let is_left = branch.state.is_over() && known != Some(Unfinished::default());
-        known.is_none() || is_left
-    };
     let plans = agents.read(cx).plans().iter();
-    let branches = plans.flat_map(|plan| {
-        let branches = plan.branches.iter();
-        branches.map(|branch| (plan.id, branch.clone()))
+    let branches = plans.flat_map(|plan| plan.branches.iter().map(|branch| (plan.id, branch)));
+    let places = branches.flat_map(|(plan, branch)| {
+        let steps = branch.steps.iter().map(|step| Some(step.draft.id.clone()));
+        let steps = [None].into_iter().chain(steps);
+        steps.map(move |step| (plan, branch.id.clone(), step, branch.state.is_over()))
     });
-    for (plan, branch) in branches.filter(is_new).collect::<Vec<_>>() {
-        let key = saved_as(plan, &branch.id, None);
+    for (plan, branch, step, is_over) in places.collect::<Vec<_>>() {
+        let step = step.as_ref();
+        let known = work.read(cx).of_step(plan, &branch, step);
+        // Nobody will send them any more once the branch is over.
+        let is_left = is_over && known != Some(Unfinished::default());
+        if known.is_some() && !is_left {
+            continue;
+        }
+        let key = saved_as(plan, &branch, step);
         let mut comments = read(&key, cx).len();
-        if comments > 0 && branch.state.is_over() {
+        if comments > 0 && is_over {
             comments = 0;
-            let store = KeyValueStore::global(cx);
-            let forgotten = cx.background_spawn(async move { store.delete_kvp(key).await });
-            forgotten.detach_and_log_err(cx);
+            forget(key, cx);
         }
         let unfinished = Unfinished { comments, files: 0 };
-        work.update(cx, |work, cx| work.set(plan, &branch.id, unfinished, cx));
+        work.update(cx, |work, cx| work.set(plan, &branch, step, unfinished, cx));
     }
 }
 
@@ -95,18 +102,51 @@ impl BranchComments {
     }
 
     pub(super) fn read_saved(&mut self, cx: &mut Context<Self>) {
-        self.comments = read(&saved_as(self.plan, &self.branch, self.step.as_ref()), cx);
+        let saved = read(&saved_as(self.plan, &self.branch, self.step.as_ref()), cx);
+        self.add_saved(saved, cx);
+        self.take_over_from_steps(cx);
+    }
+
+    fn add_saved(&mut self, saved: Vec<Drafted>, cx: &mut Context<Self>) {
         let mut files = HashSet::default();
-        for index in 0..self.comments.len() {
-            let id = self.next_id();
-            let comment = &mut self.comments[index];
-            comment.id = id;
+        for mut comment in saved {
+            comment.id = self.next_id();
             if let Subject::Lines { file, .. } = &comment.about {
                 files.insert(file.clone());
             }
+            self.comments.push(comment);
         }
         for file in files {
             self.find_again(file, cx);
+        }
+    }
+
+    /// What the user wrote about the work of one step is about the branch once that work
+    /// is in it. The folder it was written in is gone then.
+    pub fn take_over_from_steps(&mut self, cx: &mut Context<Self>) {
+        if self.step.is_some() {
+            return;
+        }
+        let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
+        let done = steps.iter().filter(|step| step.folder.is_none());
+        let done = done.map(|step| step.draft.id.clone()).collect::<Vec<_>>();
+        let work = UnfinishedWork::global(cx);
+        for step in done {
+            let known = work.read(cx).of_step(self.plan, &self.branch, Some(&step));
+            if known == Some(Unfinished::default()) {
+                continue;
+            }
+            let key = saved_as(self.plan, &self.branch, Some(&step));
+            let saved = read(&key, cx);
+            let nothing = Unfinished::default();
+            work.update(cx, |work, cx| {
+                work.set(self.plan, &self.branch, Some(&step), nothing, cx)
+            });
+            if !saved.is_empty() {
+                forget(key, cx);
+                self.add_saved(saved, cx);
+                self.changed(cx);
+            }
         }
     }
 

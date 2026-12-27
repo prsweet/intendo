@@ -6,8 +6,8 @@ use anyhow::{Context as _, Result};
 use collections::HashSet;
 use futures::future::try_join_all;
 use gpui::{App, Context, Entity, Task, TaskExt as _};
-use language::Buffer;
-use project::ProjectPath;
+use language::{Buffer, BufferEvent};
+use project::{ProjectPath, buffer_store::BufferStoreEvent};
 use util::ResultExt as _;
 use uuid::Uuid;
 
@@ -21,7 +21,9 @@ pub(crate) fn keep_unfinished(comments: &Entity<BranchComments>, cx: &mut App) {
             files,
         };
         let (plan, branch) = (comments.plan, &comments.branch);
-        UnfinishedWork::global(cx).update(cx, |work, cx| work.set(plan, branch, unfinished, cx));
+        let step = comments.step.as_ref();
+        UnfinishedWork::global(cx)
+            .update(cx, |work, cx| work.set(plan, branch, step, unfinished, cx));
     }
     let keep_now = |comments: Entity<BranchComments>, cx: &mut App| {
         comments.update(cx, |comments, cx| {
@@ -129,14 +131,30 @@ impl BranchComments {
     }
 
     /// A new file belongs to the branch once the user has saved it. What programs leave
-    /// behind in the folder does not.
-    pub fn has_saved(
-        &mut self,
-        files: impl IntoIterator<Item = ProjectPath>,
-        cx: &mut Context<Self>,
-    ) {
-        self.new_files.extend(files);
-        self.add_to_git(cx).detach_and_log_err(cx);
+    /// behind in the folder does not. Heard from the file itself, as it may be saved by
+    /// itself or under a new name.
+    pub(super) fn follow_saves(&mut self, cx: &mut Context<Self>) {
+        let files = self.project.read(cx).buffer_store().clone();
+        for file in self.project.read(cx).opened_buffers(cx) {
+            self.follow_saves_of(&file, cx);
+        }
+        cx.subscribe(&files, |this, _, event, cx| {
+            if let BufferStoreEvent::BufferAdded(file) = event {
+                this.follow_saves_of(file, cx);
+            }
+        })
+        .detach();
+    }
+
+    fn follow_saves_of(&mut self, file: &Entity<Buffer>, cx: &mut Context<Self>) {
+        cx.subscribe(file, |this, file, event, cx| {
+            // Another project may be open beside it.
+            if matches!(event, BufferEvent::Saved) && this.file_of(&file, cx).is_some() {
+                this.new_files.extend(project_path(&file, cx));
+                this.add_to_git(cx).detach_and_log_err(cx);
+            }
+        })
+        .detach();
     }
 
     fn add_to_git(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {

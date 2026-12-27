@@ -13,7 +13,6 @@ use editor::{
 use gpui::{Entity, FocusHandle, Focusable as _, Subscription, WeakEntity};
 use multi_buffer::Anchor;
 use ui::{Tooltip, prelude::*};
-use workspace::ItemHandle as _;
 
 use crate::comment_box::CommentBox;
 use crate::comments::{BranchComments, Chosen, CommentId};
@@ -74,12 +73,8 @@ pub(crate) fn attach(
             ),
             cx.subscribe(editor, |this, editor, event, cx| match event {
                 // What is not saved yet would be missing in a merge.
-                EditorEvent::DirtyChanged => this.comments.update(cx, |_, cx| cx.notify()),
-                // Also when it is saved by itself, which the workspace does not hear of.
-                EditorEvent::Saved => {
-                    let file = editor.project_path(cx);
-                    this.comments
-                        .update(cx, |comments, cx| comments.has_saved(file, cx));
+                EditorEvent::DirtyChanged | EditorEvent::Saved => {
+                    this.comments.update(cx, |_, cx| cx.notify());
                 }
                 // The changes of a branch come in one file after the other.
                 EditorEvent::BufferRangesUpdated { .. } => this.show_numbers(&editor, cx),

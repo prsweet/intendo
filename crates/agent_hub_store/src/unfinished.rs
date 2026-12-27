@@ -1,7 +1,7 @@
 //! What the user has begun in the files of a branch and nobody has yet. A merge would leave
 //! it behind, so it is said wherever a branch can be merged, and not only where it was begun.
 
-use agent_hub_client::{BranchId, PlanId};
+use agent_hub_client::{BranchId, PlanId, StepId};
 use collections::HashMap;
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
@@ -36,7 +36,7 @@ impl Unfinished {
 
 /// For all windows, as a branch may be merged in another one.
 #[derive(Default)]
-pub struct UnfinishedWork(HashMap<(PlanId, BranchId), Unfinished>);
+pub struct UnfinishedWork(HashMap<(PlanId, BranchId, Option<StepId>), Unfinished>);
 
 struct GlobalUnfinishedWork(Entity<UnfinishedWork>);
 impl Global for GlobalUnfinishedWork {}
@@ -51,19 +51,36 @@ impl UnfinishedWork {
         this
     }
 
-    /// `None` if nobody has looked yet.
-    pub fn of(&self, plan: PlanId, branch: &BranchId) -> Option<Unfinished> {
-        self.0.get(&(plan, branch.clone())).copied()
+    /// In the branch, and in what its steps did.
+    pub fn of(&self, plan: PlanId, branch: &BranchId) -> Unfinished {
+        let its = self.0.iter();
+        let its = its.filter(|((its, name, _), _)| *its == plan && name == branch);
+        its.fold(Unfinished::default(), |all, (_, one)| Unfinished {
+            comments: all.comments + one.comments,
+            files: all.files + one.files,
+        })
+    }
+
+    /// Only in what one step did, or in none of them. `None` if nobody has looked yet.
+    pub fn of_step(
+        &self,
+        plan: PlanId,
+        branch: &BranchId,
+        step: Option<&StepId>,
+    ) -> Option<Unfinished> {
+        self.0.get(&(plan, branch.clone(), step.cloned())).copied()
     }
 
     pub fn set(
         &mut self,
         plan: PlanId,
         branch: &BranchId,
+        step: Option<&StepId>,
         unfinished: Unfinished,
         cx: &mut Context<Self>,
     ) {
-        let before = self.0.insert((plan, branch.clone()), unfinished);
+        let place = (plan, branch.clone(), step.cloned());
+        let before = self.0.insert(place, unfinished);
         if before != Some(unfinished) {
             cx.notify();
         }

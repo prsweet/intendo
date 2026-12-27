@@ -126,7 +126,10 @@ impl Finder {
                 None => show_as_branch(workspace, agents, opened, folder.clone(), window, cx),
                 Some(comments) => {
                     show_since(workspace, &opened, cx);
-                    comments.update(cx, |comments, cx| comments.begins_at(opened.since, cx));
+                    comments.update(cx, |comments, cx| {
+                        comments.begins_at(opened.since, cx);
+                        comments.take_over_from_steps(cx);
+                    });
                 }
             })
             .log_err();
@@ -151,12 +154,12 @@ fn show_as_branch(
     show_since(workspace, &opened, cx);
     let project = workspace.project().clone();
     let comments = cx.new(|cx| BranchComments::new(agents.clone(), opened, folder, project, cx));
+    keep_unfinished(&comments, cx);
     let this = cx.weak_entity();
     let panel = cx.new(|cx| CommentsPanel::new(comments.clone(), this, cx));
     workspace.add_panel(panel, window, cx);
-    // What one step does can't be run or merged apart from the rest.
+    // What one step does can't be run apart from the rest.
     if comments.read(cx).step.is_none() {
-        keep_unfinished(&comments, cx);
         let this = cx.weak_entity();
         let panel = cx.new(|cx| ProgramPanel::new(comments.clone(), this, window, cx));
         workspace.add_panel(panel, window, cx);
@@ -171,15 +174,10 @@ fn show_as_branch(
     }
     cx.subscribe_in(&cx.entity(), window, {
         let comments = comments.clone();
-        move |_, _, event, window, cx| match event {
-            workspace::Event::ItemAdded { item } => attach(&**item, &comments, window, cx),
-            workspace::Event::UserSavedItem { item, .. } => {
-                if let Some(item) = item.upgrade() {
-                    let files = item.project_paths(cx);
-                    comments.update(cx, |comments, cx| comments.has_saved(files, cx));
-                }
+        move |_, _, event, window, cx| {
+            if let workspace::Event::ItemAdded { item } = event {
+                attach(&**item, &comments, window, cx);
             }
-            _ => {}
         }
     })
     .detach();

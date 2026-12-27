@@ -14,7 +14,7 @@ use settings::SettingsStore;
 use util::{path, rel_path::rel_path};
 
 use super::*;
-use crate::comments::{BranchComments, Opened, look_for_saved};
+use crate::comments::{BranchComments, Chosen, Opened, look_for_saved};
 use crate::open_branch::comments_in;
 
 const FOLDER: &str = path!("/intendo/sessions");
@@ -197,6 +197,14 @@ impl<'a> Test<'a> {
         });
         self.cx.run_until_parked();
         again
+    }
+
+    fn is_in_git(&self, file: &str) -> bool {
+        let git = Path::new(FOLDER).join(".git");
+        let known = self.fs.with_git_state(&git, false, |state| {
+            state.index_contents.contains_key(&repo_path(file))
+        });
+        known.unwrap()
     }
 
     fn send(&mut self, comments: &Entity<BranchComments>) {
@@ -400,6 +408,15 @@ async fn a_comment_that_may_have_arrived_is_sent_as_the_same_one(cx: &mut TestAp
 
     let id = again.read_with(test.cx, |it, cx| it.by_agent(cx)[0].ids()[0]);
     again.update(test.cx, |it, cx| {
+        it.edit(id, cx.entity_id(), cx);
+        it.set_text(id, "Say it".into(), cx);
+        it.cancel(cx);
+        it.give_to(&[id], &StepId("visit".into()), cx);
+    });
+    test.send(&again);
+    assert_eq!(test.sent_ids(), first, "nothing of it is different");
+
+    again.update(test.cx, |it, cx| {
         it.set_text(id, "Say it better".into(), cx)
     });
     test.send(&again);
@@ -422,13 +439,6 @@ async fn a_new_file_goes_along_when_the_comments_are_sent(cx: &mut TestAppContex
     let path = Path::new(FOLDER).join("new.rs");
     test.fs.insert_file(&path, b"new\n".to_vec()).await;
     test.cx.run_until_parked();
-    let is_in_git = |test: &Test| {
-        let git = Path::new(FOLDER).join(".git");
-        let known = test.fs.with_git_state(&git, false, |state| {
-            state.index_contents.contains_key(&repo_path("new.rs"))
-        });
-        known.unwrap()
-    };
     let editor = test.open("new.rs").await;
     let write = |test: &mut Test| {
         editor.update(test.cx, |editor, cx| {
@@ -440,33 +450,34 @@ async fn a_new_file_goes_along_when_the_comments_are_sent(cx: &mut TestAppContex
     write(&mut test);
     test.comment_on(&editor, 1..=1);
     test.type_and_add("Use this");
-    assert!(!is_in_git(&test), "a program may have left it there");
+    assert!(
+        !test.is_in_git("new.rs"),
+        "a program may have left it there"
+    );
     test.click("send-comments");
     assert_eq!(test.sent().len(), 1);
-    assert!(is_in_git(&test));
+    assert!(test.is_in_git("new.rs"));
 }
 
 #[gpui::test]
-async fn a_new_file_that_is_saved_by_itself_is_in_the_branch(cx: &mut TestAppContext) {
-    let mut test = Test::new(cx).await;
-    let path = Path::new(FOLDER).join("new.rs");
-    test.fs.insert_file(&path, b"new\n".to_vec()).await;
-    test.cx.run_until_parked();
-    let editor = test.open("new.rs").await;
-    let saved = test.workspace.update(test.cx, |workspace, cx| {
-        let file = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
-        file.update(cx, |file, cx| file.edit([(0..0, "really ")], None, cx));
-        workspace
-            .project()
-            .update(cx, |project, cx| project.save_buffer(file, cx))
+async fn a_new_file_is_in_the_branch_however_it_is_saved(cx: &mut TestAppContext) {
+    let test = Test::new(cx).await;
+    let project = test
+        .workspace
+        .read_with(test.cx, |it, _| it.project().clone());
+    let new = project.update(test.cx, |project, cx| {
+        let path = Path::new(FOLDER).join("new.rs");
+        let path = project.find_project_path(path, cx).unwrap();
+        (project.create_buffer(None, true, cx), path)
+    });
+    let (untitled, path) = (new.0.await.unwrap(), new.1);
+    untitled.update(test.cx, |file, cx| file.set_text("new", cx));
+    let saved = project.update(test.cx, |project, cx| {
+        project.save_buffer_as(untitled.clone(), path, cx)
     });
     saved.await.unwrap();
     test.cx.run_until_parked();
-    let git = Path::new(FOLDER).join(".git");
-    let known = test.fs.with_git_state(&git, false, |state| {
-        state.index_contents.contains_key(&repo_path("new.rs"))
-    });
-    assert!(known.unwrap());
+    assert!(test.is_in_git("new.rs"));
 }
 
 #[gpui::test]
@@ -478,7 +489,7 @@ async fn every_window_knows_what_is_not_sent_yet(cx: &mut TestAppContext) {
     let unfinished = |test: &mut Test| {
         test.cx.update(|_, cx| {
             let work = UnfinishedWork::global(cx);
-            let unfinished = work.read(cx).of(plan, &branch).unwrap();
+            let unfinished = work.read(cx).of(plan, &branch);
             (unfinished.comments, unfinished.files)
         })
     };
@@ -515,6 +526,52 @@ async fn every_window_knows_what_is_not_sent_yet(cx: &mut TestAppContext) {
     });
     test.cx.update(|_, cx| look_for_saved(&agents, cx));
     assert_eq!(unfinished(&mut test), (0, 0));
+}
+
+#[gpui::test]
+async fn what_was_written_about_a_step_is_about_the_branch_once_that_is_done(
+    cx: &mut TestAppContext,
+) {
+    let mut test = Test::new(cx).await;
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.folder = Some(path!("/intendo/step").into());
+    });
+    let project = test
+        .workspace
+        .read_with(test.cx, |it, _| it.project().clone());
+    let agents = test.agents.clone();
+    // Its files are the same ones here, as only the names matter.
+    let about_step = test.cx.update(|_, cx| {
+        let folder = Path::new(path!("/intendo/step"));
+        let opened = Opened::in_folder(folder, agents.read(cx).plans()).unwrap();
+        cx.new(|cx| BranchComments::new(agents, opened, Path::new(FOLDER).into(), project, cx))
+    });
+    let editor = test.open("session.rs").await;
+    let chosen = editor.read_with(test.cx, |editor, cx| Chosen {
+        buffer: editor.buffer().read(cx).as_singleton().unwrap(),
+        rows: 1..2,
+    });
+    about_step.update(test.cx, |comments, cx| {
+        comments.begin(chosen, cx.entity_id(), cx);
+        let id = comments.written_in(cx.entity_id()).unwrap();
+        comments.set_text(id, "Say why".into(), cx);
+        comments.finish(cx);
+    });
+    test.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    test.cx.run_until_parked();
+    test.cx.update(|_, _| drop(about_step));
+
+    assert_eq!(test.comments().read_with(test.cx, |it, _| it.written()), 0);
+    test.cx.update(|_, cx| {
+        UnfinishedWork::global(cx).update(cx, |work, _| *work = Default::default())
+    });
+    test.change(|state| state.plans[0].branches[0].steps[0].folder = None);
+    assert_eq!(test.comments().read_with(test.cx, |it, _| it.written()), 1);
+    test.click("send-comments");
+    assert_eq!(test.sent()[0].1, "Say why");
 }
 
 #[gpui::test]

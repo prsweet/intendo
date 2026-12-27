@@ -55,6 +55,9 @@ enum Place {
     #[default]
     Unknown,
     Found(Entity<Buffer>, Range<language::Anchor>),
+    /// Something like it was found again, but not all that was around it. It may be meant
+    /// or not.
+    Similar(Entity<Buffer>, Range<language::Anchor>),
     /// Neither its file nor what it was about are there any more.
     Gone,
 }
@@ -63,8 +66,8 @@ struct Writing {
     comment: CommentId,
     /// The editor or the running program that shows the box for it.
     editor: EntityId,
-    /// What it said before, if it is not new.
-    previous: Option<String>,
+    /// What it was before, if it is not new.
+    previous: Option<Drafted>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -131,6 +134,7 @@ impl BranchComments {
             _subscription: subscription,
         };
         this.read_saved(cx);
+        this.follow_saves(cx);
         this
     }
 
@@ -282,7 +286,7 @@ impl BranchComments {
         self.writing = Some(Writing {
             comment: id,
             editor,
-            previous: Some(comment.text.clone()),
+            previous: Some(comment.clone()),
         });
         cx.notify();
     }
@@ -307,9 +311,12 @@ impl BranchComments {
             return;
         };
         match previous {
-            Some(text) => {
+            Some(previous) => {
                 if let Some(comment) = self.comment_mut(comment) {
-                    comment.text = text;
+                    comment.text = previous.text;
+                    comment.chosen = previous.chosen;
+                    // An agent may have it already.
+                    comment.sent_as = previous.sent_as;
                 }
                 self.changed(cx);
             }
@@ -329,7 +336,9 @@ impl BranchComments {
 
     pub fn give_to(&mut self, ids: &[CommentId], step: &StepId, cx: &mut Context<Self>) {
         for id in ids {
-            if self.is_on_its_way(*id) {
+            let is_for = self.comment(*id).and_then(|it| self.is_for(it, cx));
+            let is_the_same = is_for.is_some_and(|it| it.draft.id == *step);
+            if self.is_on_its_way(*id) || is_the_same {
                 continue;
             }
             if let Some(comment) = self.comment_mut(*id) {

@@ -689,7 +689,9 @@ fn as_a_toolbar_it_is_only_what_can_be_done(cx: &mut TestAppContext) {
             files: 0,
         };
         let branch = BranchId("sessions".into());
-        work.update(cx, |work, cx| work.set(PlanId(4), &branch, comments, cx));
+        work.update(cx, |work, cx| {
+            work.set(PlanId(4), &branch, None, comments, cx)
+        });
     });
     test.cx.run_until_parked();
     test.click("merge-branch");
