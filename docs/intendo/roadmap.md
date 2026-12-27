@@ -55,31 +55,51 @@ As of 27 December 2026.
 - An agent in a plan gets only the tools for its step. One who writes begins with 11.8k tokens, and
   not with 18.6k, and has more room for the skills that are yours. Nobody in a plan starts helpers that you don't
   see in the chart.
-- **Newest:** You go through a branch in the editor, change it yourself and comment on it. Comments are collected and sent
+- You go through a branch in the editor, change it yourself and comment on it. Comments are collected and sent
   together, each to the agent that wrote those lines, and no manager is paid for it. A comment can also be about the
   running program, with a picture of it. The same conversation goes on while that is cheap, otherwise a new agent gets
   the comments, the lines, that change and your decisions. What you change is a commit of its own, and the checks run on it.
-  In a trial with small Codex models four comments took 24k tokens and 36 seconds. What a correction takes with a large
-  model in a large project is not measured yet. It should be less than 100k.
+- **Newest:** Agents see the terminal programs that they make: `look` runs one, clicks, types, and shows the screen and
+  its colours, the same in every CLI. The page of a branch keeps the last screen of every version that was handed in, with
+  who made it and which files were changed after it, and you can comment on any of them.
+
+## What a real job takes
+
+Measured on 27 December 2026 with Opus 5.6 on medium, in a project of 27,000 lines of Rust, on a job that the user had done
+before: icons on every test case and a new footer. All numbers are tokens weighted by price.
+
+| | Tokens | Time |
+| --- | --- | --- |
+| The job, done by one agent and checked | 1,405k | 10 min |
+| A comment about the colours of the icons | 213k | 2 min |
+| A comment that moves the footer | 444k | 4 min |
+
+The goals were 900k and 100k, and neither is reached. Comments save the project manager and the waiting, and not the
+work itself: the same corrections took 113k and 442k when they went through the project manager, whose own share comes on
+top of that. Almost half of the job is carrying what was read before through 25 requests. So what helps is fewer requests, and nothing said twice:
+
+- `look` does several things in one call. Before, the agent wrote a terminal program of its own for that.
+- An agent that goes on is not told its task and its own answers again, and hears of a failed check without the tests
+  that passed.
+- The cost that you were told before you send comments was 40% of the real one. It depends on the size of the step now.
+
+## Tried and not built
+
+- **A map of the code** as a tool: a function, who calls it and its tests. Offered on that job, it was not called once, and
+  the agent read whole files as before.
+- **Telling agents to read less.** 437,421 tokens until the first change with those sentences, and 437,499 without.
+- **Memory that notices when it is wrong.** All ten facts that agents have remembered so far were looked at: two are partly
+  old, two can't be checked, and none is useless. That is not worth a mechanism. The next ten are looked at in the same
+  way.
 
 ## Next, in this order
 
-Decided on 27 December 2026 after measuring a real branch: one writer and four corrections of how the
-result looked. All numbers are tokens weighted by price. The work took 1.38M, the corrections 1.41M, because each went
-through the project manager to a new agent that read the project again. The first agent read 505,000
-characters before its first change, and none of the five ever saw what it had made.
-
 One goal at a time. Each has a picture or a trial before it is built, and it is done when the user has used it.
 
-1. **Agents that see what they made.** An agent runs the program and gets its screen as text, or as a picture
-   where the look matters. *Done when* an agent finds a fault in the look before the user does.
-2. **A map of the code**, as a tool of ours for every CLI: a function, who calls it and its tests, within a size
-   that the agent names. Tried by hand first, on the branch that was measured: the same task with and without a map, and
-   again only if the results are close. *Done when* that task takes less than 900k and all tests pass.
-3. **Memory that notices when it is wrong.** A fact about the code names the files that it is from, and is checked
-   again when they change. A decision of the user stays until the user decides otherwise. *Done when* the fact that
-   was wrong in the measured project would have been found.
-4. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
+1. **Is `look` worth its tokens?** Ten runs of a job where the look matters, in pairs with and without it. It is, if in at
+   least two of them the agent finds a fault on its own screen, and if clean work comes out at least twice more
+   often for less than 100k tokens each. If not, it stays as it is, and no more is built on it.
+2. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
    manager with `lead_project`. Then the rule that no settings of a CLI are changed is another one: one entry, only
    after a yes, removed with one click. The command for that is there (`intendo-agents connect`), and no screen offers it.
    With it alone, two chats outside a plan can ask each other and get the whole answer.
