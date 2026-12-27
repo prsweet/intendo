@@ -406,6 +406,20 @@ async fn a_comment_that_may_have_arrived_is_sent_as_the_same_one(cx: &mut TestAp
     test.send(&again);
     assert_eq!(test.sent_ids(), first);
 
+    // It had arrived the first time, and was done meanwhile.
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.attempts.push(step.attempts[0].clone());
+    });
+    let plan = ready_project().plans.remove(0);
+    test.hub.answer(move |_| Ok(serde_json::to_value(&plan)?));
+    let last = test.opened_again();
+    test.send(&last);
+    assert_eq!(test.sent_ids(), first);
+    let standing = last.read_with(test.cx, |it, cx| it.sent(cx)[0].standing);
+    assert_eq!(standing, Standing::Done);
+    test.hub.answer(|_| Err(anyhow!("nobody answered")));
+
     let id = again.read_with(test.cx, |it, cx| it.by_agent(cx)[0].ids()[0]);
     again.update(test.cx, |it, cx| {
         it.edit(id, cx.entity_id(), cx);

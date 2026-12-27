@@ -360,6 +360,10 @@ impl Core {
         if let Some((branch, record)) = saved.branch_mut(id) {
             branch.steps = steps;
             record.is_told = false;
+            // It is more than what the user commented on now.
+            if !changed.is_empty() {
+                record.corrected = None;
+            }
             if branch.state != BranchState::Waiting && !branch.steps.iter().all(is_done) {
                 branch.state = BranchState::Working;
             }

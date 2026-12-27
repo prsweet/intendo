@@ -247,6 +247,83 @@ fn what_was_said_is_kept_when_more_comes_in_before_it_is_taken() {
     assert_eq!(said_by_icons(&world, plan), all);
 }
 
+#[test]
+fn nobody_reads_the_same_twice() {
+    let mut world = World::new();
+    let plan = ready(&mut world);
+    world
+        .comments(plan, vec![comment("icons", "Make it blue")])
+        .expect("comment");
+    world.working("pr-1-icons");
+    world
+        .comments(plan, vec![comment("icons", "Mention it in the readme")])
+        .expect("another");
+    let all = "Drew the icons\n\nMade them blue";
+    let finish = world.finish("pr-1-icons", all, None);
+    assert_refused(finish, "readme");
+    world
+        .finish("pr-1-icons", "The readme has it", None)
+        .expect("finish");
+    let said = said_by_icons(&world, plan);
+    assert_eq!(said, format!("{all}\n\nThe readme has it"));
+    let BranchState::Ready { summary, .. } = world.state(plan, "pr-1") else {
+        panic!("it is not ready");
+    };
+    assert!(
+        summary.ends_with("comments:\n\nMade them blue\n\nThe readme has it"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_verdict_that_is_turned_around_is_not_told_with_its_opposite() {
+    let steps = vec![writes("icons", None), reviews("look", "icons")];
+    let mut world = World::new();
+    let plan = world.propose(vec![branch("pr-1", true, steps)]);
+    let plan = plan.expect("propose");
+    world.approve(plan);
+    world
+        .finish("pr-1-icons", "Drew the icons", None)
+        .expect("finish");
+    world.working("pr-1-look");
+    let manager = Caller::Agent(world.address_of("pr-1"));
+    let tell = agent_hub_client::Tell {
+        to: "look".into(),
+        message: "The brackets are wanted".into(),
+    };
+    world.core.tell(&manager, tell, world.now_ms).expect("tell");
+    let first = world.finish("pr-1-look", "Remove them", Some(Verdict::NeedsChanges));
+    assert_refused(first, "Say all of it again");
+    world
+        .finish("pr-1-look", "It is fine", Some(Verdict::Good))
+        .expect("finish");
+    let look = world.step_of(plan, "look");
+    assert_eq!(look.state.answer(), Some("It is fine"));
+}
+
+#[test]
+fn a_step_that_becomes_another_one_is_no_correction_any_more() {
+    let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);
+    world
+        .finish("pr-1-icons", "Drew the icons", None)
+        .expect("finish");
+    world
+        .comments(plan, vec![comment("icons", "Make it blue")])
+        .expect("comment");
+    let mut another = writes("icons", None);
+    another.task = "Write a theme".into();
+    world.change(plan, vec![branch("pr-1", false, vec![another])]);
+    world.approve(plan);
+    world
+        .finish("pr-1-icons", "Wrote a theme", None)
+        .expect("finish");
+    let BranchState::Ready { summary, .. } = world.state(plan, "pr-1") else {
+        panic!("it is not ready");
+    };
+    assert!(!summary.contains("your comments"), "{summary}");
+    assert!(summary.contains("Wrote a theme"), "{summary}");
+}
+
 fn said_by_icons(world: &World, plan: PlanId) -> String {
     let step = world.step_of(plan, "icons");
     step.state.answer().expect("an answer").to_owned()

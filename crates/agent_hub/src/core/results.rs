@@ -336,7 +336,7 @@ fn accepted(
     step.state = if record.talk.letters.is_empty() {
         StepState::done(handover.answer)
     } else {
-        record.talk.said.push(handover.answer);
+        record.talk.keep_said(handover.answer);
         StepState::Waiting
     };
     let leftovers = left.into_iter().map(|step| Leftover {

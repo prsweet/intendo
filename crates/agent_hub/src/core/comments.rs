@@ -119,12 +119,9 @@ impl Core {
         };
         let answers = corrected.steps.iter().filter_map(|(step, before)| {
             let answer = branch.step(step)?.state.answer()?;
-            Some(
-                answer
-                    .strip_prefix(before.as_str())
-                    .unwrap_or(answer)
-                    .trim(),
-            )
+            let since = answer.strip_prefix(before.as_str());
+            let since = since.and_then(|since| since.strip_prefix("\n\n"));
+            Some(since.unwrap_or(answer).trim())
         });
         let answers = answers.collect::<Vec<_>>().join("\n\n");
         let summary = corrected.summary;

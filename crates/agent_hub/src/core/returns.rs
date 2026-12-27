@@ -158,7 +158,7 @@ fn say_what_was_said(step: &Step, record: &mut StepRecord, letter: &mut String) 
     letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
     if matches!(step.draft.kind, StepKind::Write { .. }) {
         letter.push_str(&format!("\n\nCall `finish` again then. {SAY_WHAT_IS_NEW}"));
-        record.talk.said.push(former.to_owned());
+        record.talk.keep_said(former.to_owned());
     }
 }
 

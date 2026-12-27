@@ -13,7 +13,7 @@ use project::{ProjectPath, buffer_store::BufferStoreEvent};
 use util::ResultExt as _;
 use uuid::Uuid;
 
-use super::{BranchComments, CommentId, ForOne, Sending};
+use super::{BranchComments, CommentId, ForOne, Sending, SentAs};
 
 /// So that the user is asked wherever they merge the branch.
 pub(crate) fn keep_unfinished(comments: &Entity<BranchComments>, cx: &mut App) {
@@ -44,7 +44,7 @@ pub(crate) fn keep_unfinished(comments: &Entity<BranchComments>, cx: &mut App) {
 pub(super) struct SentComment {
     step: StepId,
     text: String,
-    /// How often the step had been done by then.
+    /// See [`SentAs::attempts`].
     attempts: usize,
 }
 
@@ -140,9 +140,16 @@ impl BranchComments {
             return;
         }
         self.finish(cx);
-        for comment in &mut self.comments {
-            let id = &mut comment.sent_as;
-            id.get_or_insert_with(|| Uuid::new_v4().to_string());
+        let attempts = self.comments.iter().map(|comment| {
+            let step = self.is_for(comment, cx);
+            step.map_or(0, |step| step.attempts.len())
+        });
+        let attempts = attempts.collect::<Vec<_>>();
+        for (comment, attempts) in self.comments.iter_mut().zip(attempts) {
+            comment.sent_as.get_or_insert_with(|| SentAs {
+                id: Uuid::new_v4().to_string(),
+                attempts,
+            });
         }
         let for_all = self.by_agent(cx);
         let sent = for_all.iter().flat_map(|it| it.for_the_agent(cx));
@@ -150,10 +157,15 @@ impl BranchComments {
         if comments.is_empty() {
             return;
         }
-        let told = comments.iter().map(|comment| SentComment {
-            step: comment.step.clone(),
-            text: comment.text.clone(),
-            attempts: self.attempts_at(&comment.step, cx),
+        let told = for_all
+            .iter()
+            .filter_map(|it| Some((it.step?, &it.comments)));
+        let told = told.flat_map(|(step, comments)| {
+            comments.iter().map(|(_, comment)| SentComment {
+                step: step.draft.id.clone(),
+                text: comment.text.trim().to_owned(),
+                attempts: comment.sent_as.as_ref().map_or(0, |it| it.attempts),
+            })
         });
         let told = told.collect::<Vec<_>>();
         let call = SendComments {
@@ -198,11 +210,6 @@ impl BranchComments {
             .log_err();
         })
         .detach();
-    }
-
-    fn attempts_at(&self, step: &StepId, cx: &App) -> usize {
-        let step = self.branch(cx).and_then(|branch| branch.step(step));
-        step.map_or(0, |step| step.attempts.len())
     }
 
     /// A new file belongs to the branch once the user has saved it. What programs leave
@@ -296,7 +303,10 @@ impl ForOne<'_> {
             self.comments.iter().map(move |(_, comment)| {
                 let suggested = comment.suggested.as_ref().map(|it| &it.step);
                 let for_the_agent = Comment {
-                    id: comment.sent_as.clone().unwrap_or_default(),
+                    id: comment
+                        .sent_as
+                        .as_ref()
+                        .map_or_else(String::new, |it| it.id.clone()),
                     step: step.clone(),
                     text: comment.text.trim().to_owned(),
                     about: comment.as_it_is_now(cx),

@@ -222,8 +222,9 @@ impl Leftover {
 impl StepRecord {
     /// Work that was handed in goes on, and what was said about it stays true.
     pub(super) fn take_back(&mut self) {
-        let handover = self.handover.take();
-        self.talk.said.extend(handover.map(|it| it.answer));
+        if let Some(handover) = self.handover.take() {
+            self.talk.keep_said(handover.answer);
+        }
     }
 }
 
@@ -280,13 +281,18 @@ impl Talk {
         self.given.drain(..excess);
     }
 
+    /// Some say all of it again, and nobody has to read it twice.
+    pub(super) fn keep_said(&mut self, answer: String) {
+        self.said.retain(|before| !answer.contains(before.as_str()));
+        if !self.said.iter().any(|before| before.contains(&answer)) {
+            self.said.push(answer);
+        }
+    }
+
     /// The last answer with all that was said before, as others read nothing but that.
     pub(super) fn said_in_all(&mut self, answer: String) -> String {
-        let mut said = std::mem::take(&mut self.said);
-        // Some say all of it again.
-        said.retain(|before| !answer.contains(before.as_str()));
-        said.push(answer);
-        said.join("\n\n")
+        self.keep_said(answer);
+        std::mem::take(&mut self.said).join("\n\n")
     }
 
     /// Whoever was here is gone. The next one gets what this one was not told.

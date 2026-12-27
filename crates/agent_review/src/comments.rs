@@ -41,12 +41,20 @@ pub(crate) struct Drafted {
     pub suggested: Option<Author>,
     /// Who the user gave it to instead.
     pub chosen: Option<StepId>,
-    /// See [`agent_hub_client::Comment::id`]. `None` until it is sent, and again once the
-    /// user has changed it.
-    sent_as: Option<String>,
+    /// `None` until it is sent, and again once the user has changed it.
+    sent_as: Option<SentAs>,
     surroundings: Surroundings,
     #[serde(skip)]
     place: Place,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SentAs {
+    /// See [`agent_hub_client::Comment::id`].
+    id: String,
+    /// How often the step had been done by then. If nobody heard that it arrived, it may
+    /// be done long before it is sent again.
+    attempts: usize,
 }
 
 /// Where in its file a comment is now. The lines move while others are added above them.

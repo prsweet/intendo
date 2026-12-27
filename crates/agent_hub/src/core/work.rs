@@ -60,6 +60,13 @@ impl Core {
             bail!("the answer is empty: say what you did or found");
         }
         self.change_plan_of(plan, |core, saved| {
+            // A verdict is one answer, and what comes in may turn it around.
+            let judges = match &seat {
+                Seat::Employee { branch, step, .. } => saved
+                    .step(branch, step)
+                    .is_some_and(|(step, _)| step.draft.kind.judges()),
+                _ => false,
+            };
             let talk = saved.talk_mut(&seat);
             if let Some(talk) = talk.filter(|talk| !talk.letters.is_empty()) {
                 if let Caller::Agent(address) = caller
@@ -71,10 +78,16 @@ impl Core {
                 talk.has_given(talk.letters.len());
                 talk.is_reminded = false;
                 talk.question = None;
-                talk.said.push(answer);
+                let how = match judges {
+                    true => "Say all of it again, with this in mind.",
+                    false => {
+                        talk.keep_said(answer);
+                        SAY_WHAT_IS_NEW
+                    }
+                };
                 bail!(
                     "This came in while you worked. Do it as well, then call `finish` again. \
-                     {SAY_WHAT_IS_NEW}\n\n{letters}"
+                     {how}\n\n{letters}"
                 );
             }
             match &seat {
