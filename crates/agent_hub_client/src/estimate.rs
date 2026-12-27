@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentChoice, BranchDraft, BranchId, Plan, Role, Rules, SavedAgent, Seat, Step, StepKind, Used,
+    AgentChoice, BranchDraft, BranchId, ChatChoice, Plan, Role, Rules, SavedAgent, Seat, Step,
+    StepKind, Used,
 };
 
 /// What agents of one kind used, each for one seat.
@@ -218,6 +219,12 @@ const GETTING_IN: u64 = 60_000;
 /// which loses what it is gone on with for. Of 105 that were, none had less than 206k.
 const NEARLY_FULL: u64 = 150_000;
 
+/// Where that is for a model of which it is known how much it takes. CLIs shorten a
+/// conversation at 85 to 90% of it, and a correction needs room as well.
+fn nearly_full(window: Option<u64>) -> u64 {
+    window.map_or(NEARLY_FULL, |window| window / 4 * 3)
+}
+
 /// How a step can be done again, and about what each way takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Again<'a> {
@@ -242,10 +249,10 @@ pub enum NoChat {
 }
 
 impl Again<'_> {
-    pub fn tokens(&self, wants_new_chat: bool) -> u64 {
-        match self.same_chat {
-            Ok(same_chat) if !wants_new_chat => same_chat.tokens,
-            _ => self.new_chat,
+    pub fn tokens(&self, chat: ChatChoice) -> u64 {
+        match (self.same_chat, chat) {
+            (Ok(same_chat), ChatChoice::Same) => same_chat.tokens,
+            (Err(_), _) | (_, ChatChoice::New) => self.new_chat,
         }
     }
 }
@@ -262,13 +269,13 @@ impl Plan {
             .and_then(|start| self.used_in_attempt(branch, step, start));
         let known = before.and_then(|before| {
             let conversation = before.conversation.as_deref()?;
-            Some((conversation, before.context?))
+            Some((conversation, before.context?, nearly_full(before.window)))
         });
-        let same_chat = match known.filter(|(conversation, _)| !conversation.is_empty()) {
+        let same_chat = match known.filter(|(conversation, ..)| !conversation.is_empty()) {
             None => Err(NoChat::Gone),
-            Some((_, NEARLY_FULL..)) => Err(NoChat::NearlyFull),
+            Some((_, context, nearly_full)) if context >= nearly_full => Err(NoChat::NearlyFull),
             // Assume the first request fills the cache and later ones read from it.
-            Some((conversation, context)) => Ok(SameChat {
+            Some((conversation, context, _)) => Ok(SameChat {
                 conversation,
                 tokens: context * 5 / 4 + context * REQUESTS / 10 + work,
             }),
@@ -358,6 +365,7 @@ mod tests {
             start,
             role: Role::Writer,
             cli: "claude".into(),
+            who: None,
             model: model.map(str::to_owned),
             spent: Spent {
                 input: tokens,
@@ -365,6 +373,7 @@ mod tests {
             },
             conversation: None,
             context: None,
+            window: None,
         }
     }
 

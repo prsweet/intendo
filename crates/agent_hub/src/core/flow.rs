@@ -69,6 +69,7 @@ struct World {
     uses: Spent,
     /// How large its conversation is by then.
     context: u64,
+    window: Option<u64>,
     /// By which start, and what was used from when on.
     uses_read: Vec<(u64, u64)>,
     /// Until when the subscription turns out to be used up once an agent has stopped.
@@ -195,6 +196,7 @@ impl World {
             stopped: Vec::new(),
             uses: Spent::default(),
             context: 200_000,
+            window: None,
             uses_read: Vec::new(),
             limit_found: None,
             shows_its_program: true,
@@ -234,6 +236,7 @@ impl World {
                 let address = format!("t{}", self.next_terminal);
                 let mut record = record(&self.root, &address, "working");
                 record.name = launch.name.clone();
+                record.created_ms = now_ms;
                 record.foreground = self.shows_its_program.then(|| Foreground {
                     name: "claude".into(),
                     argv: vec!["claude".into()],
@@ -279,6 +282,7 @@ impl World {
                     spent: self.uses,
                     conversation: Some(format!("chat {}", start.start.0)),
                     context: Some(self.context),
+                    window: self.window,
                 };
                 self.core.used(start, usage)
             }

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use agent_hub_client::{
-    BranchId, BranchState, Comment, Correction, Plan, PlanState, SendComments, StepId,
+    BranchId, BranchState, ChatChoice, Comment, Correction, Plan, PlanState, SendComments, StepId,
     comments_in_words,
 };
 use anyhow::{Context as _, Result, bail};
@@ -28,7 +28,7 @@ impl Core {
             plan,
             branch: id,
             mut comments,
-            in_new_chats,
+            chats,
         } = sent;
         if *caller != Caller::Editor {
             bail!("only the user comments on a branch");
@@ -90,8 +90,8 @@ impl Core {
         let said = said.collect::<Vec<_>>().join("; ");
         self.change_plan_of(plan, |core, saved| {
             for (step, comments) in &by_step {
-                let wants_new_chat = in_new_chats.contains(step);
-                take_comments(core, saved, &id, step, comments, wants_new_chat, now_ms)?;
+                let chosen = chats.get(step).copied();
+                take_comments(core, saved, &id, step, comments, chosen, now_ms)?;
             }
             begin_correction(saved, &id, by_step.into_keys(), ids);
             anyhow::Ok(())
@@ -155,17 +155,21 @@ fn take_comments(
     id: &BranchId,
     step_id: &StepId,
     comments: &[Comment],
-    wants_new_chat: bool,
+    chosen: Option<ChatChoice>,
     now_ms: u64,
 ) -> Result<()> {
     let letter = format!(
         "The user has read your work and wants this to be different:\n\n{}",
         comments_in_words(comments)
     );
-    let expected = saved.plan.branch(id).and_then(|branch| {
-        let step = branch.step(step_id)?;
+    let known = saved.step(id, step_id);
+    let before = known.and_then(|(_, record)| record.correction);
+    let chat = chosen.or(before.map(|it| it.chat)).unwrap_or_default();
+    // Whoever is at it already does not begin otherwise because of these.
+    let has_begun = before.is_some() && known.is_some_and(|(step, _)| step.agent.is_some());
+    let expected = known.map(|(step, _)| {
         let plan = core.for_comments(&saved.plan);
-        Some(plan.again(id, step).tokens(wants_new_chat))
+        plan.again(id, step).tokens(chat)
     });
     go_back(saved, id, step_id, letter)?;
     for comment in comments {
@@ -175,10 +179,12 @@ fn take_comments(
         step.returned = 0;
         let correction = record.correction.get_or_insert(Correction {
             sent_ms: now_ms,
-            expected: expected.unwrap_or_default(),
             ..Correction::default()
         });
-        correction.wants_new_chat = wants_new_chat;
+        correction.chat = chat;
+        if !has_begun {
+            correction.expected = expected.unwrap_or_default();
+        }
         correction.comments += comments.len() as u32;
         correction.moved += comments.iter().filter(|it| it.is_moved).count() as u32;
     }

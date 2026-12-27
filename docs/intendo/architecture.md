@@ -160,8 +160,8 @@ only told.
   user has to choose, unless only one agent has written anything there.
 - Whoever did a step goes on with it in the same conversation, also where somebody new would take fewer tokens
   (`Plan::again`): only they know what they read and why they did it that way. Somebody new begins if that conversation is
-  gone, belongs to another CLI or is nearly full, or if the user chooses it for a comment. The user sees what both take.
-- What a conversation used is counted from the end of the attempt before, as it holds the earlier ones too.
+  gone, belongs to another agent or CLI or is nearly full, or if the user chooses it for a comment. The user sees what both take.
+- What a conversation used is counted from when the terminal was made, as it holds what earlier ones used too.
 - Each time is a `Correction` with what was expected, what it used, how long it took, and how many comments the user had
   given to somebody else. That is all there is to measure by. There are no events.
 - Work goes on after it was handed in when a comment came late, a check failed or a review wants changes. What was said

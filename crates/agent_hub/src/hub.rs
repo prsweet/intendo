@@ -65,7 +65,8 @@ pub enum Input {
     Launched(Ticket, Result<Launched, NotLaunched>),
     Done(Ticket, Result<Done, String>),
     Offer(String, Offer),
-    Used(SeatStart, Usage),
+    /// None if its CLI did not say.
+    Used(SeatStart, Option<Usage>),
     ScreenRead(String, String),
     History(Box<history::Lookup>),
 }
@@ -120,10 +121,18 @@ pub struct Hub {
     workers: Vec<Worker>,
     overlaps: mpsc::Sender<Work>,
     idle_since_ms: u64,
+    /// How many times it is being read what an agent used. Nobody reads it later, as the
+    /// folder that names the conversation goes with the agent.
+    reads_of_use: usize,
     is_over: bool,
 }
 
 impl Hub {
+    /// Whether another hub could go on from what is saved.
+    fn is_all_saved(&self) -> bool {
+        self.reads_of_use == 0 && self.core.is_all_saved()
+    }
+
     pub fn new(
         location: &HubLocation,
         inputs: mpsc::Sender<Input>,
@@ -162,6 +171,7 @@ impl Hub {
             workers: Vec::new(),
             overlaps,
             idle_since_ms: now_ms(),
+            reads_of_use: 0,
             is_over: false,
         };
         for root in hub.core.roots() {
@@ -245,7 +255,12 @@ impl Hub {
                 }
                 self.core.set_clis(self.clis.list());
             }
-            Input::Used(start, usage) => self.core.used(start, usage),
+            Input::Used(start, usage) => {
+                self.reads_of_use = self.reads_of_use.saturating_sub(1);
+                if let Some(usage) = usage {
+                    self.core.used(start, usage);
+                }
+            }
             Input::ScreenRead(address, screen) => self.core.screen_read(&address, screen, now_ms),
             Input::History(lookup) => self.answer_history(*lookup),
         }
@@ -429,7 +444,7 @@ impl Hub {
         let now_ms = now_ms();
         // Without Herdr nothing goes on. What is open is saved, and the next hub takes it up.
         let is_needed = self.herdr.is_some() && self.core.is_needed();
-        if !self.clients.is_empty() || is_needed || !self.core.is_all_saved() {
+        if !self.clients.is_empty() || is_needed || !self.is_all_saved() {
             self.idle_since_ms = now_ms;
         } else if now_ms >= self.idle_since_ms + IDLE_LIMIT_MS {
             log::info!("nobody needs the hub any more");

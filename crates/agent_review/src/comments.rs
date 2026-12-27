@@ -6,13 +6,13 @@ mod lines;
 mod screens;
 mod sending;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent_hub_client::{
-    Author, Branch, BranchId, BranchState, Plan, PlanId, Step, StepId, Subject,
+    Author, Branch, BranchId, BranchState, ChatChoice, Plan, PlanId, Step, StepId, Subject,
 };
 use agent_hub_store::ProjectAgents;
 use collections::{HashMap, HashSet};
@@ -115,8 +115,8 @@ pub(crate) struct BranchComments {
     last_id: usize,
     writing: Option<Writing>,
     sending: Sending,
-    /// See [`SendComments::in_new_chats`]. For the next time that something is sent.
-    in_new_chats: BTreeSet<StepId>,
+    /// Who does a step the next time, and after how many attempts the user chose that.
+    chats: BTreeMap<StepId, (ChatChoice, usize)>,
     /// While what has changed is not on disk yet.
     save: Option<Task<()>>,
     /// What the user has saved and git may not know yet.
@@ -155,7 +155,7 @@ impl BranchComments {
             last_id: 0,
             writing: None,
             sending: Sending::Idle,
-            in_new_chats: BTreeSet::new(),
+            chats: BTreeMap::new(),
             save: None,
             new_files: HashSet::default(),
             saved_ms: 0,

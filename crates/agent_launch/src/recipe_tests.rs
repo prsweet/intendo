@@ -470,6 +470,7 @@ fn what_claude_used_is_counted_once_and_from_then_on() {
             conversation: Some("two".into()),
             // The last answer: 1 + 20 + 300 + 7.
             context: Some(328),
+            window: None,
         })
     );
     assert_eq!(

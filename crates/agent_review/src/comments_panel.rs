@@ -150,8 +150,10 @@ impl CommentsPanel {
 
     /// Whether the agent knows its work still, as that is what the tokens depend on.
     fn how_it_goes_on(&self, step: &Step, cx: &App) -> Option<AnyElement> {
-        if is_at_work(step) {
-            let at_work = Label::new("Is at work, and gets it right away")
+        if is_there(step) {
+            let is_at_work = step.state == StepState::Working;
+            let at_work = if is_at_work { "at work" } else { "still there" };
+            let at_work = Label::new(format!("Is {at_work}, and gets it right away"))
                 .size(LabelSize::Small)
                 .color(Color::Muted);
             return Some(at_work.into_any_element());
@@ -305,14 +307,14 @@ impl CommentsPanel {
             let for_all = comments.by_agent(cx);
             let steps = for_all.iter().filter_map(|it| it.step);
             // Whoever is at work knows everything already, so that takes little.
-            let begin = steps.filter(|step| !is_at_work(step)).collect::<Vec<_>>();
+            let begin = steps.filter(|step| !is_there(step)).collect::<Vec<_>>();
             if begin.is_empty() && for_all.iter().any(|it| it.step.is_some()) {
                 return "Goes into the work in progress".into();
             }
             let takes = begin.iter();
             let takes = takes.map(|step| {
                 let again = plan.again(&comments.branch, step);
-                again.tokens(comments.wants_new_chat(step))
+                again.tokens(comments.chosen_chat(step).unwrap_or_default())
             });
             format!("About {} tokens", tokens_in_words(takes.sum()))
         });
@@ -376,8 +378,13 @@ impl CommentsPanel {
     }
 }
 
-fn is_at_work(step: &Step) -> bool {
-    step.agent.is_some() && step.state == StepState::Working
+/// Whether whoever does the step has not left, also while its work is checked or reviewed.
+fn is_there(step: &Step) -> bool {
+    let has_not_ended = matches!(
+        step.state,
+        StepState::Working | StepState::Checking | StepState::InReview { .. }
+    );
+    step.agent.is_some() && has_not_ended
 }
 
 fn about_in_words(comment: &Drafted, cx: &App) -> String {

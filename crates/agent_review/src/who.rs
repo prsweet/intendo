@@ -1,6 +1,6 @@
 //! Who gets a comment, and how to give it to somebody else.
 
-use agent_hub_client::{Again, Branch, NoChat, Step, tokens_in_words};
+use agent_hub_client::{Again, Branch, ChatChoice, NoChat, Step, tokens_in_words};
 use gpui::{Anchor, Entity};
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 
@@ -20,9 +20,12 @@ pub(crate) fn choose_chat(
     comments: Entity<BranchComments>,
     cx: &App,
 ) -> AnyElement {
-    let in_words = |wants_new_chat| {
-        let chat = if wants_new_chat { "New" } else { "Same" };
-        let tokens = tokens_in_words(again.tokens(wants_new_chat));
+    let in_words = |chat| {
+        let tokens = tokens_in_words(again.tokens(chat));
+        let chat = match chat {
+            ChatChoice::Same => "Same",
+            ChatChoice::New => "New",
+        };
         SharedString::from(format!("{chat} chat, ~{tokens}"))
     };
     if let Err(reason) = again.same_chat {
@@ -30,18 +33,18 @@ pub(crate) fn choose_chat(
             NoChat::Gone => "the old one can't be opened",
             NoChat::NearlyFull => "the old one is nearly full",
         };
-        return Label::new(format!("{}, as {reason}", in_words(true)))
+        return Label::new(format!("{}, as {reason}", in_words(ChatChoice::New)))
             .size(LabelSize::Small)
             .color(Color::Muted)
             .into_any_element();
     }
     let id = step.draft.id.clone();
     let element_id = ElementId::from(SharedString::from(format!("chat-for-{}", id.0)));
-    let wants_new_chat = comments.read(cx).wants_new_chat(step);
-    let ways = [false, true].map(|wants_new| (wants_new, in_words(wants_new)));
+    let chosen = comments.read(cx).chosen_chat(step).unwrap_or_default();
+    let ways = [ChatChoice::Same, ChatChoice::New].map(|chat| (chat, in_words(chat)));
     PopoverMenu::new((element_id.clone(), "menu"))
         .trigger_with_tooltip(
-            Button::new((element_id, "chat"), in_words(wants_new_chat))
+            Button::new((element_id, "chat"), in_words(chosen))
                 .label_size(LabelSize::Small)
                 .color(Color::Muted)
                 .tab_index(0_isize)
@@ -59,12 +62,10 @@ pub(crate) fn choose_chat(
         .menu(move |window, cx| {
             let (id, comments, ways) = (id.clone(), comments.clone(), ways.clone());
             Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                ways.into_iter().fold(menu, |menu, (wants_new, label)| {
+                ways.into_iter().fold(menu, |menu, (chat, label)| {
                     let (id, comments) = (id.clone(), comments.clone());
                     menu.entry(label, None, move |_, cx| {
-                        comments.update(cx, |comments, cx| {
-                            comments.choose_chat(id.clone(), wants_new, cx)
-                        })
+                        comments.update(cx, |comments, cx| comments.choose_chat(&id, chat, cx))
                     })
                 })
             }))

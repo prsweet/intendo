@@ -13,7 +13,7 @@ use util::command::new_command;
 use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent, span_in_words};
 use crate::shell::command_line;
-use crate::spent::{Conversation, time_ms};
+use crate::spent::{Conversation, Size, time_ms};
 use crate::start::{environment, instructions, path_text, tool_names};
 use crate::{Assignment, Start};
 
@@ -85,7 +85,7 @@ impl Recipe for Codex {
         Ok(Some(all))
     }
 
-    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+    fn size(&self, conversation: &Conversation) -> Result<Option<Size>> {
         let Some(home) = home() else {
             return Ok(None);
         };
@@ -358,7 +358,7 @@ fn record_of<'a>(records: &'a [PathBuf], conversation: &str) -> Option<&'a PathB
 
 /// What a conversation used since then, and how large it is by now. Codex writes how much
 /// it used in all, so what was before is taken off.
-fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
+fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<Size>)> {
     #[derive(Deserialize)]
     struct Line {
         timestamp: Option<String>,
@@ -372,6 +372,7 @@ fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
     struct Info {
         total_token_usage: Usage,
         last_token_usage: Option<Usage>,
+        model_context_window: Option<u64>,
     }
     #[derive(Default, Deserialize)]
     #[serde(default)]
@@ -383,7 +384,7 @@ fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
     }
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let (mut before, mut all) = (Usage::default(), Usage::default());
-    let mut context = None;
+    let mut size = None;
     for line in BufReader::new(file).lines() {
         let line = line?;
         if !line.contains("\"token_count\"") {
@@ -397,7 +398,10 @@ fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
             continue;
         };
         if let Some(last) = info.last_token_usage {
-            context = Some(last.input_tokens + last.output_tokens);
+            size = Some(Size {
+                tokens: last.input_tokens + last.output_tokens,
+                window: info.model_context_window,
+            });
         }
         let time = timestamp.as_deref().and_then(time_ms);
         if time.is_none_or(|time| time < since_ms) {
@@ -418,12 +422,51 @@ fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
         again,
         output: since(|it| it.output_tokens),
     };
-    Ok((spent, context))
+    Ok((spent, size))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::CLI;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn its_record_says_what_was_used_since_a_time_and_how_large_the_conversation_is() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let record = folder.path().join("rollout-1-chat.jsonl");
+        let line = |hour: u32, input: u64, again: u64, output: u64, last: u64| {
+            let all = json!({
+                "input_tokens": input, "cached_input_tokens": again, "output_tokens": output,
+            });
+            let info = json!({
+                "total_token_usage": all,
+                "last_token_usage": { "input_tokens": last, "output_tokens": 40 },
+                "model_context_window": 258_400,
+            });
+            let line = json!({
+                "timestamp": format!("2026-12-27T0{hour}:00:00.000Z"),
+                "payload": { "type": "token_count", "info": info },
+            });
+            format!("{line}\n")
+        };
+        let lines = line(1, 1_000, 600, 50, 1_000) + &line(3, 3_000, 2_100, 90, 2_000);
+        std::fs::write(&record, lines).expect("the record");
+        let since_ms = time_ms("2026-12-27T02:00:00Z").expect("a time");
+        let (spent, size) = read_record(&record, since_ms).expect("it is read");
+        let expected = Spent {
+            input: 500,
+            kept: 0,
+            again: 1_500,
+            output: 40,
+        };
+        assert_eq!(spent, expected);
+        let expected = Size {
+            tokens: 2_040,
+            window: Some(258_400),
+        };
+        assert_eq!(size, Some(expected));
+    }
 
     const COMPOSER: &str =
         "› Ask Codex to do anything\n\n  GPT-6-Luna low\n  ← for agents · ? for shortcuts\n";

@@ -290,7 +290,7 @@ impl Hub {
                 now::<AnswerLater>(self.core.answer_later(&caller, id)?)
             }
             ExitHub::METHOD => {
-                if !self.core.is_all_saved() {
+                if !self.is_all_saved() {
                     bail!("the hub is in the middle of something");
                 }
                 log::info!("making room for a newer program");
@@ -363,7 +363,7 @@ impl Hub {
     }
 
     fn hello(&mut self, id: ClientId, hello: Hello, now_ms: u64) -> Result<Answer> {
-        let is_replaced = self.program.is_replaced() && self.core.is_all_saved();
+        let is_replaced = self.program.is_replaced() && self.is_all_saved();
         let welcome = Welcome {
             protocol: PROTOCOL,
             restarting: is_replaced,

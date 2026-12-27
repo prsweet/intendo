@@ -74,6 +74,16 @@ pub struct Usage {
     pub conversation: Option<String>,
     /// How many tokens that has by now.
     pub context: Option<u64>,
+    /// How many its model takes at most, if the CLI says so.
+    pub window: Option<u64>,
+}
+
+/// How large a conversation is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub tokens: u64,
+    /// See [`Usage::window`].
+    pub window: Option<u64>,
 }
 
 /// What was used in these conversations since then. `None` if the CLI does not say.
@@ -89,11 +99,12 @@ pub fn usage(
         let Some(spent) = cli.recipe.spent(conversations, since_ms)? else {
             return Ok(None);
         };
-        let context = cli.recipe.context(last)?;
+        let size = cli.recipe.size(last)?;
         anyhow::Ok(Some(Usage {
             spent,
-            conversation: context.is_some().then(|| last.id.clone()),
-            context,
+            conversation: size.is_some().then(|| last.id.clone()),
+            context: size.map(|size| size.tokens),
+            window: size.and_then(|size| size.window),
         }))
     };
     read().with_context(|| format!("reading what {} used", cli.name))

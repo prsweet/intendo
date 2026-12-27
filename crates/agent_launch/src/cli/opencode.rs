@@ -12,7 +12,7 @@ use util::command::new_command;
 use super::{AgentCli, Guard, Recipe};
 use crate::models::{Offer, Question};
 use crate::shell::command_line;
-use crate::spent::{Conversation, conversations_path, entry};
+use crate::spent::{Conversation, Size, conversations_path, entry};
 use crate::start::{environment, instructions, path_text, rules_path};
 use crate::{Assignment, Start};
 
@@ -136,10 +136,13 @@ impl Recipe for OpenCode {
         Ok(Some(all))
     }
 
-    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+    fn size(&self, conversation: &Conversation) -> Result<Option<Size>> {
         let page = answers(&conversation.id, None)?;
         let last = page.data.iter().find_map(|answer| answer.tokens.as_ref());
-        Ok(last.map(|it| it.input + it.cache.read + it.cache.write + it.output))
+        Ok(last.map(|it| Size {
+            tokens: it.input + it.cache.read + it.cache.write + it.output,
+            window: None,
+        }))
     }
 
     fn has_kept(&self, conversation: &str, _folder: &Path) -> bool {

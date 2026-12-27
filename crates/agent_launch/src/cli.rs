@@ -19,7 +19,7 @@ use agent_hub_client::{Role, Spent};
 use anyhow::{Result, bail};
 
 use crate::models::Question;
-use crate::spent::Conversation;
+use crate::spent::{Conversation, Size};
 use crate::{Assignment, Hook, Start};
 
 #[derive(Clone, Copy, Debug)]
@@ -103,9 +103,9 @@ pub(crate) trait Recipe: Debug + Sync {
         Ok(None)
     }
 
-    /// How many tokens a conversation had at its end. Whoever goes on with it reads them
+    /// How large a conversation was at its end. Whoever goes on with it reads all of it
     /// again. `None` if [`Recipe::start`] can't go on with one.
-    fn context(&self, _conversation: &Conversation) -> Result<Option<u64>> {
+    fn size(&self, _conversation: &Conversation) -> Result<Option<Size>> {
         Ok(None)
     }
 

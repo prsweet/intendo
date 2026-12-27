@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agent_hub_client::{
-    BranchState, ProjectState, Role, Seat, Spent, Standing, StepId, StepState, Used,
+    BranchState, Party, ProjectState, Role, Seat, Spent, Standing, StepId, StepState, Used,
 };
 use agent_hub_store::{UnfinishedWork, test_hub::TestHub};
 use git::Oid;
@@ -303,35 +303,59 @@ async fn whoever_did_it_goes_on_unless_the_user_wants_somebody_new(cx: &mut Test
             start: 7,
             role: Role::Writer,
             cli: "claude".into(),
+            who: None,
             model: None,
             spent: Spent::default(),
             conversation: Some("the chat".into()),
             context: Some(100_000),
+            window: None,
         });
     });
-    let mut new_chats = |clicks: &[&'static str]| {
-        test.comment_on(&editor, 2..=2);
+    fn chats(
+        test: &mut Test,
+        editor: &Entity<Editor>,
+        clicks: &[&'static str],
+    ) -> serde_json::Value {
+        test.comment_on(editor, 2..=2);
         test.type_and_add("Say why");
         for click in clicks {
             test.click(click);
         }
         test.click("send-comments");
         let calls = test.hub.take_calls().into_iter();
-        let mut calls = calls.map(|(_, call)| call["in_new_chats"].clone());
+        let mut calls = calls.map(|(_, call)| call["chats"].clone());
         calls.next().expect("it was sent")
-    };
-    assert_eq!(new_chats(&[]), json!([]));
+    }
+    assert_eq!(chats(&mut test, &editor, &[]), json!({}));
     let choose = &["choose-chat", "MENU_ITEM-New chat, ~80k"];
-    assert_eq!(new_chats(choose), json!(["visit"]));
+    assert_eq!(chats(&mut test, &editor, choose), json!({"visit": "new"}));
+    // Nobody has begun with it, so this goes along.
+    assert_eq!(chats(&mut test, &editor, &[]), json!({"visit": "new"}));
+    let change_their_mind = &["choose-chat", "MENU_ITEM-Same chat, ~225k"];
+    let same = json!({"visit": "same"});
+    assert_eq!(chats(&mut test, &editor, change_their_mind), same);
+
     // It was for that one time.
-    assert_eq!(new_chats(&[]), json!([]));
-    let change_their_mind = &[
-        "choose-chat",
-        "MENU_ITEM-New chat, ~80k",
-        "choose-chat",
-        "MENU_ITEM-Same chat, ~225k",
-    ];
-    assert_eq!(new_chats(change_their_mind), json!([]));
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        let last = step.attempts.last().unwrap().clone();
+        step.attempts.push(last);
+    });
+    assert_eq!(chats(&mut test, &editor, &[]), json!({}));
+
+    // Whoever is still there gets it, so there is nothing to choose.
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    assert!(test.is_shown("choose-chat"));
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.agent = Some(Party {
+            address: Some("t1".into()),
+            name: "visit".into(),
+        });
+        step.state = StepState::Checking;
+    });
+    assert!(!test.is_shown("choose-chat"));
 }
 
 #[gpui::test]

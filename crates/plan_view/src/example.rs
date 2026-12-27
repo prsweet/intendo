@@ -334,6 +334,7 @@ fn running(agents: &mut Vec<Agent>) -> Plan {
         start: 0,
         role,
         cli: cli.into(),
+        who: None,
         model: model.map(Into::into),
         spent: Spent {
             input,
@@ -341,6 +342,7 @@ fn running(agents: &mut Vec<Agent>) -> Plan {
         },
         conversation: None,
         context: None,
+        window: None,
     };
     let sessions = || BranchId("sessions".into());
     let employee = |step: &str| Seat::Employee {

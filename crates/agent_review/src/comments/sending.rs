@@ -1,7 +1,7 @@
 //! How the comments get to the agents, together with what the user has edited.
 
 use agent_hub_client::{
-    Comment, ScreenTime, SendComments, Standing, Step, StepId, StepState, Subject,
+    ChatChoice, Comment, ScreenTime, SendComments, Standing, Step, StepId, StepState, Subject,
     comments_in_words, now_ms,
 };
 use agent_hub_store::{Unfinished, UnfinishedWork};
@@ -120,7 +120,6 @@ impl BranchComments {
             step.is_some_and(|step| !it.is_done_in(step))
         });
         self.sent.extend(sent);
-        self.in_new_chats.clear();
         self.comments.retain(|comment| !ids.contains(&comment.id));
         self.changed(cx);
     }
@@ -134,16 +133,19 @@ impl BranchComments {
         changed.unwrap_or(0).max(self.saved_ms)
     }
 
-    pub fn wants_new_chat(&self, step: &Step) -> bool {
-        self.in_new_chats.contains(&step.draft.id)
+    /// It holds until the step was done again, also for comments that are sent in between.
+    pub fn chosen_chat(&self, step: &Step) -> Option<ChatChoice> {
+        let (chat, attempts) = self.chats.get(&step.draft.id)?;
+        (*attempts == step.attempts.len()).then_some(*chat)
     }
 
-    pub fn choose_chat(&mut self, step: StepId, wants_new: bool, cx: &mut Context<Self>) {
-        match wants_new {
-            true => self.in_new_chats.insert(step),
-            false => self.in_new_chats.remove(&step),
-        };
-        cx.notify();
+    pub fn choose_chat(&mut self, step: &StepId, chat: ChatChoice, cx: &mut Context<Self>) {
+        let branch = self.branch(cx);
+        let attempts = branch.and_then(|branch| Some(branch.step(step)?.attempts.len()));
+        if let Some(attempts) = attempts {
+            self.chats.insert(step.clone(), (chat, attempts));
+            cx.notify();
+        }
     }
 
     pub fn sending(&self) -> &Sending {
@@ -214,11 +216,14 @@ impl BranchComments {
             })
         });
         let told = told.collect::<Vec<_>>();
+        let steps = for_all.iter().filter_map(|it| it.step);
+        let chats = steps.filter_map(|step| Some((step.draft.id.clone(), self.chosen_chat(step)?)));
+        let chats = chats.collect();
         let call = SendComments {
             plan: self.plan,
             branch: self.branch.clone(),
             comments,
-            in_new_chats: self.in_new_chats.clone(),
+            chats,
         };
         // Should Intendo end before it hears that they have arrived, they are sent again
         // under the same ids, and the hub knows them.

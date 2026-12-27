@@ -1,7 +1,7 @@
 //! What the user has to say about work that is in a branch, line by line. It goes straight
 //! to whoever did it.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -19,9 +19,21 @@ pub struct SendComments {
     pub plan: PlanId,
     pub branch: BranchId,
     pub comments: Vec<Comment>,
-    /// The steps that the user wants somebody new for, though whoever did them could go on.
+    /// What the user chose for steps that nobody is at. What they chose before for a correction
+    /// that has not begun holds otherwise.
     #[serde(default)]
-    pub in_new_chats: BTreeSet<StepId>,
+    pub chats: BTreeMap<StepId, ChatChoice>,
+}
+
+/// Who does a step again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatChoice {
+    /// Whoever did it, in the same conversation. Somebody new where that can't be, see
+    /// [`Plan::again`].
+    #[default]
+    Same,
+    New,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

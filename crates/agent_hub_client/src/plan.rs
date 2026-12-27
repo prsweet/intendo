@@ -119,6 +119,9 @@ pub struct Used {
     pub start: u64,
     pub role: Role,
     pub cli: String,
+    /// The saved agent that it was. None in plans from before this was kept.
+    #[serde(default)]
+    pub who: Option<String>,
     /// As it was chosen. The CLI's own choice if unset.
     pub model: Option<String>,
     pub spent: Spent,
@@ -130,6 +133,9 @@ pub struct Used {
     /// them all again.
     #[serde(default)]
     pub context: Option<u64>,
+    /// How many the model takes at most, if the CLI says so.
+    #[serde(default)]
+    pub window: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

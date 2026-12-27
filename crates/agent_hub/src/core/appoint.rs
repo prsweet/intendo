@@ -1,7 +1,9 @@
 //! Who sits in the seats of a plan: whom to start, and what follows when an agent
 //! can't be started or is gone.
 
-use agent_hub_client::{BranchId, BranchState, Party, Seat, Step, StepId, StepKind, StepState};
+use agent_hub_client::{
+    BranchId, BranchState, ChatChoice, Party, Seat, Step, StepId, StepKind, StepState,
+};
 
 use super::Core;
 use super::handover::fail_step;
@@ -112,7 +114,10 @@ impl Core {
     /// What whoever does a step again goes on with. See [`Plan::again`].
     fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<Continued> {
         let (_, record) = saved.step(id, &step.draft.id)?;
-        if record.correction.is_some_and(|it| it.wants_new_chat) {
+        if record
+            .correction
+            .is_some_and(|it| it.chat == ChatChoice::New)
+        {
             return None;
         }
         let plan = self.for_comments(&saved.plan);

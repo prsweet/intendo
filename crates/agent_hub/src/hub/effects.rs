@@ -118,7 +118,7 @@ impl Hub {
         })
     }
 
-    fn read_use(&self, start: SeatStart, since_ms: u64) {
+    fn read_use(&mut self, start: SeatStart, since_ms: u64) {
         // At once, as the folder goes with its agent.
         let session = launch::session(self.location.directory(), start.start);
         let conversations = agent_launch::conversations(&session);
@@ -126,6 +126,7 @@ impl Hub {
             return;
         }
         let inputs = self.inputs.clone();
+        self.reads_of_use += 1;
         smol::spawn(async move {
             let cli = start.cli;
             let folder = start.folder.clone();
@@ -141,14 +142,12 @@ impl Hub {
                 }
                 anyhow::Ok(usage)
             };
-            match smol::unblock(read).await {
-                Ok(Some(usage)) => {
-                    if inputs.send(Input::Used(start, usage)).is_err() {
-                        log::debug!("the hub ended before it knew what was used");
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => log::warn!("{error:#}"),
+            let usage = smol::unblock(read).await.unwrap_or_else(|error| {
+                log::warn!("{error:#}");
+                None
+            });
+            if inputs.send(Input::Used(start, usage)).is_err() {
+                log::debug!("the hub ended before it knew what was used");
             }
         })
         .detach();

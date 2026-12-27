@@ -60,7 +60,7 @@ fn both_screens_survive_a_correction_and_a_new_hub() {
                     has_changed: false,
                 },
             }],
-            in_new_chats: Default::default(),
+            chats: Default::default(),
         })
         .unwrap();
     world.wait_plan("the correction was accepted", |plan| {

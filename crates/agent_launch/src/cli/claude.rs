@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent};
 use crate::shell::command_line;
-use crate::spent::{Conversation, conversations_path, time_ms};
+use crate::spent::{Conversation, Size, conversations_path, time_ms};
 use crate::start::{
     branch_folders, environment, git_directories, hook_command, instructions, path_text, real,
     rules_path, tool_names,
@@ -230,7 +230,7 @@ impl Recipe for Claude {
         Ok(Some(answers.into_values().sum()))
     }
 
-    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+    fn size(&self, conversation: &Conversation) -> Result<Option<Size>> {
         let Some(record) = conversation.record.as_deref() else {
             return Ok(None);
         };
@@ -368,10 +368,13 @@ fn subagents(record: &Path) -> Vec<PathBuf> {
 }
 
 /// All that the last answer read and said, which is what the next one begins with.
-fn last_context(record: &Path) -> Result<Option<u64>> {
+fn last_context(record: &Path) -> Result<Option<Size>> {
     let mut last = None;
     each_answer(record, |_, _, spent| last = Some(spent))?;
-    Ok(last.map(|last| last.input + last.kept + last.again + last.output))
+    Ok(last.map(|last| Size {
+        tokens: last.input + last.kept + last.again + last.output,
+        window: None,
+    }))
 }
 
 fn read_answers(path: &Path, since_ms: u64, answers: &mut HashMap<String, Spent>) -> Result<()> {

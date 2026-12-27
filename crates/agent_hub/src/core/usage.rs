@@ -8,6 +8,7 @@ use agent_files::Program;
 use agent_hub_client::{AgentChoice, Plan, PlanId, Role, Seat, Typical, Used};
 use agent_launch::{AgentCli, Usage, known_agents};
 
+use super::directory::SAVED_AS_LABEL;
 use super::records::{SavedPlan, plan_of};
 use super::seats::{MODEL_LABEL, session_of};
 use super::terminals::Activity;
@@ -23,6 +24,8 @@ pub struct SeatStart {
     pub cli: &'static AgentCli,
     /// Some CLIs keep conversations by the folder the writer worked in.
     pub folder: Option<PathBuf>,
+    /// The saved agent that it is.
+    pub who: Option<String>,
     /// As it was chosen in the plan.
     pub model: Option<String>,
 }
@@ -86,8 +89,9 @@ impl Core {
             };
             let since_ms = match seat {
                 Seat::ProjectManager => saved.begun_ms,
-                Seat::BranchManager { .. } => 0,
-                Seat::Employee { .. } => saved.work_began_ms(&seat, start),
+                // It may go on with the conversation of an earlier one, whose use is counted
+                // there. Two never work in one seat at the same time.
+                Seat::BranchManager { .. } | Seat::Employee { .. } => terminal.record.created_ms,
             };
             let folder = match &seat {
                 Seat::Employee { branch, step, .. }
@@ -107,6 +111,7 @@ impl Core {
                     start,
                     cli,
                     folder,
+                    who: terminal.record.labels.get(SAVED_AS_LABEL).cloned(),
                     model: model.clone(),
                 },
                 since_ms,
@@ -119,6 +124,7 @@ impl Core {
             spent,
             conversation,
             context,
+            window,
         } = usage;
         if spent.is_nothing() {
             return;
@@ -128,6 +134,7 @@ impl Core {
             seat,
             start,
             cli,
+            who,
             model,
             ..
         } = start;
@@ -143,16 +150,19 @@ impl Core {
                     known.spent = spent;
                     known.conversation = conversation;
                     known.context = context;
+                    known.window = window;
                 }
                 (None, Some(role)) => saved.plan.used.push(Used {
                     seat,
                     start: start.0,
                     role,
                     cli: cli.id.to_owned(),
+                    who,
                     model,
                     spent,
                     conversation,
                     context,
+                    window,
                 }),
                 // The step is not there any more.
                 (None, None) => {}
@@ -200,8 +210,9 @@ impl Core {
         Some(self.runs_on(&saved.plan.project, choice?))
     }
 
-    /// A saved agent can change CLI between attempts. Keep its history, but offer only
-    /// conversations the current writer can use, both in the editor and when starting it.
+    /// A step can be given to another agent, and an agent can change its CLI. Keep the history,
+    /// but offer only conversations of the current writer that it can use, both in the editor and
+    /// when starting it: another agent has other instructions.
     pub(super) fn for_comments<'a>(&self, plan: &'a Plan) -> Cow<'a, Plan> {
         let mut shown = Cow::Borrowed(plan);
         for (index, used) in plan.used.iter().enumerate() {
@@ -213,11 +224,16 @@ impl Core {
             };
             let writer = plan.branch(branch).and_then(|branch| branch.step(step));
             let cli = writer.and_then(|step| self.runs_on(&plan.project, &step.draft.who).cli);
+            let is_another = used
+                .who
+                .as_deref()
+                .zip(writer)
+                .is_some_and(|(who, writer)| who != writer.draft.who.name());
             let installed = self
                 .clis
                 .iter()
                 .any(|it| it.id == used.cli && it.roles.contains(&Role::Writer));
-            if (!installed || cli.as_ref() != Some(&used.cli))
+            if (!installed || is_another || cli.as_ref() != Some(&used.cli))
                 && let Some(used) = shown.to_mut().used.get_mut(index)
             {
                 used.conversation = None;
@@ -244,22 +260,6 @@ impl Core {
                 }
             }
         }
-    }
-}
-
-impl SavedPlan {
-    /// When the attempt before this start was done, as it may go on with the conversation of
-    /// that one. What was used until then was counted there.
-    fn work_began_ms(&self, seat: &Seat, start: Ticket) -> u64 {
-        let Seat::Employee { branch, step, .. } = seat else {
-            return 0;
-        };
-        let Some((step, _)) = self.step(branch, step) else {
-            return 0;
-        };
-        let attempts = step.attempts.iter();
-        let before = attempts.take_while(|attempt| attempt.start != Some(start.0));
-        before.last().map_or(0, |attempt| attempt.done_ms)
     }
 }
 
