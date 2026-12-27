@@ -74,12 +74,13 @@ fn done_again(branch: &Branch, step: &Step, said: &[String]) -> String {
 
 /// The same for whoever did the step and still has that conversation. It pays again for all
 /// that it is told twice.
-pub(super) fn employee_goes_on(step: &Step) -> String {
+pub(super) fn employee_goes_on(branch: &Branch, step: &Step) -> String {
     format!(
         "You go on with the step that you handed in: {}\n\nSomething about it has to be \
          different, which you are told below. Change only that. What you were told about the \
-         step still holds, and your folder has your work as it was committed.",
-        step.draft.title
+         step still holds, and your folder has your work as it was committed.\n\nThe goal of \
+         the branch as it is now: {}",
+        step.draft.title, branch.goal
     )
 }
 

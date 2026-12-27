@@ -14,8 +14,6 @@ use util::process::Child;
 
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const LINES: usize = 200;
-/// How test runners say that something is fine, at the beginning or the end of a line.
-const FINE: &[&str] = &["ok", "PASS", "PASSED", "✓", "✔", "√"];
 /// One check often keeps all cores busy. With many at once none ends in time, and the
 /// user can't work beside them.
 const AT_ONCE: usize = 2;
@@ -157,11 +155,23 @@ async fn run_with_limit(
 
 /// Hundreds of tests can pass beside the one that fails, and whoever repairs it reads and
 /// pays for each line with every request that follows.
+///
+/// Only what a test runner is known to print counts: what failed can end with "ok" as well.
 fn is_fine(line: &str) -> bool {
-    let word = |word: Option<&str>| word.is_some_and(|it| FINE.contains(&it.trim_end_matches(':')));
+    let line = line.trim();
     let mut words = line.split_whitespace();
-    // `not ok` is how others say that it is not.
-    word(words.clone().next()) || word(words.next_back()) && words.next_back() != Some("not")
+    let (Some(first), Some(second)) = (words.next(), words.next()) else {
+        return false;
+    };
+    match first {
+        "✓" | "✔" | "√" => true,
+        // cargo nextest gives the time, jest the file.
+        "PASS" => second.starts_with('[') || second.contains('/'),
+        // The Test Anything Protocol.
+        "ok" => second.parse::<u32>().is_ok(),
+        _ if first.contains("::") => second == "PASSED",
+        _ => first.starts_with("test") && line.ends_with(" ... ok"),
+    }
 }
 
 #[cfg(test)]
@@ -224,10 +234,13 @@ mod tests {
             ]
         );
         for fine in [
+            "test shop::adds ... ok",
+            "test_adds (shop.Shop.test_adds) ... ok",
             "ok 1 - adds",
             "  ✓ adds (2 ms)",
-            "PASS [0.01s] shop adds",
-            "ok: adds",
+            "PASS [   0.010s] shop adds",
+            "PASS src/shop.test.js",
+            "shop.py::test_adds PASSED [ 10%]",
         ] {
             assert!(is_fine(fine), "{fine}");
         }
@@ -237,6 +250,10 @@ mod tests {
             "test adds ... FAILED",
             "test result: ok. 3 passed; 1 failed",
             "the books are not ok",
+            "not ok 1 - response should be ok",
+            "AssertionError: expected status ok",
+            "ok was expected",
+            "PASS is not set",
             "",
         ] {
             assert!(!is_fine(told), "{told}");

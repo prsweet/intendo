@@ -1,6 +1,6 @@
 //! The user reads what is in a branch and says what has to be different.
 
-use agent_hub_client::{Comment, Seat, SendComments, Step, Subject};
+use agent_hub_client::{Comment, Correction, Seat, SendComments, Step, Subject};
 
 use super::*;
 
@@ -524,8 +524,55 @@ fn only_a_cheaper_conversation_goes_on() {
         }
         world.finish("pr-1-icons", "Smaller", None).expect("it");
         world.replace_hub();
-        // Between what was expected and the 5,000 that it took.
-        assert_eq!(takes(&world), if goes_on { 61_000 } else { 42_500 });
+        // It took 5,000, so somebody new needs less to get in than the 60,000 expected.
+        assert_eq!(takes(&world), if goes_on { 61_000 } else { 50_000 });
+    }
+}
+
+#[test]
+fn a_small_correction_elsewhere_does_not_make_a_large_one_begin_anew() {
+    let mut world = World::new();
+    world.uses.output = 1_000;
+    world.context = 10_000;
+    let plan = ready(&mut world);
+    let icons = world.step_of(plan, "icons");
+    let mut plan = world.core.plan(plan).expect("plan").clone();
+    let first = icons.attempts[0].start.expect("a start");
+    for used in &mut plan.used {
+        if used.start == first {
+            used.spent.output = 288_000;
+        }
+    }
+    let pr = BranchId("pr-1".into());
+    assert_eq!(plan.correction_takes(&pr, &icons), 260_500);
+    let mut steps = plan.branches[0].steps.iter_mut();
+    let runner = steps.find(|step| step.draft.id == StepId("runner".into()));
+    let runner = runner.expect("a step");
+    runner.attempts[0].correction = Some(Correction {
+        began_anew: true,
+        ..Correction::default()
+    });
+    assert!(plan.goes_on_with(&pr, &icons).is_some());
+    assert_eq!(plan.correction_takes(&pr, &icons), 260_500);
+}
+
+#[test]
+fn whoever_goes_on_hears_of_a_goal_that_changed() {
+    let mut world = World::new();
+    world.uses.output = 1_000;
+    world.context = 10_000;
+    let plan = ready(&mut world);
+    let mut other = branch("pr-1", true, vec![]);
+    other.goal = "Icons for the blind too".into();
+    world.change(plan, vec![other]);
+    world.approve(plan);
+    world
+        .comments(plan, vec![comment("icons", "Smaller")])
+        .expect("comments");
+    let (_, launch) = world.launches.last().expect("a start");
+    let continued = launch.goes_on_with.as_ref().expect("the same conversation");
+    for told in ["Icons for the blind too", "Smaller"] {
+        assert!(continued.message.contains(told), "{}", continued.message);
     }
 }
 

@@ -287,9 +287,11 @@ pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
 /// What whoever goes on with the conversation of a step has not heard in it.
 pub(super) fn new_in(saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
     let talk = saved.talk(&saved.employee_seat(id, &step.draft.id))?;
+    let branch = saved.plan.branch(id)?;
     let parts = [
-        Some(employee_goes_on(step)),
-        notes_of(saved.plan.branch(id)?),
+        // The goal can be another one since, while the step is the same.
+        Some(employee_goes_on(branch, step)),
+        notes_of(branch),
         since_then(talk),
         (!talk.letters.is_empty()).then(|| talk.letters.join("\n\n")),
     ];

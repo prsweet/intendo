@@ -228,11 +228,8 @@ impl Plan {
     }
 
     fn correction(&self, branch: &BranchId, step: &Step) -> (Option<&Used>, u64) {
-        let first = step.attempts.first().and_then(|attempt| attempt.start);
-        let first = first.and_then(|start| self.used_in_attempt(branch, step, start));
-        let first = first.map_or(0, |used| used.spent.tokens());
-        let work = CORRECTION.max(first / PART_OF_THE_STEP);
-        let anew = self.beginning_anew(GETTING_IN + work);
+        let work = self.work_of_correction(branch, step);
+        let anew = self.getting_in().saturating_add(work);
         let before = step
             .attempts
             .last()
@@ -263,9 +260,18 @@ impl Plan {
         })
     }
 
-    /// `guess` counts like one that was seen: a single one says little about the next.
-    fn beginning_anew(&self, guess: u64) -> u64 {
-        let mut total = guess;
+    /// What a correction takes, no matter who does it.
+    fn work_of_correction(&self, branch: &BranchId, step: &Step) -> u64 {
+        let first = step.attempts.first().and_then(|attempt| attempt.start);
+        let first = first.and_then(|start| self.used_in_attempt(branch, step, start));
+        let first = first.map_or(0, |used| used.spent.tokens());
+        CORRECTION.max(first / PART_OF_THE_STEP)
+    }
+
+    /// What those who began anew took beside the work, as steps differ in size. The guess
+    /// counts like one of them: a single one says little about the next.
+    fn getting_in(&self) -> u64 {
+        let mut total = GETTING_IN;
         let mut count = 1;
         for branch in &self.branches {
             for step in &branch.steps {
@@ -274,7 +280,8 @@ impl Plan {
                         && let Some(start) = attempt.start
                         && let Some(used) = self.used_in_attempt(&branch.id, step, start)
                     {
-                        total = total.saturating_add(used.spent.tokens());
+                        let work = self.work_of_correction(&branch.id, step);
+                        total = total.saturating_add(used.spent.tokens().saturating_sub(work));
                         count += 1;
                     }
                 }
