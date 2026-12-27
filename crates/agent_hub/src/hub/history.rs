@@ -5,10 +5,11 @@ use std::time::Duration;
 use agent_files::Memory;
 use agent_hub_client::{History, HistoryAnswer, LiteralChange, LiteralHistory};
 use anyhow::{Context as _, Result, bail};
-use util::command::{Stdio, new_command};
 
 use super::{Answer, ClientId, Hub, Input};
 use crate::core::{Caller, history::Evidence};
+use crate::facts::Facts;
+use crate::git;
 
 pub(crate) struct Lookup {
     client: ClientId,
@@ -30,7 +31,8 @@ impl Hub {
         self.core.check_history(&request)?;
         let (project, directory, root) = self.core.history_place(caller)?;
         let facts = super::files::project(&root)?.memory(Memory::Project)?;
-        if let Some(reply) = from_plans(&self.core, &project, &request, &facts) {
+        let known = Facts::new(&facts, self.taken_out(&project));
+        if let Some(reply) = from_plans(&self.core, &project, &request, known) {
             return Ok(Answer::Now(serde_json::to_value(reply)?));
         }
         let inputs = self.inputs.clone();
@@ -57,7 +59,7 @@ impl Hub {
             &lookup.project,
             &lookup.request,
             lookup.evidence,
-            &lookup.facts,
+            Facts::new(&lookup.facts, self.taken_out(&lookup.project)),
         );
         self.reply(
             lookup.client,
@@ -71,7 +73,7 @@ fn from_plans(
     core: &crate::core::Core,
     project: &str,
     request: &History,
-    facts: &str,
+    facts: Facts,
 ) -> Option<HistoryAnswer> {
     if matches!(request, History::Line { .. }) {
         return None;
@@ -119,26 +121,8 @@ async fn checkout(directory: &Path) -> PathBuf {
     directory.to_owned()
 }
 
-fn git(root: &Path) -> util::command::Command {
-    let mut cmd = new_command("git");
-    cmd.current_dir(root)
-        .args([
-            "--no-optional-locks",
-            "--literal-pathspecs",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "color.ui=false",
-        ])
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    cmd
-}
-
 async fn blame(root: &Path, file: &str, line: usize) -> Result<Evidence> {
-    let out = git(root)
+    let out = git::command(root)
         .args([
             "blame",
             "--porcelain",
@@ -179,25 +163,9 @@ async fn blame(root: &Path, file: &str, line: usize) -> Result<Evidence> {
     })
 }
 
-async fn contains(root: &Path, rev: &str, query: &str) -> Result<bool> {
-    let out = git(root)
-        .args(["grep", "-I", "-q", "-F", "-e", query, rev, "--"])
-        .output()
-        .await
-        .context("looking for literal text")?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => bail!(
-            "Could not search {rev}. {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-    }
-}
-
 async fn literal(root: &Path, query: &str) -> Result<Evidence> {
-    let head = crate::overlaps::head(root).await?;
-    let out = git(root)
+    let head = git::head(root).await?;
+    let out = git::command(root)
         .args([
             "log",
             "--no-ext-diff",
@@ -219,16 +187,16 @@ async fn literal(root: &Path, query: &str) -> Result<Evidence> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let present = contains(root, &head, query).await?;
+    let present = git::contains(root, &head, query).await?;
     let mut changes = Vec::new();
     for item in String::from_utf8_lossy(&out.stdout).lines() {
         let mut pair = item.split_whitespace();
         let commit = pair.next().context("missing commit in git log")?;
         let before = match pair.next() {
-            Some(parent) => contains(root, parent, query).await?,
+            Some(parent) => git::contains(root, parent, query).await?,
             None => false,
         };
-        let after = contains(root, commit, query).await?;
+        let after = git::contains(root, commit, query).await?;
         if before || after {
             changes.push(LiteralChange {
                 commit: commit.to_owned(),

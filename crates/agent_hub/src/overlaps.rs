@@ -22,10 +22,10 @@ use futures::StreamExt as _;
 use hc_client::HcClient;
 
 use crate::core::Worker;
-use crate::herdr;
+use crate::{git, herdr};
 
 use authors::Authors;
-use changes::{History, Stamp, checkout_of, git, uncommitted_files};
+use changes::{History, Stamp, checkout_of, uncommitted_files};
 
 /// How soon it is noticed that agents who work at the same time change the same
 /// file, or that an overlap was resolved, by a commit for example. Until then
@@ -272,15 +272,11 @@ impl Seen {
     }
 }
 
-pub(crate) async fn head(folder: &Path) -> Result<String> {
-    Ok(git(folder, &["rev-parse", "HEAD"]).await?.trim().to_owned())
-}
-
 async fn look_at(folder: &Path, workers: &[&Worker], now: Instant) -> Result<Seen> {
     Ok(Seen {
         at: now,
         workers: workers.iter().copied().cloned().collect(),
-        commit: head(folder).await?,
+        commit: git::head(folder).await?,
         uncommitted: uncommitted_files(folder).await?,
     })
 }

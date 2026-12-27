@@ -126,6 +126,9 @@ used it.
      work was checked with. In ten plans of a real project 18 checks were almost all different, but one command was in 15.
    - *Before it,* six new chats were asked who had decided how a text is written. All of them found the text, one of the six
      found out that it was the user, and they needed 4 to 10 calls. The same question is asked again with it.
+   - *Built too:* a fact is told with what it quotes and the code has lost since, so that nobody follows it blindly. Of three facts
+     that agents had kept in a real project, one was wrong by then, and exactly that one got such a line. Our own pages, taken
+     as 290 facts with 340 quotes, got none.
    - What each part of the project is, was the third of them. It fell away with the index below.
 3. **An index, given at the start of a step** as a short page about the code that it needs. *Measured first, and not built:*
    in the project that it was measured on, it would not have saved one request.

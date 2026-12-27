@@ -55,7 +55,7 @@ fn commit(directory: &Path) {
 
 fn run(directory: &Path, arguments: &[&str]) {
     let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-    smol::block_on(git(directory, &[&identity[..], arguments].concat())).unwrap();
+    smol::block_on(git::run(directory, &[&identity[..], arguments].concat())).unwrap();
 }
 
 fn found(changes: &[(String, Vec<Overlap>)]) -> Vec<(String, Vec<&str>)> {

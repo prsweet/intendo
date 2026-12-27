@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use agent_files::Fact;
 use agent_hub_client::{BranchState, PlanState, StepKind};
 
+use crate::facts::Facts;
+
 use super::{Job, Moment, SavedPlan, What, commands};
 
 pub(super) fn clip(text: &str, limit: usize) -> String {
@@ -65,7 +67,7 @@ pub(super) fn tokens(text: &str) -> BTreeSet<String> {
 
 /// The facts about the project that have to do with the question, what the user decided
 /// first. The reason for something is often no part of the job that did it.
-pub(super) fn known(facts: &str, query: Option<&str>, about: &str) -> Vec<String> {
+pub(super) fn known(facts: Facts, query: Option<&str>, about: &str) -> Vec<String> {
     // Short words are in every text.
     let telling = |text: &str| {
         let words = tokens(text).into_iter();
@@ -78,8 +80,8 @@ pub(super) fn known(facts: &str, query: Option<&str>, about: &str) -> Vec<String
     let asked = query.as_deref().map(tokens).unwrap_or_default();
     let mut found = facts
         .lines()
-        .map(|line| line.trim().trim_start_matches("- "))
-        .filter(|fact| {
+        .map(|(line, note)| (line.trim().trim_start_matches("- "), note))
+        .filter(|(fact, _)| {
             let words = telling(fact);
             let shared = words.intersection(&about).count();
             let is_asked = query
@@ -91,10 +93,13 @@ pub(super) fn known(facts: &str, query: Option<&str>, about: &str) -> Vec<String
         .collect::<Vec<_>>();
     // The later one counts if two of them differ.
     found.reverse();
-    found.sort_by_key(|fact| !Fact::on(fact).is_decided());
+    found.sort_by_key(|(fact, _)| !Fact::on(fact).is_decided());
     let found = found.into_iter().take(2);
     found
-        .map(|fact| format!("Known in this project: {}", clip(fact, 220)))
+        .map(|(fact, note)| {
+            let note = note.map(|note| format!(" ({note})")).unwrap_or_default();
+            format!("Known in this project: {}{note}", clip(fact, 220))
+        })
         .collect()
 }
 

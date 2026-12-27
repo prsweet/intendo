@@ -10,6 +10,7 @@ use agent_launch::{Assignment, ToolServer};
 use anyhow::{Context as _, Result, bail};
 
 use crate::core::{Launch, Program, Ticket};
+use crate::facts::{Facts, TakenOut};
 use crate::files;
 
 const SESSIONS_FOLDER: &str = "sessions";
@@ -34,6 +35,7 @@ pub fn recalled_rules(
     name: &str,
     role: Role,
     session: Option<&Path>,
+    taken_out: &TakenOut,
 ) -> Result<String> {
     let rules = match session {
         Some(session) => standing(session)?,
@@ -41,7 +43,7 @@ pub fn recalled_rules(
     };
     Ok(agent_launch::with_facts(
         rules,
-        &facts_of(files, name, role)?,
+        &facts_of(files, name, role, taken_out)?,
     ))
 }
 
@@ -82,6 +84,7 @@ pub fn prepare(
     ticket: Ticket,
     launch: &Launch,
     recent: Option<String>,
+    taken_out: &TakenOut,
 ) -> Result<Prepared> {
     let recipe = match &launch.program {
         Program::Command(command) => {
@@ -105,7 +108,14 @@ pub fn prepare(
             effort,
             role,
         } => {
-            let mut recipe = saved_agent(launch, name, model.clone(), effort.clone(), *role)?;
+            let mut recipe = saved_agent(
+                launch,
+                name,
+                model.clone(),
+                effort.clone(),
+                *role,
+                taken_out,
+            )?;
             if *role == Role::ProjectManager {
                 let known = [Some(recipe.facts), recent].into_iter().flatten();
                 let known = known.filter(|part| !part.trim().is_empty());
@@ -215,6 +225,7 @@ fn saved_agent(
     model: Option<String>,
     effort: Option<String>,
     role: Role,
+    taken_out: &TakenOut,
 ) -> Result<Recipe> {
     let directory = launch
         .directory
@@ -232,7 +243,7 @@ fn saved_agent(
     else {
         bail!("{name} runs a command of its own, so it can't be set up for a role");
     };
-    let facts = facts_of(&files, name, role)?;
+    let facts = facts_of(&files, name, role, taken_out)?;
     let mut parts = vec![role.instructions().to_owned(), agent.instructions];
     if role == Role::ProjectManager {
         parts.push(files.manager_notes()?);
@@ -249,7 +260,7 @@ fn saved_agent(
 }
 
 /// What the agent of this name remembers: of the project, and of its own.
-fn facts_of(files: &ProjectFiles, name: &str, role: Role) -> Result<String> {
+fn facts_of(files: &ProjectFiles, name: &str, role: Role, taken_out: &TakenOut) -> Result<String> {
     let memories = [
         (
             "What agents have learned in this project. If two of these differ, the later one counts:",
@@ -264,7 +275,7 @@ fn facts_of(files: &ProjectFiles, name: &str, role: Role) -> Result<String> {
     for (title, memory) in memories {
         let facts = files.memory(memory)?;
         if !facts.trim().is_empty() {
-            parts.push(format!("{title}\n{facts}"));
+            parts.push(format!("{title}\n{}", Facts::new(&facts, taken_out)));
         }
     }
     if !parts.is_empty() && Tool::Remember.is_for(Audience::Role(role)) {
@@ -319,7 +330,7 @@ mod tests {
         .unwrap();
 
         let recall = |session: Option<&Path>| {
-            recalled_rules(&files, "worker", Role::Writer, session).unwrap()
+            recalled_rules(&files, "worker", Role::Writer, session, &TakenOut::none()).unwrap()
         };
         assert_eq!(recall(Some(session.as_path())), "My rules\n\nRead here");
         for without_its_facts in ["before-facts-were-kept", "with-others"] {

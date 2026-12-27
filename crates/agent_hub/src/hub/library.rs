@@ -1,26 +1,58 @@
 //! What the hub knows from the user's files and from the CLIs.
 
+use agent_hub_client::Project;
 use agent_launch::AgentCli;
 
 use super::*;
+use crate::facts;
 
 impl Hub {
     /// Reads what is saved for a project right away the first time, as the call
     /// that needs it is waiting.
     pub(super) fn follow_files(&mut self, directory: &Path) {
-        let project = agent_hub_client::Project::of(directory);
+        let project = Project::of(directory);
         if !self.followed.insert(project.id().to_owned()) {
             return;
         }
         self.read_files(project.root());
+        self.look_over_facts(&project);
         let watch = files::Work::Watch(project.id().to_owned(), project.root().to_owned());
         if self.files.send(watch).is_err() {
             log::error!("nobody follows the saved files any more");
         }
     }
 
+    pub(super) fn taken_out(&self, project: &str) -> &TakenOut {
+        static NOTHING: TakenOut = TakenOut::none();
+        self.taken_out.get(project).unwrap_or(&NOTHING)
+    }
+
+    /// Looks whether the code still has what the facts of a project quote: when it is
+    /// opened, when somebody is told the facts, and after every merge. Whoever is told next
+    /// hears of it, as nobody waits for this.
+    pub(super) fn look_over_facts(&mut self, project: &Project) {
+        let id = project.id().to_owned();
+        if !self.looks_over_facts.insert(id.clone()) {
+            return;
+        }
+        let root = project.root().to_owned();
+        let before = self.taken_out(&id).clone();
+        let inputs = self.inputs.clone();
+        smol::spawn(async move {
+            let taken_out = facts::look_over(&root, &before).await;
+            let taken_out = taken_out.unwrap_or_else(|error| {
+                log::info!("what the facts of {} quote: {error:#}", root.display());
+                None
+            });
+            if inputs.send(Input::LookedOverFacts(id, taken_out)).is_err() {
+                log::debug!("the hub ended while looking over the facts");
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn read_files(&mut self, directory: &Path) {
-        let project = agent_hub_client::Project::of(directory);
+        let project = Project::of(directory);
         match files::read(project.root()) {
             Ok(files) => self.core.set_files(project.id().to_owned(), files),
             Err(error) => log::warn!(
@@ -49,7 +81,7 @@ impl Hub {
         let AgentChoice::New(new) = choice else {
             return Ok(());
         };
-        let root = agent_hub_client::Project::of(directory).root().to_owned();
+        let root = Project::of(directory).root().to_owned();
         if files::project(&root)?.agent(&new.name)?.is_some() {
             return Ok(());
         }

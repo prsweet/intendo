@@ -132,7 +132,7 @@ impl Core {
             true => Audience::Leading,
             false => role.into(),
         };
-        if tool.is_for(audience) {
+        if tool.is_taken_from(audience) {
             return Ok(());
         }
         let who = match role {

@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::past::{Moment, What};
 use super::{Caller, Core, SavedPlan};
+use crate::facts::{Facts, TakenOut};
 
 mod commands;
 mod words;
@@ -85,7 +86,7 @@ impl Core {
         project: &str,
         request: &History,
         evidence: Evidence,
-        facts: &str,
+        facts: Facts,
     ) -> HistoryAnswer {
         answer(self.plans_in(project), request, evidence, facts)
     }
@@ -94,7 +95,15 @@ impl Core {
     pub(crate) fn recent_work(&self, project: &str) -> Option<String> {
         self.plans_in(project).next()?;
         let request = History::Recent {};
-        Some(answer(self.plans_in(project), &request, Evidence::None, "").text)
+        Some(
+            answer(
+                self.plans_in(project),
+                &request,
+                Evidence::None,
+                Facts::new("", &TakenOut::none()),
+            )
+            .text,
+        )
     }
 
     /// The newest first.
@@ -110,7 +119,7 @@ fn answer<'a>(
     plans: impl Iterator<Item = &'a SavedPlan>,
     request: &History,
     evidence: Evidence,
-    facts: &str,
+    facts: Facts,
 ) -> HistoryAnswer {
     let plans = plans.collect::<Vec<_>>();
     let jobs = plans.iter().flat_map(|saved| {

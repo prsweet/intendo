@@ -261,6 +261,12 @@ conclusion for a decision, so it has to give the words, and the user finds them 
 table back, as it is now. A chat of the user's own has no rules and no task, and gets what is known about the project. What the user writes between `<!--` and `-->` in these files is left out
 (`agent_files::notes`).
 
+**A fact is told with what the code has lost since** (`agent_hub/src/facts.rs`), such as "Not in the code any more: `old_name`
+since 2026-12-26 (6f6681b)". Git says that, and no model: something that the fact quotes was in a commit of the last year and is not
+in the newest one. Whether the fact is still true is for whoever reads it, who can take it back. It is looked up when a project
+is opened, when somebody is told the facts and after every merge, in the background. So whoever asks at that very moment
+is told what was found the last time.
+
 An agent can't tell that its conversation was shortened. It can see whether its task is there. So the rules of
 its role name the words that the task begins with, and say to call `my_work` if they are not in the
 conversation. What our tool server says about itself (`instructions` in MCP) and the description of the tool say

@@ -182,7 +182,10 @@ impl Tools {
         call: Call,
     ) -> Option<Result<ToolOutput>> {
         let audience = self.audience();
-        let tool = Tool::from_name(name).filter(|it| agent_launch::has_tool(audience, *it))?;
+        let tool = Tool::from_name(name)?;
+        if !tool.is_taken_from(audience) || !agent_launch::is_usable(tool) {
+            return None;
+        }
         Some((definition(tool, audience).run)(self, arguments, call))
     }
 }

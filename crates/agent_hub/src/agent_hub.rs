@@ -14,8 +14,10 @@
 mod checks;
 mod clis;
 mod core;
+mod facts;
 mod files;
 mod folders;
+mod git;
 mod herdr;
 mod hub;
 mod launch;

@@ -8,6 +8,7 @@ use agent_hub_client::{
 
 use super::*;
 use crate::core::Memories;
+use crate::facts::Facts;
 use crate::{checks, launch};
 
 /// The user may have opened an old conversation in this agent, which began with other
@@ -299,8 +300,10 @@ impl Hub {
     }
 
     /// What everybody who comes to a project should know, whoever started them.
-    fn known_of(&self, project: &Project) -> Result<Vec<String>> {
+    fn known_of(&mut self, project: &Project) -> Result<Vec<String>> {
+        self.look_over_facts(project);
         let facts = files::project(project.root())?.memory(Memory::Project)?;
+        let facts = Facts::new(&facts, self.taken_out(project.id())).to_string();
         let recent = self.core.recent_work(project.id());
         let facts = (!facts.trim().is_empty()).then(|| {
             format!(
@@ -332,12 +335,16 @@ impl Hub {
             let directory = self.location.directory();
             let session = start.map(|start| launch::session(directory, start));
             let files = files::project(&root)?;
-            let rules = launch::recalled_rules(&files, &name, role, session.as_deref())?;
+            let project = Project::of(&root);
+            self.look_over_facts(&project);
+            let taken_out = self.taken_out(project.id());
+            let session = session.as_deref();
+            let rules = launch::recalled_rules(&files, &name, role, session, taken_out)?;
             if !rules.trim().is_empty() {
                 parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
             }
             if role == Role::ProjectManager {
-                parts.extend(self.core.recent_work(Project::of(&root).id()));
+                parts.extend(self.core.recent_work(project.id()));
             }
         } else {
             let (_, project) = self.core.place_of(caller, None)?;

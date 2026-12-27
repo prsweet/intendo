@@ -1,7 +1,7 @@
 //! Connects the rules with the world: gives the core what happens, does what it
 //! decides, and keeps every client up to date.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use crate::clis::Clis;
 use crate::core::{
     Caller, Core, Done, End, Files, Launched, NotLaunched, SeatStart, Sent, Ticket, Worker,
 };
+use crate::facts::TakenOut;
 use crate::files;
 use crate::folders::Repositories;
 use crate::herdr::HerdrEvent;
@@ -69,6 +70,8 @@ pub enum Input {
     Used(SeatStart, Option<Usage>),
     ScreenRead(String, String),
     History(Box<history::Lookup>),
+    /// None if nothing has changed since the last time, or git could not say.
+    LookedOverFacts(String, Option<TakenOut>),
 }
 
 struct Client {
@@ -118,6 +121,10 @@ pub struct Hub {
     files: mpsc::Sender<files::Work>,
     /// The projects whose files are read and followed.
     followed: BTreeSet<String>,
+    /// By project, as of the last look.
+    taken_out: BTreeMap<String, TakenOut>,
+    /// The projects where one is going on.
+    looks_over_facts: BTreeSet<String>,
     workers: Vec<Worker>,
     overlaps: mpsc::Sender<Work>,
     idle_since_ms: u64,
@@ -168,6 +175,8 @@ impl Hub {
             clis_asked_ms: 0,
             files,
             followed: BTreeSet::new(),
+            taken_out: BTreeMap::new(),
+            looks_over_facts: BTreeSet::new(),
             workers: Vec::new(),
             overlaps,
             idle_since_ms: now_ms(),
@@ -247,7 +256,13 @@ impl Hub {
             Input::Launched(ticket, launched) => self.core.launched(ticket, launched, now_ms),
             Input::Done(ticket, result) => {
                 self.stops.remove(&ticket);
+                let is_merged = matches!(result, Ok(Done::Merged(_)));
                 self.core.done(ticket, result, now_ms);
+                if is_merged {
+                    for root in self.core.roots() {
+                        self.look_over_facts(&agent_hub_client::Project::of(&root));
+                    }
+                }
             }
             Input::Offer(id, offer) => {
                 if let Err(error) = self.clis.learned(self.location.directory(), &id, offer) {
@@ -263,6 +278,12 @@ impl Hub {
             }
             Input::ScreenRead(address, screen) => self.core.screen_read(&address, screen, now_ms),
             Input::History(lookup) => self.answer_history(*lookup),
+            Input::LookedOverFacts(project, taken_out) => {
+                self.looks_over_facts.remove(&project);
+                if let Some(taken_out) = taken_out {
+                    self.taken_out.insert(project, taken_out);
+                }
+            }
         }
     }
 

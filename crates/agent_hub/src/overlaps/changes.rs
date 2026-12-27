@@ -2,14 +2,13 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result, bail};
-use util::command::{Stdio, new_command};
+use anyhow::Result;
 
 use super::Checkout;
+use crate::git;
 
 /// What lies between two commits. It never changes, so git is asked only once.
 #[derive(Default)]
@@ -29,14 +28,14 @@ impl History {
         let commits = (left.seen.commit.clone(), right.seen.commit.clone());
         let parted = self.parted.get(commits, |(left_commit, right_commit)| {
             let arguments = ["merge-base", left_commit, right_commit];
-            let parted = smol::block_on(git(left.folder, &arguments))?;
+            let parted = smol::block_on(git::run(left.folder, &arguments))?;
             Ok(parted.trim().to_owned())
         })?;
         let mut changed_since = |checkout: &Checkout| -> Result<BTreeSet<PathBuf>> {
             let commits = (parted.clone(), checkout.seen.commit.clone());
             let committed = self.changed.get(commits, |(from, to)| {
                 let arguments = ["diff", "--name-only", "--no-renames", "-z", from, to];
-                let changed = smol::block_on(git(checkout.folder, &arguments))?;
+                let changed = smol::block_on(git::run(checkout.folder, &arguments))?;
                 let paths = changed.split('\0').filter(|path| !path.is_empty());
                 Ok(paths.map(PathBuf::from).collect())
             })?;
@@ -103,13 +102,13 @@ impl<T> Remembered<T> {
 pub(super) type Stamp = Option<(u64, SystemTime)>;
 
 pub(super) fn checkout_of(directory: &Path) -> Result<PathBuf> {
-    let root = smol::block_on(git(directory, &["rev-parse", "--show-toplevel"]))?;
+    let root = smol::block_on(git::run(directory, &["rev-parse", "--show-toplevel"]))?;
     Ok(PathBuf::from(root.trim_end()))
 }
 
 pub(super) async fn uncommitted_files(checkout: &Path) -> Result<BTreeMap<PathBuf, Stamp>> {
     let arguments = ["status", "--porcelain", "-z", "--no-renames", "-uall"];
-    let status = git(checkout, &arguments).await?;
+    let status = git::run(checkout, &arguments).await?;
     Ok(status
         .split('\0')
         .filter_map(|entry| entry.get(3..))
@@ -120,28 +119,4 @@ pub(super) async fn uncommitted_files(checkout: &Path) -> Result<BTreeMap<PathBu
             (PathBuf::from(path), stamp)
         })
         .collect())
-}
-
-pub(super) async fn git(directory: &Path, arguments: &[&str]) -> Result<String> {
-    let mut command = new_command("git");
-    command
-        .current_dir(directory)
-        // Looking must neither wait for the user's git nor hold it up.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
-        .args(arguments.iter().map(OsStr::new))
-        .stdin(Stdio::null());
-    let output = command
-        .output()
-        .await
-        .with_context(|| format!("running git in {}", directory.display()))?;
-    if !output.status.success() {
-        bail!(
-            "git {} failed in {}: {}",
-            arguments.join(" "),
-            directory.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

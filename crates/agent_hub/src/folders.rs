@@ -150,7 +150,7 @@ impl Repositories {
                             in_branch = or_nothing(all.await);
                         }
                         let unchanged = if commit.is_none() {
-                            crate::overlaps::head(&step.folder)
+                            crate::git::head(&step.folder)
                                 .await
                                 .inspect_err(|error| {
                                     log::warn!("reading what commit the work is at: {error:#}")

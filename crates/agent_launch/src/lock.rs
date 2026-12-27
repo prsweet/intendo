@@ -23,9 +23,13 @@ pub(crate) fn is_available() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whoever can't be held to anything gets no tool that starts programs.
 pub fn has_tool(audience: Audience, tool: Tool) -> bool {
-    tool.is_for(audience) && (tool != Tool::Look || is_available())
+    tool.is_for(audience) && is_usable(tool)
+}
+
+/// Whoever can't be held to anything gets no tool that starts programs.
+pub fn is_usable(tool: Tool) -> bool {
+    tool != Tool::Look || is_available()
 }
 
 /// A program inside an agent's lock inherits it. macOS refuses a second one.

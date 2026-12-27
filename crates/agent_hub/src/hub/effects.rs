@@ -10,6 +10,7 @@ use super::{Hub, Input, SCREEN_LINES};
 use crate::core::{
     Answer as CoreAnswer, Effect, Launch, Launched, NotLaunched, SeatStart, Sent, Ticket,
 };
+use crate::facts::TakenOut;
 use crate::herdr;
 use crate::launch;
 
@@ -153,7 +154,7 @@ impl Hub {
         .detach();
     }
 
-    fn launch(&self, ticket: Ticket, mut launch: Launch) {
+    fn launch(&mut self, ticket: Ticket, mut launch: Launch) {
         let location = self.location.clone();
         if launch.machine.is_none()
             && let Some((name, folder)) = location.environment()
@@ -161,17 +162,22 @@ impl Hub {
             let folder = folder.to_string_lossy().into_owned();
             launch.environment.insert(name.to_owned(), folder);
         }
-        let recent = launch
-            .directory
-            .as_deref()
-            .and_then(|directory| self.core.recent_work(Project::of(directory).id()));
+        let project = launch.directory.as_deref().map(Project::of);
+        let mut recent = None;
+        let mut taken_out = TakenOut::none();
+        if let Some(project) = &project {
+            self.look_over_facts(project);
+            recent = self.core.recent_work(project.id());
+            taken_out = self.taken_out(project.id()).clone();
+        }
         self.in_herdr(async move |herdr| {
             let Some(herdr) = herdr else {
                 let error = NotLaunched::Unreachable("Herdr is not running".into());
                 return Some(Input::Launched(ticket, Err(error)));
             };
             let (prepared, launch) = smol::unblock(move || {
-                (launch::prepare(&location, ticket, &launch, recent), launch)
+                let prepared = launch::prepare(&location, ticket, &launch, recent, &taken_out);
+                (prepared, launch)
             })
             .await;
             let launched = match prepared {

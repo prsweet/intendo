@@ -4,10 +4,13 @@ use super::comments::comment;
 use super::sentences::approved;
 use super::*;
 use crate::core::history::Evidence;
+use crate::facts::{Facts, TakenOut};
 
 impl World {
     fn history(&self, project: &str, request: &History, evidence: Evidence) -> HistoryAnswer {
-        self.core.history(project, request, evidence, "")
+        let none = TakenOut::none();
+        self.core
+            .history(project, request, evidence, Facts::new("", &none))
     }
 }
 
@@ -417,6 +420,8 @@ fn a_new_chat_learns_that_the_user_decided_it_and_what_they_asked_for() {
 - Mail goes out at night\n\
 - Every greeting is lower case and has no exclamation mark (decided by the user, 2026-12-27: \"no shouting\")\n\
 - The lower tests are slow";
+    let none = TakenOut::none();
+    let facts = Facts::new(facts, &none);
     let ask = |request: History, evidence| world.core.history(project, &request, evidence, facts);
     let line = History::Line {
         file: "greet.py".into(),

@@ -4,7 +4,7 @@ use agent_hub_client::{AgentChoice, AgentProgram, Role, StartAgent};
 use serde_json::json;
 
 use crate::mcp_client::McpClient;
-use crate::orders::{branch, led_branch, plan, write};
+use crate::orders::{branch, led_branch, plan, write, write_file};
 use crate::world::World;
 
 #[test]
@@ -161,4 +161,62 @@ fn an_outside_chat_shares_what_is_known_and_nothing_of_a_saved_agents_own() {
     let private = json!({ "fact": "Mine", "about": "yourself", "users_words": "none" });
     let (answer, is_error) = outside.call_tool("remember", private);
     assert!(is_error, "{answer}");
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn a_fact_is_told_with_what_is_not_in_the_code_any_more() {
+    let mut world = World::new();
+    let project = world.core.folder("home/projects/shop");
+    let facts = "- The icon is [►], see icons.txt\n- Mail is off\n";
+    std::fs::write(project.join("memory.md"), facts).unwrap();
+    world.commit("icons.txt", "[►]\n", "Draw an icon");
+    let mut outside = McpClient::start(world.core.program(&world.project));
+    let mut known = || {
+        let (known, is_error) = outside.call_tool("my_work", json!({}));
+        assert!(!is_error, "{known}");
+        known
+    };
+    assert!(known().contains(facts.trim()));
+
+    let step = write_file("icon", "Draw another icon", "icons.txt", "[>]");
+    let proposed = world.propose(plan(&[branch("icons", &[step])]));
+    world.approve(&proposed);
+    world.wait_ready("icons");
+    world.merge(&proposed, "icons");
+    let told = |known: &str| known.contains("Not in the code any more: `[►]` since ");
+    let has_told = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        told(&known())
+    });
+    assert!(has_told, "{}\n{}", known(), world.report());
+
+    // Whoever starts from here on is told it without asking.
+    world
+        .call(StartAgent {
+            directory: Some(world.project.clone()),
+            program: AgentProgram::Agent(AgentChoice::saved("looker")),
+            message: Some("> call my_work".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    world.wait("somebody new starts", |world| {
+        world.answers(Role::Solo.id(), "call my_work").pop()
+    });
+    let sessions = world.core.hub().directory().join("sessions");
+    let is_told_at_start = std::fs::read_dir(sessions).unwrap().any(|entry| {
+        let instructions = entry.unwrap().path().join("instructions.md");
+        std::fs::read_to_string(instructions).is_ok_and(|text| told(&text))
+    });
+    assert!(is_told_at_start);
+
+    let taken_back = json!({
+        "fact": "The icon is [>], see icons.txt",
+        "instead_of": "The icon is [►], see icons.txt",
+        "users_words": "none",
+    });
+    let (answer, is_error) = outside.call_tool("remember", taken_back);
+    assert!(!is_error, "{answer}");
+    let (known, _) = outside.call_tool("my_work", json!({}));
+    assert!(known.contains("[>]") && !told(&known), "{known}");
 }
