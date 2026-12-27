@@ -59,9 +59,18 @@ As of 27 December 2026.
   together, each to the agent that wrote those lines, and no manager is paid for it. A comment can also be about the
   running program, with a picture of it. The agent goes on in the chat that did the work, unless that is nearly full or
   you choose a new one, which gets the comments, the lines, that change and your decisions. What you change is a commit of its own, and the checks run on it.
-- **Newest:** Agents see the terminal programs that they make: `look` runs one, clicks, types, and shows the screen and
+- Agents see the terminal programs that they make: `look` runs one, clicks, types, and shows the screen and
   its colours, the same in every CLI. The page of a branch keeps the last screen of every version that was handed in, with
   who made it and which files were changed after it, and you can comment on any of them.
+- **Newest:** A comment always goes on in the chat that did the work, also when its terminal was closed long ago.
+  Tried with Haiku: two comments on finished work took 6 and 7 seconds in the same chat, and the agent still knew which
+  files it had read before the first one.
+- **Newest:** The base of your own chat with the project manager and the branch managers. You write to them in Intendo, and
+  they answer with a tool (`tell_user`), so it is the same for every CLI and no terminal is read for it. Intendo knows of
+  each message whether it waits, has been given, was answered or got no answer. Tried with Haiku: 11 of 11 messages were
+  answered, and "sounds good, go ahead" approved nothing. The screen is part of the new design of the AI window.
+- **Newest:** The tools are declared in one place each: who has a tool, what it takes and what it does. One table says who
+  may make which call, so that nothing is allowed or refused by accident.
 
 ## What a real job takes
 
@@ -132,7 +141,9 @@ used it.
 The first part was tried with a real chat: connected, asked to lead, a plan, the work of another agent, merged. With OpenCode
 as it normally runs, behind a service of its own, it got as far as the approved plan, as its free messages were used up.
 
-The screens of the first part wait for the new design of the AI window.
+The screens of the first part, and the chat with the managers, wait for the new design of the AI window. Before that chat is
+used with every CLI, thirty messages each are tried with Codex and OpenCode. At least 27 have to be answered, none may be
+lost, and no sentence in it may ever count as an approval.
 
 ## Later
 
@@ -167,6 +178,7 @@ The screens of the first part wait for the new design of the AI window.
   but whoever is at work goes on as their CLI does.
 - **Nobody changes to another model by themselves.** If you don't want to wait for a subscription, you or the
   project manager hand the work over to another agent.
+- **What a comment is expected to use is a careful guess.** The four that can be compared took a half to a tenth of it.
 - **Tests that an agent runs itself are not counted**, only the checks that Intendo runs.
 - **Testers and runners work with commands.** They can start a program or fetch a page, and can't click in a window or a browser.
 
@@ -181,5 +193,4 @@ The screens of the first part wait for the new design of the AI window.
 
 ## Not now
 
-Phone app, cloud machines, accounts, plans across projects, agents on a schedule, a chat box of our own for the
-managers, and sharing agents and teams through the project.
+Phone app, cloud machines, accounts, plans across projects, agents on a schedule, and sharing agents and teams through the project.
