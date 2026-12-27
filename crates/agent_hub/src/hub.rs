@@ -12,10 +12,10 @@ use agent_hub_client::{
     Change, ChangeBranch, ChangePlan, ClientKind, DecideBranch, DecidePlan, DecideStep, ExitHub,
     Finish, Hello, HubLocation, InstalledCli, ListAgents, Outcome, Overlap, PROJECT_CHANGED,
     PROTOCOL, ProjectChange, ProjectState, ProposePlan, Remember, Reply, RequestId,
-    RequestProgress, Spent, StartAgent, StartManager, StopAgent, Tell, TryOut, WaitForRequest,
+    RequestProgress, StartAgent, StartManager, StopAgent, Tell, TryOut, WaitForRequest,
     WatchProject, Welcome, now_ms,
 };
-use agent_launch::Offer;
+use agent_launch::{Offer, Usage};
 use anyhow::{Context as _, Result, bail};
 use hc_client::{HcClient, HcEvent};
 use serde_json::Value;
@@ -55,7 +55,7 @@ pub enum Input {
     Launched(Ticket, Result<Launched, NotLaunched>),
     Done(Ticket, Result<Done, String>),
     Offer(String, Offer),
-    Used(SeatStart, Spent),
+    Used(SeatStart, Usage),
     ScreenRead(String, String),
 }
 
@@ -215,7 +215,7 @@ impl Hub {
                 }
                 self.core.set_clis(self.clis.list());
             }
-            Input::Used(start, spent) => self.core.used(start, spent),
+            Input::Used(start, usage) => self.core.used(start, usage),
             Input::ScreenRead(address, screen) => self.core.screen_read(&address, screen, now_ms),
         }
     }

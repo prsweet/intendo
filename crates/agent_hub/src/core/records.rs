@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Branch, BranchId, BranchPlace, Plan, PlanId, PlanState, Seat, Step, StepId, StepKind, StepState,
+    Branch, BranchId, BranchPlace, Correction, Plan, PlanId, PlanState, Seat, Step, StepId,
+    StepKind, StepState,
 };
 use agent_worktrees::{Changed, StepPlace};
 use serde::{Deserialize, Serialize};
 
 use super::Job;
+use super::comments::Corrected;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPlan {
@@ -49,6 +51,13 @@ pub(super) struct BranchRecord {
     /// The check that passed on exactly what is in the branch now.
     #[serde(default)]
     pub(super) passed: Option<String>,
+    /// The last commit of the branch when that check passed. The user may have changed
+    /// something by hand since.
+    #[serde(default)]
+    pub(super) passed_on: Option<String>,
+    /// Set from when the user comments on a branch that was ready until it is so again.
+    #[serde(default)]
+    pub(super) corrected: Option<Corrected>,
     /// All that is new in it, until whoever proposed the plan has been told.
     #[serde(default)]
     pub(super) changed: Vec<Changed>,
@@ -83,6 +92,9 @@ pub(super) struct StepRecord {
     /// What the check printed each time that it did not pass.
     #[serde(default)]
     pub(super) failed_checks: Vec<String>,
+    /// The user's comments that it is done again for.
+    #[serde(default)]
+    pub(super) correction: Option<Correction>,
 }
 
 /// What a step that judges has before it.

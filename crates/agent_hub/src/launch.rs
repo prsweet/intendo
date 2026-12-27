@@ -105,6 +105,8 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         Some(Role::ProjectManager | Role::BranchManager) => Some(all_worktrees),
         _ => None,
     };
+    let goes_on_with = launch.goes_on_with.clone();
+    let goes_on_with = goes_on_with.filter(|it| agent_launch::can_go_on(cli, it, directory));
     let start = agent_launch::start(&Assignment {
         cli,
         model: model.as_deref(),
@@ -116,6 +118,7 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
         project: project.root(),
         session: &session,
         conversation: &uuid::Uuid::new_v4().simple().to_string(),
+        goes_on_with: goes_on_with.as_deref(),
         home: &std::env::home_dir().context("it is not known where your home folder is")?,
         kept: &kept,
         tools: &tools,

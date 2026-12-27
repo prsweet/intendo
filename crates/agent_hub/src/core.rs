@@ -10,6 +10,7 @@ mod begin;
 mod budget;
 mod change;
 mod changed;
+mod comments;
 mod decisions;
 mod delivery;
 mod directory;

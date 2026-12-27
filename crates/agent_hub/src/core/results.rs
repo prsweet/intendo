@@ -2,13 +2,14 @@
 
 use std::path::PathBuf;
 
-use agent_hub_client::{BranchId, BranchState, PlanState, StepId, StepKind, StepState};
+use agent_hub_client::{Attempt, BranchId, BranchState, PlanState, StepId, StepKind, StepState};
 use agent_worktrees::{BroughtIn, Changed};
 
 use super::handover::{check_failed, fail_step, set_stage};
 use super::judging::{has_copied, outdated_tests};
 use super::records::{Handover, Leftover, LeftoverStep, Needs, SavedPlan, Stage, reviews_of};
 use super::run::{Running, names_of};
+use super::seats::session_of;
 use super::{Answer, Core, Done, Effect, Job, Ticket};
 
 impl Core {
@@ -19,7 +20,7 @@ impl Core {
         };
         if !running.is_stopped {
             self.change_plan_of(running.plan, |core, saved| {
-                core.has_done(saved, ticket, running, result);
+                core.has_done(saved, ticket, running, result, now_ms);
             });
         }
         self.advance(now_ms);
@@ -31,6 +32,7 @@ impl Core {
         ticket: Ticket,
         running: Running,
         result: Result<Done, String>,
+        now_ms: u64,
     ) {
         let id = &running.branch;
         let is_running = saved.plan.state == PlanState::Running;
@@ -71,9 +73,18 @@ impl Core {
                     log::warn!("removing the folder {name} of {id}: {error}");
                 }
             }
-            (job, Some(step)) => has_handled(saved, id, step, job, result),
+            (job, Some(step)) => {
+                let start = self.start_of(saved, id, step);
+                has_handled(saved, id, step, job, result, (start, now_ms));
+            }
             (_, None) => {}
         }
+    }
+
+    /// The start of whoever does a step now.
+    fn start_of(&self, saved: &SavedPlan, id: &BranchId, step: &StepId) -> Option<Ticket> {
+        let address = saved.address_in(&saved.employee_seat(id, step))?;
+        session_of(self.terminals.get(address)?)
     }
 
     fn has_branch_folder(
@@ -180,6 +191,7 @@ fn has_handled(
     step_id: &StepId,
     job: &Job,
     result: Result<Done, String>,
+    (start, now_ms): (Option<Ticket>, u64),
 ) {
     let Some((_, record)) = saved.step(id, step_id) else {
         return;
@@ -236,7 +248,13 @@ fn has_handled(
             started_from,
         }) => {
             let is_new = commit.is_some();
-            accepted(saved, id, step_id, handover, commit, changed);
+            let attempt = Attempt {
+                commit,
+                start: start.map(|it| it.0),
+                done_ms: now_ms,
+                correction: None,
+            };
+            accepted(saved, id, step_id, handover, attempt, changed);
             if let Some((branch, record)) = saved.branch_mut(id) {
                 if is_new {
                     record.changed = in_branch;
@@ -267,14 +285,19 @@ fn accepted(
     id: &BranchId,
     step_id: &StepId,
     handover: Handover,
-    commit: Option<String>,
+    attempt: Attempt,
     changed: Vec<Changed>,
 ) {
     let Some(branch) = saved.plan.branch(id) else {
         return;
     };
     let reviews = reviews_of(branch, step_id);
-    let outdated = outdated_tests(branch, step_id);
+    // What the user looks at line by line is not tried by somebody else again.
+    let is_corrected = saved.record(id).is_some_and(|it| it.is_corrected());
+    let outdated = match is_corrected {
+        true => Vec::new(),
+        false => outdated_tests(branch, step_id),
+    };
     let place = branch.place.clone();
     let mut left = Vec::new();
     for review in reviews {
@@ -294,7 +317,11 @@ fn accepted(
     };
     step.state = StepState::done(handover.answer);
     step.agent = None;
-    step.commit = commit.or(step.commit.take());
+    let commit = attempt.commit.clone();
+    step.attempts.push(Attempt {
+        correction: record.correction.take(),
+        ..attempt
+    });
     let passed = match (&step.draft.kind, handover.needs) {
         (StepKind::Write { check }, Needs::CheckAndReviews) => check.clone(),
         _ => None,
@@ -314,6 +341,8 @@ fn accepted(
     if let Some((_, record)) = saved.branch_mut(id) {
         record.last_writer = Some(step_id.clone());
         record.passed = passed;
+        // Without a new commit it is still the last one.
+        record.passed_on = commit.or(record.passed_on.take());
         if joined {
             record.forget_obstacles();
         }

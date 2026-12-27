@@ -134,7 +134,7 @@ fn what_a_test_finds_goes_back_to_whoever_wrote_last_if_nobody_manages_the_branc
         let writer = world.message_of("pr-1-api");
         for told in [
             "A test of the branch found that something has to change.\n\nDo try:\nit can't be",
-            "Your step is in the branch already",
+            "a step whose work is in the branch already",
             "What was said last time:\nwritten",
         ] {
             assert!(writer.contains(told), "{told} is not in: {writer}");

@@ -95,19 +95,56 @@ pub(super) fn send_tested_back(saved: &mut SavedPlan, id: &BranchId) -> bool {
     true
 }
 
+/// A step is done again, whatever it is at, with what this letter says.
+pub(super) fn go_back(
+    saved: &mut SavedPlan,
+    id: &BranchId,
+    step_id: &StepId,
+    mut letter: String,
+) -> Result<()> {
+    let is_at_review = saved.plan.branch(id).is_some_and(|branch| {
+        let step = branch.step(step_id);
+        step.is_some_and(|step| matches!(step.state, StepState::InReview { .. }))
+    });
+    let (step, record) = saved
+        .step_mut(id, step_id)
+        .with_context(|| format!("there is no step {step_id}"))?;
+    match &step.state {
+        StepState::Waiting if step.attempts.is_empty() => {
+            bail!("{step_id} has not started. It can be changed in the plan")
+        }
+        StepState::Waiting => {}
+        StepState::Working | StepState::Checking | StepState::InReview { .. } => {
+            step.state = StepState::Working;
+        }
+        StepState::Done { answer, .. } => {
+            letter.push_str(&format!("\n\nWhat was said last time:\n{answer}"));
+            step.state = StepState::Waiting;
+        }
+        StepState::Failed { .. } => step.begin_again(),
+    }
+    record.handover = None;
+    record.is_told = false;
+    record.talk.is_reminded = false;
+    record.talk.question = None;
+    record.talk.letters.push(letter);
+    // They look at what is not there any more.
+    if is_at_review && let Some((branch, _)) = saved.branch_mut(id) {
+        review_again(branch, step_id);
+    }
+    Ok(())
+}
+
 fn do_again(branch: &mut Branch, record: &mut BranchRecord, id: &StepId, mut letter: String) {
     let step = branch.steps.iter_mut().find(|step| step.draft.id == *id);
     let (Some(step), Some(record)) = (step, record.steps.get_mut(id)) else {
         return;
     };
-    letter.push_str(match step.draft.kind {
-        StepKind::Write { .. } => {
-            "\n\nYour step is in the branch already, so change only what this needs."
-        }
-        _ => "\n\nYou have answered already, so answer again with this in mind.",
-    });
+    if !matches!(step.draft.kind, StepKind::Write { .. }) {
+        letter.push_str("\n\nYou have answered already, so answer again with this in mind.");
+    }
     if let Some(former) = step.state.answer() {
-        letter.push_str(&format!(" What was said last time:\n{former}"));
+        letter.push_str(&format!("\n\nWhat was said last time:\n{former}"));
     }
     step.state = StepState::Waiting;
     record.talk.letters.push(letter);

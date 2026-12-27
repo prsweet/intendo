@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use agent_hub_client::{BranchState, Merging, ProjectState, Refusal, StepId, StepState};
+use agent_hub_client::{Attempt, BranchState, Merging, ProjectState, Refusal, StepId, StepState};
 use agent_hub_store::{AgentHubStore, branch_terminal_labels};
 use anyhow::anyhow;
 use gpui::{
@@ -290,7 +290,10 @@ fn each_step_shows_only_its_own_changes(cx: &mut TestAppContext) {
     test.click("step-changes");
     test.change(|state| {
         let step = &mut state.plans[0].branches[0].steps[3];
-        step.commit = Some("a1b2c3d".into());
+        step.attempts = vec![Attempt {
+            commit: Some("a1b2c3d".into()),
+            ..Attempt::default()
+        }];
     });
     test.click("step-changes");
     assert_eq!(

@@ -50,6 +50,7 @@ fn assignment<'a>(
         worktrees: Some(Path::new("/trees")),
         session: Path::new("/tmp/session"),
         conversation: "0123456789abcdef0123456789abcdef",
+        goes_on_with: None,
         home: Path::new("/people/me"),
         kept: &[],
         tools,
@@ -455,20 +456,43 @@ fn what_claude_used_is_counted_once_and_from_then_on() {
     assert_eq!(conversations.len(), 2);
 
     let since = crate::spent::time_ms("2026-12-26T02:00:00Z").expect("a time");
-    let spent = crate::spent(cli("claude"), &conversations, since);
+    let usage = crate::usage(cli("claude"), &conversations, since);
     assert_eq!(
-        spent.expect("it is read"),
-        Some(Spent {
-            input: 3,
-            kept: 60,
-            again: 900,
-            output: 14,
+        usage.expect("it is read"),
+        Some(crate::Usage {
+            spent: Spent {
+                input: 3,
+                kept: 60,
+                again: 900,
+                output: 14,
+            },
+            conversation: Some("two".into()),
+            // The last answer: 1 + 20 + 300 + 7.
+            context: Some(328),
         })
     );
     assert_eq!(
-        crate::spent(cli("agy"), &conversations, 0).expect("it"),
+        crate::usage(cli("agy"), &conversations, 0).expect("it"),
         None
     );
+}
+
+#[test]
+fn whoever_goes_on_with_a_conversation_is_started_with_it() {
+    let tools = tools();
+    for (id, words) in [
+        ("claude", "--resume chat-1 -- 'Fix it'"),
+        ("codex", "-- chat-1 'Fix it'"),
+        ("opencode", "--session chat-1"),
+    ] {
+        let assignment = Assignment {
+            goes_on_with: Some("chat-1"),
+            ..assignment(cli(id), None, &tools)
+        };
+        let line = started(&assignment).line;
+        assert!(line.contains(words), "{line}");
+        assert_eq!(line.contains("codex resume "), id == "codex", "{line}");
+    }
 }
 
 #[test]

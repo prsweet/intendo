@@ -68,8 +68,8 @@ pub enum Job {
     TryMerge {
         branch: BranchPlace,
         checks: Vec<StepCheck>,
-        /// The check that passed on what is in the branch by itself.
-        passed: Option<String>,
+        /// The check that passed on the branch by itself, and the last commit it had then.
+        passed: Option<(String, String)>,
     },
     Merge {
         branch: BranchPlace,

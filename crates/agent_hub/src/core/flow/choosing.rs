@@ -238,7 +238,7 @@ fn a_step_that_comes_later_says_why_and_a_done_one_where_its_work_is() {
 
     let plan = world.core.plan(plan).expect("plan");
     let steps = plan.branches[0].steps.iter();
-    let steps = steps.map(|step| (step.why_later.as_deref(), step.commit.as_deref()));
+    let steps = steps.map(|step| (step.why_later.as_deref(), step.commit()));
     assert_eq!(
         steps.collect::<Vec<_>>(),
         [

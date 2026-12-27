@@ -26,6 +26,7 @@ pub async fn outcome(root: &Path, branch: &BranchPlace) -> Result<Outcome> {
             Outcome::Joined(Joint {
                 onto: into,
                 commit,
+                work,
                 is_the_branch,
             })
         }

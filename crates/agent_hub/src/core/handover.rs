@@ -169,6 +169,10 @@ pub(super) fn fail_step(saved: &mut SavedPlan, branch: &BranchId, step: &StepId,
         record.handover = None;
         record.is_told = false;
     }
+    // Now there is something to decide, for whoever leads the branch.
+    if let Some((_, record)) = saved.branch_mut(branch) {
+        record.corrected = None;
+    }
 }
 
 /// A check that fails the same way again may itself be what is wrong, which only

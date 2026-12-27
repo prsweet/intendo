@@ -1,6 +1,6 @@
 //! What somebody on a plan is told first.
 
-use agent_hub_client::{Branch, BranchId, BranchState, Plan, StepId, StepKind};
+use agent_hub_client::{Branch, BranchId, BranchState, Plan, Step, StepId, StepKind};
 
 use super::judging::{said_by, what_is_judged};
 use super::records::{SavedPlan, reviewed_by};
@@ -53,6 +53,18 @@ fn found_before(plan: &Plan, branch: &Branch) -> String {
     found.collect()
 }
 
+/// Whoever gets this has a small thing to do, and would otherwise read as much for it as
+/// for the whole step.
+fn done_again(branch: &Branch, step: &Step) -> String {
+    format!(
+        "You go on with a step whose work is in the branch already, and in your folder: {}\n\n\
+         Something about it has to be different, which you are told below. Change only that. \
+         Read only what you need for it: the rest is done, checked, and stays as it is.\n\n\
+         The goal of the branch: {}\n\nThe task of the step was:\n{}",
+        step.draft.title, branch.goal, step.draft.task
+    )
+}
+
 pub(super) fn employee_begins(
     saved: &SavedPlan,
     id: &BranchId,
@@ -63,11 +75,16 @@ pub(super) fn employee_begins(
     if saved.is_try_out {
         return Some(try_out::begins(step));
     }
-    let mut text = format!(
-        "Your step: {}\n\nThe goal of the branch: {}\n\n{}",
-        step.draft.title, branch.goal, step.draft.task
-    );
-    for before in &step.draft.after {
+    let is_in_the_branch = !step.attempts.is_empty();
+    let mut text = match is_in_the_branch {
+        true => done_again(branch, step),
+        false => format!(
+            "Your step: {}\n\nThe goal of the branch: {}\n\n{}",
+            step.draft.title, branch.goal, step.draft.task
+        ),
+    };
+    let before = step.draft.after.iter().filter(|_| !is_in_the_branch);
+    for before in before {
         if Some(before) != reviewed_by(step)
             && let Some(before) = branch.step(before)
         {
@@ -79,7 +96,7 @@ pub(super) fn employee_begins(
         }
     }
     // The others hear of it from those before them.
-    if step.draft.after.is_empty() && reviewed_by(step).is_none() {
+    if step.draft.after.is_empty() && reviewed_by(step).is_none() && !is_in_the_branch {
         text.push_str(&found_before(&saved.plan, branch));
     }
     match &step.draft.kind {

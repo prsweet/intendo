@@ -123,10 +123,10 @@ impl Hub {
         let inputs = self.inputs.clone();
         smol::spawn(async move {
             let cli = start.cli;
-            let read = move || agent_launch::spent(cli, &conversations, since_ms);
+            let read = move || agent_launch::usage(cli, &conversations, since_ms);
             match smol::unblock(read).await {
-                Ok(Some(spent)) => {
-                    if inputs.send(Input::Used(start, spent)).is_err() {
+                Ok(Some(usage)) => {
+                    if inputs.send(Input::Used(start, usage)).is_err() {
                         log::debug!("the hub ended before it knew what was used");
                     }
                 }

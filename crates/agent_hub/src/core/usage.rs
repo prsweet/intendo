@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use agent_files::Program;
-use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Spent, Typical, Used};
-use agent_launch::{AgentCli, known_agents};
+use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Typical, Used};
+use agent_launch::{AgentCli, Usage, known_agents};
 
 use super::records::{SavedPlan, plan_of};
 use super::seats::{MODEL_LABEL, session_of};
@@ -82,7 +82,8 @@ impl Core {
             };
             let since_ms = match seat {
                 Seat::ProjectManager => saved.begun_ms,
-                Seat::BranchManager { .. } | Seat::Employee { .. } => 0,
+                Seat::BranchManager { .. } => 0,
+                Seat::Employee { .. } => saved.began_anew_ms(&seat, start),
             };
             self.effects.push(Effect::ReadUse {
                 start: SeatStart {
@@ -97,7 +98,12 @@ impl Core {
         }
     }
 
-    pub fn used(&mut self, start: SeatStart, spent: Spent) {
+    pub fn used(&mut self, start: SeatStart, usage: Usage) {
+        let Usage {
+            spent,
+            conversation,
+            context,
+        } = usage;
         if spent.is_nothing() {
             return;
         }
@@ -116,7 +122,11 @@ impl Core {
             let mut known = saved.plan.used.iter_mut();
             let known = known.find(|used| used.start == start.0 && used.seat == seat);
             match (known, role) {
-                (Some(known), _) => known.spent = spent,
+                (Some(known), _) => {
+                    known.spent = spent;
+                    known.conversation = conversation;
+                    known.context = context;
+                }
                 (None, Some(role)) => saved.plan.used.push(Used {
                     seat,
                     start: start.0,
@@ -124,6 +134,8 @@ impl Core {
                     cli: cli.id.to_owned(),
                     model,
                     spent,
+                    conversation,
+                    context,
                 }),
                 // The step is not there any more.
                 (None, None) => {}
@@ -189,6 +201,23 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+impl SavedPlan {
+    /// When a start went on with a conversation that another one had. What was used before
+    /// that was counted there.
+    fn began_anew_ms(&self, seat: &Seat, start: Ticket) -> u64 {
+        let Seat::Employee { branch, step, .. } = seat else {
+            return 0;
+        };
+        let Some((step, record)) = self.step(branch, step) else {
+            return 0;
+        };
+        let mut done = step.attempts.iter();
+        let done = done.find(|attempt| attempt.start == Some(start.0));
+        let correction = done.map_or(record.correction, |attempt| attempt.correction);
+        correction.map_or(0, |correction| correction.sent_ms)
     }
 }
 

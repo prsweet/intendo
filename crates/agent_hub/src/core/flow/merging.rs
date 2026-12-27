@@ -57,7 +57,7 @@ fn a_branch_is_tried_before_it_is_merged_and_again_if_the_project_has_news() {
         Job::TryMerge { passed, .. } => passed.clone(),
         _ => None,
     });
-    assert_eq!(passed.as_deref(), Some("cargo test"));
+    assert_eq!(passed, Some(("cargo test".into(), "cab".into())));
 }
 
 #[test]

@@ -103,6 +103,17 @@ pub(crate) trait Recipe: Debug + Sync {
         Ok(None)
     }
 
+    /// How many tokens a conversation had at its end. Whoever goes on with it reads them
+    /// again. `None` if [`Recipe::start`] can't go on with one.
+    fn context(&self, _conversation: &Conversation) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    /// Whether a conversation is still there to go on with in this folder.
+    fn has_kept(&self, _conversation: &str, _folder: &Path) -> bool {
+        false
+    }
+
     fn read_hook(&self, _role: Option<Role>, _question: &str) -> Result<Hook> {
         bail!("it asks nothing this way")
     }

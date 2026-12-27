@@ -2,7 +2,8 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, ChooseAgent, HearUser, MyWork, SaveRunCommand, SetBudget, StepDraft, StepKind, Work,
+    About, ChooseAgent, HearUser, MyWork, SaveRunCommand, SendComments, SetBudget, StepDraft,
+    StepKind, Work,
 };
 
 use super::*;
@@ -144,6 +145,9 @@ impl Hub {
             }
             DecideStep::METHOD => {
                 now::<DecideStep>(self.core.decide_step(&caller, read(params)?, now_ms)?)
+            }
+            SendComments::METHOD => {
+                now::<SendComments>(self.core.send_comments(&caller, read(params)?, now_ms)?)
             }
             TryOut::METHOD => {
                 let try_out = read::<TryOut>(params)?;

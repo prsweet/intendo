@@ -62,7 +62,7 @@ impl Core {
             Some(Merging::Checking) => Job::TryMerge {
                 branch: place,
                 checks: checks_of(branch),
-                passed: record.passed.clone(),
+                passed: record.passed.clone().zip(record.passed_on.clone()),
             },
             Some(Merging::Joining { onto }) => Job::Merge {
                 branch: place,

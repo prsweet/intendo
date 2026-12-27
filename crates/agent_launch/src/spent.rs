@@ -66,18 +66,37 @@ pub fn conversations(session: &Path) -> Vec<Conversation> {
     found
 }
 
+/// What an agent has used by now, and what it takes to go on with it later.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub spent: Spent,
+    /// Its last conversation, if its CLI can go on with one.
+    pub conversation: Option<String>,
+    /// How many tokens that has by now.
+    pub context: Option<u64>,
+}
+
 /// What was used in these conversations since then. `None` if the CLI does not say.
-pub fn spent(
+pub fn usage(
     cli: &AgentCli,
     conversations: &[Conversation],
     since_ms: u64,
-) -> Result<Option<Spent>> {
-    if conversations.is_empty() {
+) -> Result<Option<Usage>> {
+    let Some(last) = conversations.last() else {
         return Ok(None);
-    }
-    cli.recipe
-        .spent(conversations, since_ms)
-        .with_context(|| format!("reading what {} used", cli.name))
+    };
+    let read = || {
+        let Some(spent) = cli.recipe.spent(conversations, since_ms)? else {
+            return Ok(None);
+        };
+        let context = cli.recipe.context(last)?;
+        anyhow::Ok(Some(Usage {
+            spent,
+            conversation: context.is_some().then(|| last.id.clone()),
+            context,
+        }))
+    };
+    read().with_context(|| format!("reading what {} used", cli.name))
 }
 
 pub(crate) fn time_ms(text: &str) -> Option<u64> {

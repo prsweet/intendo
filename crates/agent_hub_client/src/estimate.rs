@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentChoice, BranchDraft, Role, Rules, SavedAgent, StepKind, Used};
+use crate::{
+    AgentChoice, BranchDraft, BranchId, Plan, Role, Rules, SavedAgent, Seat, Step, StepKind, Used,
+};
 
 /// What agents of one kind used, each for one seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +205,52 @@ fn first_guess(role: Role) -> u64 {
     }
 }
 
+/// A conversation is read once more when somebody goes on with it, and again with each
+/// thing that they do. From here on it takes less to begin anew with what the comments say.
+const GOES_ON_UP_TO: u64 = 60_000;
+/// How many things somebody does for a few comments: look, change, test, hand in.
+const REQUESTS: u64 = 8;
+/// What the work itself takes, beside what was there before.
+const CORRECTION: u64 = 20_000;
+/// What somebody new takes for a few comments, as long as nobody has done it in the plan.
+const ANEW: u64 = 80_000;
+
+impl Plan {
+    /// What was used the last time that a step was done, if whoever does it again can go on
+    /// with that conversation, and it takes less than to begin anew.
+    pub fn goes_on_with(&self, branch: &BranchId, step: &Step) -> Option<&Used> {
+        let start = step.attempts.last()?.start?;
+        let last = self.used.iter().find(|used| {
+            let is_its_own = matches!(&used.seat, Seat::Employee { branch: its, step: its_step, .. }
+                if its == branch && *its_step == step.draft.id);
+            is_its_own && used.start == start
+        })?;
+        let is_small = last.context.is_some_and(|it| it <= GOES_ON_UP_TO);
+        (is_small && last.conversation.is_some()).then_some(last)
+    }
+
+    /// What it will take, more or less, to do a step again for some comments.
+    pub fn correction_takes(&self, branch: &BranchId, step: &Step) -> u64 {
+        if let Some(before) = self.goes_on_with(branch, step) {
+            let context = before.context.unwrap_or_default();
+            return context * 5 / 4 + context * REQUESTS / 10 + CORRECTION;
+        }
+        let steps = self.branches.iter().flat_map(|branch| &branch.steps);
+        let attempts = steps.flat_map(|step| &step.attempts);
+        let corrections = attempts.filter(|attempt| attempt.correction.is_some());
+        let starts = corrections.filter_map(|attempt| attempt.start);
+        let took = starts.filter_map(|start| {
+            let used = self.used.iter().find(|used| used.start == start)?;
+            Some(used.spent.tokens())
+        });
+        let took = took.collect::<Vec<_>>();
+        match took.len() as u64 {
+            0 => ANEW,
+            count => took.iter().sum::<u64>() / count,
+        }
+    }
+}
+
 impl StepKind {
     pub fn role(&self) -> Role {
         match self {
@@ -231,7 +279,7 @@ pub fn tokens_in_words(tokens: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BranchId, PlanId, Seat, Spent, StepId};
+    use crate::{PlanId, Spent, StepId};
 
     fn used(step: &str, start: u64, model: Option<&str>, tokens: u64) -> Used {
         Used {
@@ -248,6 +296,8 @@ mod tests {
                 input: tokens,
                 ..Spent::default()
             },
+            conversation: None,
+            context: None,
         }
     }
 

@@ -104,6 +104,7 @@ impl Core {
             self.hand_on(saved, id, step);
             self.appoint_employee(saved, id, step, now_ms);
         }
+        self.end_correction(saved, id);
         let is_done = saved.plan.branch(id).is_some_and(|branch| {
             branch.manager.is_none()
                 && branch.state == BranchState::Working

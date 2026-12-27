@@ -44,6 +44,7 @@ calls! {
     "project.save_run" => SaveRunCommand, ();
     "plan.decide_branch" => DecideBranch, Plan;
     "plan.decide_step" => DecideStep, Plan;
+    "plan.send_comments" => SendComments, Plan;
     "project.try_out" => TryOut, ();
     "work.finish" => Finish, ();
     "work.ask" => AskManager, Asked;

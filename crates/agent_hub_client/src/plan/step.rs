@@ -66,9 +66,13 @@ pub struct Step {
     /// How often its work was sent back by a check, a review or a test.
     #[serde(default)]
     pub returned: u32,
-    /// Everything that it changed, once that is in the branch.
-    #[serde(default)]
-    pub commit: Option<String>,
+    /// Every time that its work went into the branch, the first one first.
+    #[serde(
+        default,
+        alias = "commit",
+        deserialize_with = "super::attempt::attempts_or_commit"
+    )]
+    pub attempts: Vec<Attempt>,
     /// Whether the user chose who does it, which the manager of the branch keeps to.
     #[serde(default)]
     pub is_users_choice: bool,
@@ -144,7 +148,7 @@ impl Step {
             agent: None,
             folder: None,
             returned: 0,
-            commit: None,
+            attempts: Vec::new(),
             is_users_choice: false,
             why_later: None,
         }

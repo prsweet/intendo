@@ -15,7 +15,7 @@ use crate::models::{Input, Offer, Question, percent};
 use crate::shell::command_line;
 use crate::spent::{Conversation, conversations_path, time_ms};
 use crate::start::{
-    branch_folders, environment, git_directories, hook_command, instructions, path_text,
+    branch_folders, environment, git_directories, hook_command, instructions, path_text, real,
     rules_path, tool_names,
 };
 use crate::{Assignment, Hook, Start};
@@ -172,6 +172,9 @@ impl Recipe for Claude {
             words.push("--no-chrome".to_owned());
             words.extend(["--disallowedTools".to_owned(), NOT_IN_A_PLAN.join(",")]);
         }
+        if let Some(conversation) = assignment.goes_on_with {
+            words.extend(["--resume".to_owned(), conversation.to_owned()]);
+        }
         if let Some(message) = assignment.message {
             words.extend(["--".to_owned(), message.to_owned()]);
         }
@@ -225,6 +228,25 @@ impl Recipe for Claude {
             }
         }
         Ok(Some(answers.into_values().sum()))
+    }
+
+    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+        let Some(record) = conversation.record.as_deref() else {
+            return Ok(None);
+        };
+        last_context(&where_it_is(record))
+    }
+
+    // It only finds those that it had in the same folder.
+    fn has_kept(&self, conversation: &str, folder: &Path) -> bool {
+        let Some(home) = std::env::home_dir() else {
+            return false;
+        };
+        let folder = real(folder);
+        let name = folder.to_string_lossy();
+        let name = name.replace(|it: char| !it.is_ascii_alphanumeric(), "-");
+        let kept = home.join(".claude/projects").join(name);
+        kept.join(format!("{conversation}.jsonl")).exists()
     }
 
     fn read_hook(&self, role: Option<Role>, question: &str) -> Result<Hook> {
@@ -345,7 +367,23 @@ fn subagents(record: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// All that the last answer read and said, which is what the next one begins with.
+fn last_context(record: &Path) -> Result<Option<u64>> {
+    let mut last = None;
+    each_answer(record, |_, _, spent| last = Some(spent))?;
+    Ok(last.map(|last| last.input + last.kept + last.again + last.output))
+}
+
 fn read_answers(path: &Path, since_ms: u64, answers: &mut HashMap<String, Spent>) -> Result<()> {
+    each_answer(path, |id, time, spent| {
+        if time >= since_ms {
+            answers.insert(id, spent);
+        }
+    })
+}
+
+/// With the id of each answer, when it was written and what it used.
+fn each_answer(path: &Path, mut found: impl FnMut(String, u64, Spent)) -> Result<()> {
     #[derive(Deserialize)]
     struct Line {
         timestamp: Option<String>,
@@ -379,13 +417,11 @@ fn read_answers(path: &Path, since_ms: u64, answers: &mut HashMap<String, Spent>
             continue;
         };
         let time = line.timestamp.as_deref().and_then(time_ms);
-        if time.is_none_or(|time| time < since_ms) {
-            continue;
-        }
         if let Some(Message {
             id: Some(id),
             usage: Some(usage),
         }) = line.message
+            && let Some(time) = time
         {
             let spent = Spent {
                 input: usage.input_tokens,
@@ -393,7 +429,7 @@ fn read_answers(path: &Path, since_ms: u64, answers: &mut HashMap<String, Spent>
                 again: usage.cache_read_input_tokens,
                 output: usage.output_tokens,
             };
-            answers.insert(id, spent);
+            found(id, time, spent);
         }
     }
     Ok(())

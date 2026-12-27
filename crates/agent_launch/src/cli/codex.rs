@@ -78,13 +78,27 @@ impl Recipe for Codex {
         let records = records(&home.join("sessions"));
         let mut all = Spent::default();
         for conversation in conversations {
-            let end = format!("-{}.jsonl", conversation.id);
-            let is_wanted = |path: &&PathBuf| path.to_string_lossy().ends_with(&end);
-            if let Some(path) = records.iter().find(is_wanted) {
-                all += spent_in(path, since_ms)?;
+            if let Some(path) = record_of(&records, &conversation.id) {
+                all += read_record(path, since_ms)?.0;
             }
         }
         Ok(Some(all))
+    }
+
+    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+        let Some(home) = home() else {
+            return Ok(None);
+        };
+        let records = records(&home.join("sessions"));
+        match record_of(&records, &conversation.id) {
+            Some(path) => Ok(read_record(path, 0)?.1),
+            None => Ok(None),
+        }
+    }
+
+    fn has_kept(&self, conversation: &str, _folder: &Path) -> bool {
+        let records = home().map(|home| records(&home.join("sessions")));
+        records.is_some_and(|records| record_of(&records, conversation).is_some())
     }
 }
 
@@ -93,6 +107,9 @@ impl Recipe for Codex {
 pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> {
     let role = assignment.role;
     let mut words = vec![CLI.program.to_owned()];
+    if assignment.goes_on_with.is_some() {
+        words.push("resume".to_owned());
+    }
     if let Some(model) = assignment.model {
         words.extend(["--model".to_owned(), model.to_owned()]);
     }
@@ -140,8 +157,10 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
         "mcp_servers={}",
         servers(assignment, &environment, others)?
     ));
-    if let Some(message) = assignment.message {
-        words.extend(["--".to_owned(), message.to_owned()]);
+    if assignment.goes_on_with.is_some() || assignment.message.is_some() {
+        words.push("--".to_owned());
+        words.extend(assignment.goes_on_with.map(str::to_owned));
+        words.extend(assignment.message.map(str::to_owned));
     }
 
     Ok(Start {
@@ -331,8 +350,15 @@ fn records(sessions: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// It writes how much the conversation used in all, so what was before is taken off.
-fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
+fn record_of<'a>(records: &'a [PathBuf], conversation: &str) -> Option<&'a PathBuf> {
+    let end = format!("-{conversation}.jsonl");
+    let mut records = records.iter();
+    records.find(|path| path.to_string_lossy().ends_with(&end))
+}
+
+/// What a conversation used since then, and how large it is by now. Codex writes how much
+/// it used in all, so what was before is taken off.
+fn read_record(path: &Path, since_ms: u64) -> Result<(Spent, Option<u64>)> {
     #[derive(Deserialize)]
     struct Line {
         timestamp: Option<String>,
@@ -345,6 +371,7 @@ fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
     #[derive(Deserialize)]
     struct Info {
         total_token_usage: Usage,
+        last_token_usage: Option<Usage>,
     }
     #[derive(Default, Deserialize)]
     #[serde(default)]
@@ -356,6 +383,7 @@ fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
     }
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let (mut before, mut all) = (Usage::default(), Usage::default());
+    let mut context = None;
     for line in BufReader::new(file).lines() {
         let line = line?;
         if !line.contains("\"token_count\"") {
@@ -368,6 +396,9 @@ fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
         else {
             continue;
         };
+        if let Some(last) = info.last_token_usage {
+            context = Some(last.input_tokens + last.output_tokens);
+        }
         let time = timestamp.as_deref().and_then(time_ms);
         if time.is_none_or(|time| time < since_ms) {
             before = info.total_token_usage;
@@ -380,13 +411,14 @@ fn spent_in(path: &Path, since_ms: u64) -> Result<Spent> {
         since(|it| it.cached_input_tokens),
         since(|it| it.cache_write_input_tokens),
     );
-    Ok(Spent {
+    let spent = Spent {
         // All of what it read, also what it read again.
         input: since(|it| it.input_tokens).saturating_sub(again + kept),
         kept,
         again,
         output: since(|it| it.output_tokens),
-    })
+    };
+    Ok((spent, context))
 }
 
 #[cfg(test)]

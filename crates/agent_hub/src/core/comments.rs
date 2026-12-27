@@ -1,0 +1,176 @@
+//! Comments of the user on what is in a branch. They go straight to whoever did the work,
+//! and the branch is ready again by itself once that is done. No manager has to read or
+//! decide anything for it, which would cost more than most corrections do.
+
+use std::collections::BTreeMap;
+
+use agent_hub_client::{
+    BranchId, BranchState, Comment, Correction, Plan, PlanState, SendComments, StepId,
+    comments_in_words,
+};
+use anyhow::{Context as _, Result, bail};
+
+use super::records::{BranchRecord, SavedPlan, is_done};
+use super::returns::go_back;
+use super::{Caller, Core};
+
+impl Core {
+    pub fn send_comments(
+        &mut self,
+        caller: &Caller,
+        sent: SendComments,
+        now_ms: u64,
+    ) -> Result<Plan> {
+        let SendComments {
+            plan,
+            branch: id,
+            comments,
+        } = sent;
+        if *caller != Caller::Editor {
+            bail!("only the user comments on a branch");
+        }
+        let running = self.plan(plan)?;
+        if running.state != PlanState::Running {
+            bail!("plan {plan} is not running");
+        }
+        let branch = running.branch(&id);
+        let branch = branch.with_context(|| format!("there is no branch {id}"))?;
+        if branch.state.is_over() {
+            bail!("{id} is closed already");
+        }
+        if branch.is_merging() {
+            bail!("{id} is being merged");
+        }
+        if comments.is_empty() {
+            bail!("there are no comments");
+        }
+        let mut by_step = BTreeMap::<StepId, Vec<Comment>>::new();
+        for comment in comments {
+            let step = branch.step(&comment.step);
+            let step =
+                step.with_context(|| format!("there is no step {} in {id}", comment.step))?;
+            if step.attempts.is_empty() {
+                bail!("{} has not changed anything in {id} yet", comment.step);
+            }
+            if comment.text.trim().is_empty() {
+                bail!("a comment is empty");
+            }
+            by_step
+                .entry(comment.step.clone())
+                .or_default()
+                .push(comment);
+        }
+        let project = running.project.clone();
+        let said = by_step.iter().map(|(step, comments)| {
+            let texts = comments.iter().map(|it| format!("\"{}\"", it.text.trim()));
+            format!("`{step}`: {}", texts.collect::<Vec<_>>().join(", "))
+        });
+        let said = said.collect::<Vec<_>>().join("; ");
+        self.change_plan_of(plan, |_, saved| {
+            for (step, comments) in &by_step {
+                take_comments(saved, &id, step, comments, now_ms)?;
+            }
+            begin_correction(saved, &id, by_step.into_keys());
+            anyhow::Ok(())
+        })
+        .context("that plan is gone")??;
+        self.user_did(
+            &project,
+            format!(
+                "The user commented on `{id}`, which went straight to whoever did it. There is \
+                 nothing for you to do about it. {said}."
+            ),
+        );
+        self.advance(now_ms);
+        Ok(self.plan(plan)?.clone())
+    }
+
+    /// A branch that was ready before the user commented on it is ready again.
+    pub(super) fn end_correction(&mut self, saved: &mut SavedPlan, id: &BranchId) {
+        let project = saved.plan.project.clone();
+        let Some((branch, record)) = saved.branch_mut(id) else {
+            return;
+        };
+        if branch.state != BranchState::Working || !branch.steps.iter().all(is_done) {
+            return;
+        }
+        let Some(corrected) = record.corrected.take() else {
+            return;
+        };
+        let answers = corrected.steps.iter().filter_map(|step| {
+            let answer = branch.step(step)?.state.answer()?;
+            Some(answer.trim())
+        });
+        let answers = answers.collect::<Vec<_>>().join("\n\n");
+        let summary = corrected.summary;
+        branch.state =
+            BranchState::ready(format!("{summary}\n\nAfter your comments:\n\n{answers}"));
+        // Whoever proposed the plan hears of it with what it hears next, and is not
+        // called for this alone.
+        record.is_told = true;
+        self.user_did(
+            &project,
+            format!("What the user wanted to be different in `{id}` is done."),
+        );
+    }
+}
+
+/// What a branch goes back to after the user's comments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Corrected {
+    /// What was said about it when it was ready.
+    pub(super) summary: String,
+    /// The steps that had comments.
+    pub(super) steps: Vec<StepId>,
+}
+
+fn take_comments(
+    saved: &mut SavedPlan,
+    id: &BranchId,
+    step_id: &StepId,
+    comments: &[Comment],
+    now_ms: u64,
+) -> Result<()> {
+    let letter = format!(
+        "The user has read your work and wants this to be different:\n\n{}",
+        comments_in_words(comments)
+    );
+    go_back(saved, id, step_id, letter)?;
+    if let Some((step, record)) = saved.step_mut(id, step_id) {
+        step.returned = 0;
+        let correction = record.correction.get_or_insert(Correction {
+            sent_ms: now_ms,
+            ..Correction::default()
+        });
+        correction.comments += comments.len() as u32;
+        correction.moved += comments.iter().filter(|it| it.is_moved).count() as u32;
+    }
+    Ok(())
+}
+
+fn begin_correction(saved: &mut SavedPlan, id: &BranchId, steps: impl IntoIterator<Item = StepId>) {
+    let Some((branch, record)) = saved.branch_mut(id) else {
+        return;
+    };
+    if let BranchState::Ready { summary, .. } = &branch.state {
+        record.corrected = Some(Corrected {
+            summary: summary.clone(),
+            steps: Vec::new(),
+        });
+        branch.state = BranchState::Working;
+    }
+    if let Some(corrected) = &mut record.corrected {
+        for step in steps {
+            if !corrected.steps.contains(&step) {
+                corrected.steps.push(step);
+            }
+        }
+    }
+}
+
+impl BranchRecord {
+    /// Whether what goes on in the branch needs nobody to lead it.
+    pub(super) fn is_corrected(&self) -> bool {
+        self.corrected.is_some()
+    }
+}

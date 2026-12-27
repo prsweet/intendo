@@ -162,6 +162,7 @@ mod tests {
                     worktrees: None,
                     session: &session,
                     conversation: "",
+                    goes_on_with: None,
                     home: &self.at("me.b"),
                     kept: &[self.at("me.b/.intendo")],
                     tools: &tools,

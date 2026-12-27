@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Account, Agent, AgentChoice, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchPlace,
-    BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Party, Plan, PlanChange,
-    PlanId, PlanState, ProjectState, Refusal, Role, Rules, RunCommand, SavedAgent, Seat, Spent,
-    Step, StepDraft, StepId, StepKind, StepState, Typical, Used,
+    Account, Agent, AgentChoice, AgentStatus, Attempt, Base, Branch, BranchDraft, BranchId,
+    BranchPlace, BranchState, InstalledCli, Limit, Merging, Model, Need, NewAgent, Party, Plan,
+    PlanChange, PlanId, PlanState, ProjectState, Refusal, Role, Rules, RunCommand, SavedAgent,
+    Seat, Spent, Step, StepDraft, StepId, StepKind, StepState, Typical, Used,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,6 +338,8 @@ fn running(agents: &mut Vec<Agent>) -> Plan {
             input,
             ..Spent::default()
         },
+        conversation: None,
+        context: None,
     };
     let sessions = || BranchId("sessions".into());
     let employee = |step: &str| Seat::Employee {
@@ -385,7 +387,11 @@ fn ready(agents: &mut Vec<Agent>) -> Plan {
         step.state = done("Added, with a test for each of the four cases.");
         step.agent = None;
         if matches!(step.draft.kind, StepKind::Write { .. }) {
-            step.commit = Some(format!("a1b2c3{number}"));
+            step.attempts = vec![Attempt {
+                commit: Some(format!("a1b2c3{number}")),
+                start: Some(number as u64 + 10),
+                ..Attempt::default()
+            }];
         }
     }
     agents.retain(|agent| !matches!(agent.seat, Some(Seat::Employee { .. })));

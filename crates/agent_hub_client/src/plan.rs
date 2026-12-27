@@ -8,8 +8,10 @@
 //! ```
 
 mod agent_choice;
+mod attempt;
 mod branch;
 mod calls;
+mod comments;
 mod standing;
 mod step;
 #[cfg(test)]
@@ -22,8 +24,10 @@ use serde::{Deserialize, Serialize};
 use crate::{Budget, Party, Role, Spent};
 
 pub use agent_choice::*;
+pub use attempt::*;
 pub use branch::*;
 pub use calls::*;
+pub use comments::*;
 pub use standing::*;
 pub use step::*;
 
@@ -118,6 +122,14 @@ pub struct Used {
     /// As it was chosen. The CLI's own choice if unset.
     pub model: Option<String>,
     pub spent: Spent,
+    /// What its CLI calls the conversation it had, the last one if there were several.
+    /// None if the CLI does not say.
+    #[serde(default)]
+    pub conversation: Option<String>,
+    /// How many tokens that conversation had at the end. Whoever goes on with it reads
+    /// them all again.
+    #[serde(default)]
+    pub context: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

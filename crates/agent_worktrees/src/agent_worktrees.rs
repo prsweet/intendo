@@ -106,6 +106,8 @@ pub struct Joint {
     pub onto: String,
     /// Both together. No git branch has it.
     pub commit: String,
+    /// The last commit of the branch.
+    pub work: String,
     /// Whether that is no more than what is in the branch by itself.
     pub is_the_branch: bool,
 }
@@ -228,6 +230,17 @@ impl Repository {
     pub async fn commit(&self, folder: &Path, message: &str) -> Result<bool> {
         let _turn = self.turns.in_branch(folder).await;
         work::commit(folder, message).await
+    }
+
+    /// Commits what the user changed by hand in the folder of a branch, and says whether
+    /// there was anything. Everything that uses what is in the branch asks for this first,
+    /// as git would leave it out without a word.
+    ///
+    /// A new file is only part of it once it is added to git: programs that were run there
+    /// leave files behind as well.
+    pub async fn keep_edits(&self, branch: &BranchPlace) -> Result<bool> {
+        let _turn = self.turns.in_branch(&branch.folder).await;
+        work::keep_edits(&branch.folder).await
     }
 
     /// Removes what is not committed in the folder of a step. Only for right after

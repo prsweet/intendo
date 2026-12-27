@@ -57,6 +57,7 @@ impl Repositories {
                 bring_in,
                 goes_on_in,
             } => {
+                repository.keep_edits(&branch).await?;
                 let place = repository.start_step(&branch, &id, goes_on_in.as_ref());
                 let place = place.await?;
                 let conflicts = match bring_in {
@@ -126,56 +127,65 @@ impl Repositories {
                 branch,
                 step,
                 message,
-            } => match repository
-                .bring_in(&step.folder, &branch.git_branch)
-                .await?
-            {
-                BroughtIn::NothingNew => {
-                    let commit = repository.accept(&branch, &step, &message).await?;
-                    let started_from = repository.starting_point(&branch).await?;
-                    // The work is in the branch, so it can only be looked up there now.
-                    let or_nothing = |changed: Result<Vec<Changed>>| {
-                        changed.unwrap_or_else(|error| {
-                            log::error!("reading what `{message}` changed: {error:#}");
-                            Vec::new()
-                        })
-                    };
-                    let (mut changed, mut in_branch) = (Vec::new(), Vec::new());
-                    if let Some(commit) = &commit {
-                        changed = or_nothing(repository.changes_of(commit, SHOWN_AT_MOST).await);
-                        let all =
-                            repository.changes_since(&started_from, commit, SHOWN_IN_THE_CHAT);
-                        in_branch = or_nothing(all.await);
+            } => {
+                repository.keep_edits(&branch).await?;
+                let brought_in = repository.bring_in(&step.folder, &branch.git_branch);
+                match brought_in.await? {
+                    BroughtIn::NothingNew => {
+                        let commit = repository.accept(&branch, &step, &message).await?;
+                        let started_from = repository.starting_point(&branch).await?;
+                        // The work is in the branch, so it can only be looked up there now.
+                        let or_nothing = |changed: Result<Vec<Changed>>| {
+                            changed.unwrap_or_else(|error| {
+                                log::error!("reading what `{message}` changed: {error:#}");
+                                Vec::new()
+                            })
+                        };
+                        let (mut changed, mut in_branch) = (Vec::new(), Vec::new());
+                        if let Some(commit) = &commit {
+                            changed =
+                                or_nothing(repository.changes_of(commit, SHOWN_AT_MOST).await);
+                            let all =
+                                repository.changes_since(&started_from, commit, SHOWN_IN_THE_CHAT);
+                            in_branch = or_nothing(all.await);
+                        }
+                        Done::Accepted {
+                            commit,
+                            changed,
+                            in_branch,
+                            started_from,
+                        }
                     }
-                    Done::Accepted {
-                        commit,
-                        changed,
-                        in_branch,
-                        started_from,
-                    }
+                    moved => Done::Moved(moved),
                 }
-                moved => Done::Moved(moved),
-            },
+            }
             Job::TryMerge {
                 branch,
                 mut checks,
                 passed,
-            } => Done::Tried(match repository.outcome(&branch).await? {
-                Outcome::NothingNew => Trial::Passed { onto: None },
-                Outcome::Conflict(files) => Trial::Conflict(files),
-                Outcome::Joined(joint) => {
-                    if joint.is_the_branch {
-                        checks.retain(|check| Some(&check.command) != passed.as_ref());
+            } => {
+                repository.keep_edits(&branch).await?;
+                Done::Tried(match repository.outcome(&branch).await? {
+                    Outcome::NothingNew => Trial::Passed { onto: None },
+                    Outcome::Conflict(files) => Trial::Conflict(files),
+                    Outcome::Joined(joint) => {
+                        let passed = passed
+                            .filter(|(_, commit)| joint.is_the_branch && *commit == joint.work);
+                        checks.retain(|check| {
+                            let passed = passed.as_ref().map(|(command, _)| command);
+                            passed != Some(&check.command)
+                        });
+                        self.try_joint(&repository, &branch, joint, &checks, stopped)
+                            .await?
                     }
-                    self.try_joint(&repository, &branch, joint, &checks, stopped)
-                        .await?
-                }
-            }),
+                })
+            }
             Job::Merge {
                 branch,
                 message,
                 onto,
             } => {
+                repository.keep_edits(&branch).await?;
                 let merged = repository.merge(&branch, &message, onto.as_deref()).await?;
                 Done::Merged(match merged {
                     Merged::Done(commit) => Merge::Done(commit),
@@ -183,7 +193,10 @@ impl Repositories {
                     Merged::Moved => Merge::Moved,
                 })
             }
-            Job::Push { branch, from } => Done::Pushed(repository.push(&branch, &from).await?),
+            Job::Push { branch, from } => {
+                repository.keep_edits(&branch).await?;
+                Done::Pushed(repository.push(&branch, &from).await?)
+            }
             Job::RemoveStep { branch, step } => {
                 repository.remove_step(&branch, &step).await?;
                 Done::Removed

@@ -288,3 +288,85 @@ fn whoever_tries_something_out_has_what_is_not_committed_and_leaves_nothing() {
     let cart = std::fs::read_to_string(project.join("cart")).expect("read");
     assert_eq!(cart, "half done\n");
 }
+
+#[test]
+fn what_the_user_changes_by_hand_is_checked_again_and_merged() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let steps = vec![writes("api", Some("grep -q items cart"))];
+    let plan = world.propose(vec![branch("pr-1", false, steps)]);
+    let plan = plan.expect("propose");
+    world.approve(plan);
+    world.writes_file("pr-1-api", "cart", "items\n");
+    world.finish("pr-1-api", "Items", None).expect("finish");
+    let place = world.core.plan(plan).expect("plan").branches[0]
+        .place
+        .clone();
+    let place = place.expect("a folder").folder;
+
+    // The check does not pass on this any more.
+    std::fs::write(place.join("cart"), "nothing\n").expect("write");
+    let refused = world.merge(plan, "pr-1").expect_err("it was merged");
+    assert!(refused.contains("the check of `api`"), "{refused}");
+    // Nor when the user tries once more, with nothing new.
+    assert!(world.merge(plan, "pr-1").is_err());
+
+    std::fs::write(place.join("cart"), "items, by hand\n").expect("write");
+    // Left behind by a program that was run there.
+    std::fs::write(place.join("log"), "noise\n").expect("write");
+    world.merge(plan, "pr-1").expect("merge");
+    let cart = std::fs::read_to_string(project.join("cart")).expect("read");
+    assert_eq!(cart, "items, by hand\n");
+    assert!(!project.join("log").exists());
+    let log = git(&project, &["log", "--format=%s"]);
+    let by_hand = log.lines().filter(|line| *line == "Changes made by hand");
+    assert_eq!(by_hand.count(), 2, "{log}");
+}
+
+#[test]
+fn whoever_corrects_something_has_what_the_user_changed_by_hand() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let plan = world.propose(vec![branch("pr-1", false, vec![writes("api", None)])]);
+    let plan = plan.expect("propose");
+    world.approve(plan);
+    world.writes_file("pr-1-api", "cart", "items\n");
+    world.finish("pr-1-api", "Items", None).expect("finish");
+    let branch = world.core.plan(plan).expect("plan").branches[0].clone();
+    let first = branch.steps[0].commit().expect("a commit").to_owned();
+    let place = branch.place.expect("a folder").folder;
+
+    std::fs::write(place.join("cart"), "items\nby hand\n").expect("write");
+    let comments = vec![super::comments::comment("api", "Add the total")];
+    world.comments(plan, comments).expect("comments");
+    let cart = world.folder_of("pr-1-api").join("cart");
+    assert_eq!(
+        std::fs::read_to_string(&cart).expect("read"),
+        "items\nby hand\n"
+    );
+    std::fs::write(&cart, "items\nby hand\ntotal\n").expect("write");
+    world.finish("pr-1-api", "Total", None).expect("finish");
+
+    let branch = world.core.plan(plan).expect("plan").branches[0].clone();
+    let second = branch.steps[0].commit().expect("a commit").to_owned();
+    let blamed = git(&place, &["blame", "-s", "--abbrev=40", "cart"]);
+    let commits = blamed.lines().filter_map(|line| line.split(' ').next());
+    let commits = commits.map(|it| it.trim_start_matches('^'));
+    let commits = commits.collect::<Vec<_>>();
+    assert_eq!((commits[0], commits[2]), (&*first, &*second));
+    let known = commits.iter().enumerate();
+    let known = known.map(|(line, commit)| agent_hub_client::Blamed {
+        lines: line as u32..line as u32 + 1,
+        commit: (*commit).to_owned(),
+    });
+    let known = known.collect::<Vec<_>>();
+    // The line of the user has no author among the agents, so the nearest one is asked.
+    let reasons = [0, 1, 2].map(|line: u32| {
+        let author = branch.author_of(&(line..line + 1), &known);
+        author.expect("somebody").reason
+    });
+    use agent_hub_client::AuthorReason::*;
+    assert_eq!(reasons, [WroteTheLines, ChangedTheFile, WroteTheLines]);
+    world.merge(plan, "pr-1").expect("merge");
+    assert_eq!(git(&project, &["status", "--porcelain"]), "");
+}

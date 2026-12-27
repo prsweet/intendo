@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, bail};
 
 use super::judging::settled;
 use super::records::{Handover, Needs, SavedPlan, Stage, is_done, reviewed_by, reviews_of};
+use super::returns::go_back;
 use super::{Caller, Core};
 
 const ACCEPTED: &str = "Accepted by the user as it is.";
@@ -164,26 +165,8 @@ fn send_step_back(
     if is_reviewing_done {
         bail!("what {step_id} reviewed is in the branch already: send that step back instead");
     }
-    let Some((step, record)) = saved.step_mut(id, step_id) else {
-        bail!("there is no step {step_id}");
-    };
-    let mut letter = format!("Your step is sent back by {who}:\n{note}");
-    match &step.state {
-        StepState::Waiting => bail!("{step_id} has not started. It can be changed in the plan"),
-        StepState::Working | StepState::Checking | StepState::InReview { .. } => {
-            step.state = StepState::Working;
-        }
-        StepState::Done { answer, .. } => {
-            letter.push_str(&format!("\n\nWhat was said last time:\n{answer}"));
-            step.state = StepState::Waiting;
-        }
-        StepState::Failed { .. } => step.begin_again(),
-    }
-    record.handover = None;
-    record.is_told = false;
-    record.talk.is_reminded = false;
-    record.talk.question = None;
-    record.talk.letters.push(letter);
+    let letter = format!("Your step is sent back by {who}:\n{note}");
+    go_back(saved, id, step_id, letter)?;
     for review in reviews {
         if let Some((step, _)) = saved.step_mut(id, &review) {
             step.state = StepState::Waiting;

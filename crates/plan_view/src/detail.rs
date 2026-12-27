@@ -297,9 +297,9 @@ impl PlanView {
 /// Shows only what this step changed: its commit once that is in the branch, and until
 /// then the folder that it works in.
 fn changes_of(step: &TreeStep, branch: &TreeBranch) -> Option<PlanViewEvent> {
-    if let Some(commit) = &step.step.commit {
+    if let Some(commit) = step.step.commit() {
         return Some(PlanViewEvent::ShowCommit {
-            commit: commit.clone(),
+            commit: commit.to_owned(),
         });
     }
     let place = branch.branch.place.as_ref()?;

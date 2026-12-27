@@ -1,7 +1,7 @@
 //! Who sits in the seats of a plan: whom to start, and what follows when an agent
 //! can't be started or is gone.
 
-use agent_hub_client::{BranchId, BranchState, Party, Seat, StepId, StepKind, StepState};
+use agent_hub_client::{BranchId, BranchState, Party, Seat, Step, StepId, StepKind, StepState};
 
 use super::Core;
 use super::handover::fail_step;
@@ -21,7 +21,9 @@ impl Core {
         let has_letters = saved
             .talk(&seat)
             .is_some_and(|talk| !talk.letters.is_empty());
-        let is_wanted = branch.state == BranchState::Working || has_letters;
+        let is_corrected = saved.record(id).is_some_and(|it| it.is_corrected());
+        let is_working = branch.state == BranchState::Working;
+        let is_wanted = (is_working && !is_corrected) || has_letters;
         if manager.agent.is_some()
             || !is_wanted
             || !self.may_appoint(saved, &seat, now_ms)
@@ -37,6 +39,7 @@ impl Core {
             directory: place.folder.clone(),
             leader: saved.plan.by.address.clone(),
             first: self.first_news(saved, &seat),
+            goes_on_with: None,
             seat,
         };
         self.appoint(appointment, now_ms);
@@ -99,9 +102,17 @@ impl Core {
             directory: folder,
             leader: leader.and_then(|leader| leader.address.clone()),
             first: self.first_news(saved, &seat),
+            goes_on_with: self.conversation_for(saved, id, step),
             seat,
         };
         self.appoint(appointment, now_ms);
+    }
+
+    /// What whoever does a step again goes on with, if that costs less than to begin anew.
+    fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
+        let before = saved.plan.goes_on_with(id, step)?;
+        let now = self.runs_on(&saved.plan.project, &step.draft.who);
+        (now.cli.as_ref() == Some(&before.cli)).then(|| before.conversation.clone())?
     }
 
     pub(super) fn could_not_seat(&mut self, seat: &Seat, reason: &str) {
@@ -161,8 +172,9 @@ impl SavedPlan {
                 }
             }
             Seat::BranchManager { branch, .. } => {
-                if let Some((branch, _)) = self.branch_mut(branch)
+                if let Some((branch, record)) = self.branch_mut(branch)
                     && branch.state == BranchState::Working
+                    && !record.is_corrected()
                 {
                     let reason = "its manager's program ended".into();
                     branch.state = BranchState::Failed { reason };

@@ -27,6 +27,26 @@ pub async fn commit(folder: &Path, message: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// In the history of the user's project.
+const EDITED: &str = "Changes made by hand";
+
+pub async fn keep_edits(folder: &Path) -> Result<bool> {
+    // The branch may be gone already, when something is done for the second time.
+    if !folder.exists() {
+        return Ok(false);
+    }
+    let git = Git::with_our_rules(folder);
+    if git.is_merging().await? {
+        return Ok(false);
+    }
+    git.run(["add", "--update"]).await?;
+    if git.is_so(["diff", "--cached", "--quiet"]).await? {
+        return Ok(false);
+    }
+    git.run(["commit", "--quiet", "--message", EDITED]).await?;
+    Ok(true)
+}
+
 /// For a folder whose work is committed: what is there beyond that came later.
 /// What git ignores and what is never source stays, as the next check can use it.
 pub async fn discard_uncommitted(folder: &Path) -> Result<()> {

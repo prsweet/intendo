@@ -1,6 +1,8 @@
 //! OpenCode. All that a start needs goes into one variable, which it reads after the
 //! settings of the user and of the project.
 
+use std::path::Path;
+
 use agent_hub_client::{Model, Role, Spent, TOOL_SERVER};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
@@ -80,8 +82,13 @@ impl Recipe for OpenCode {
         }
 
         // As long as its own are.
-        let id = assignment.conversation.get(..26);
-        let conversation = format!("ses_{}", id.context("the id of its conversation")?);
+        let conversation = match assignment.goes_on_with {
+            Some(conversation) => conversation.to_owned(),
+            None => {
+                let id = assignment.conversation.get(..26);
+                format!("ses_{}", id.context("the id of its conversation")?)
+            }
+        };
         let variable = format!("{SETTINGS_VARIABLE}={settings}");
         // One server runs for all of its windows otherwise, outside of the lock and
         // without what this start says.
@@ -127,6 +134,16 @@ impl Recipe for OpenCode {
             }
         }
         Ok(Some(all))
+    }
+
+    fn context(&self, conversation: &Conversation) -> Result<Option<u64>> {
+        let page = answers(&conversation.id, None)?;
+        let last = page.data.iter().find_map(|answer| answer.tokens.as_ref());
+        Ok(last.map(|it| it.input + it.cache.read + it.cache.write + it.output))
+    }
+
+    fn has_kept(&self, conversation: &str, _folder: &Path) -> bool {
+        answers(conversation, None).is_ok_and(|page| !page.data.is_empty())
     }
 }
 

@@ -38,6 +38,8 @@ pub struct Assignment<'a> {
     /// 32 letters and digits that no other start has, for a CLI that lets others name its
     /// conversation.
     pub conversation: &'a str,
+    /// One that the same CLI had before, to go on with.
+    pub goes_on_with: Option<&'a str>,
     /// The home folder of the user.
     pub home: &'a Path,
     /// The folders that belong to Intendo. Agents change nothing there but what is in
@@ -77,6 +79,12 @@ pub fn is_suited(cli: &AgentCli, role: Role) -> bool {
 /// Whoever is in no plan works for the user directly, and wherever they are asked to.
 fn is_locked(assignment: &Assignment) -> bool {
     assignment.cli.recipe.guard() == Guard::Lock && assignment.role.is_some_and(Role::is_in_a_plan)
+}
+
+/// Whether an agent that is started in `folder` can go on with a conversation that this CLI
+/// had before.
+pub fn can_go_on(cli: &AgentCli, conversation: &str, folder: &Path) -> bool {
+    cli.recipe.has_kept(conversation, folder)
 }
 
 pub fn start(assignment: &Assignment) -> Result<Start> {

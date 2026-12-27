@@ -24,6 +24,8 @@ pub struct Launch {
     pub program: Program,
     /// What it begins with, if it can have that right away.
     pub message: Option<String>,
+    /// A conversation of the same CLI to go on with, if that is still there.
+    pub goes_on_with: Option<String>,
     pub name: Option<String>,
     pub directory: Option<PathBuf>,
     pub parent: Option<String>,
@@ -105,6 +107,8 @@ pub(super) struct Appointment {
     /// The address of whoever leads it.
     pub(super) leader: Option<String>,
     pub(super) first: News,
+    /// See [`Launch::goes_on_with`].
+    pub(super) goes_on_with: Option<String>,
 }
 
 impl Starting {
@@ -147,6 +151,7 @@ impl Launch {
         Self {
             program,
             message: None,
+            goes_on_with: None,
             name,
             directory,
             parent: None,
@@ -287,6 +292,7 @@ impl Core {
             directory: project.root().to_owned(),
             leader: None,
             first: News::default(),
+            goes_on_with: None,
         };
         Ok(self.appoint(appointment, now_ms))
     }
@@ -301,6 +307,7 @@ impl Core {
             directory,
             leader,
             first,
+            goes_on_with,
         } = appointment;
         let mut launch = Launch::of(
             Program::of(&choice, role),
@@ -308,6 +315,7 @@ impl Core {
             Some(directory),
         );
         launch.message = (!first.is_empty()).then(|| first.parts.join("\n\n"));
+        launch.goes_on_with = goes_on_with;
         launch.labels = self.seat_labels(&seat);
         if let Some(model) = self.runs_on(&project, &choice).model {
             launch.labels.insert(seats::MODEL_LABEL.into(), model);

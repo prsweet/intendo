@@ -9,6 +9,7 @@ use agent_hub_client::{
 };
 
 use agent_hub_client::{BranchPlace, Pushed};
+use agent_launch::Usage;
 use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
 use hc_client::{Foreground, TerminalRecord};
 
@@ -20,6 +21,7 @@ use crate::folders::Repositories;
 mod budget;
 mod changes;
 mod choosing;
+mod comments;
 mod judging;
 mod merging;
 mod races;
@@ -61,6 +63,8 @@ struct World {
     stopped: Vec<Ticket>,
     /// What every agent has used whenever somebody asks.
     uses: Spent,
+    /// How large its conversation is by then.
+    context: u64,
     /// Until when the subscription turns out to be used up once an agent has stopped.
     limit_found: Option<u64>,
     /// Whether Herdr knows already what an agent is when it stops.
@@ -184,6 +188,7 @@ impl World {
             held: Vec::new(),
             stopped: Vec::new(),
             uses: Spent::default(),
+            context: 200_000,
             limit_found: None,
             shows_its_program: true,
         }
@@ -257,7 +262,14 @@ impl World {
                 self.core.screen_read(&address, SCREEN.into(), now_ms);
             }
             Effect::ReadScreen(address) => self.core.screen_read(&address, SCREEN.into(), now_ms),
-            Effect::ReadUse { start, .. } => self.core.used(start, self.uses),
+            Effect::ReadUse { start, .. } => {
+                let usage = Usage {
+                    spent: self.uses,
+                    conversation: Some(format!("chat {}", start.start.0)),
+                    context: Some(self.context),
+                };
+                self.core.used(start, usage)
+            }
             Effect::End(address) => self.core.terminal_ended(&address, End::Finished, now_ms),
             Effect::Answer(_, answer) => self.answers.push(answer),
             _ => {}

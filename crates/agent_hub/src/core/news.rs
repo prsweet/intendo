@@ -248,6 +248,7 @@ impl Core {
                     )
                 });
                 branch.state == BranchState::Working
+                    && !record.is_corrected()
                     && record.talk.question.is_none()
                     && (is_asked || !is_moving)
             }
