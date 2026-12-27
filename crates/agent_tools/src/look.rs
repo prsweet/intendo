@@ -183,7 +183,11 @@ impl Look {
             match shown {
                 Ok(screen) => answer.push_str(&format!("\n\nthen[{index}]: {screen}")),
                 Err(error) => {
-                    answer.push_str(&format!("\n\nStopped at then[{index}]: {error:#}"));
+                    // At the end it would be read as if all of it had to be done again.
+                    answer = format!(
+                        "then[{index}] and what follows was not done: {error:#}\nAll before it \
+                         was done:\n\n{answer}"
+                    );
                     break;
                 }
             }
@@ -380,7 +384,7 @@ while True:
             {"click": "[stop]"}, {"hover": "2,1"}, {"click": "[start]"}, {"keys": ["q"]},
         ]}));
         let parts = answer.split("\n\n").collect::<Vec<_>>();
-        let [begin, click, hover, stopped] = parts.as_slice() else {
+        let [stopped, begin, click, hover] = parts.as_slice() else {
             panic!("{answer}")
         };
         assert_eq!(*begin, "40 × 30, runs\n東京 [run] [stop]");
@@ -390,8 +394,28 @@ while True:
         assert!(hover.ends_with("0;15;1m\n35;2;1M"), "{hover}");
         assert_eq!(
             *stopped,
-            "Stopped at then[2]: \"[start]\" is not on the screen."
+            "then[2] and what follows was not done: \"[start]\" is not on the screen.\n\
+             All before it was done:"
         );
+    }
+
+    #[test]
+    fn a_click_with_a_new_size_waits_until_the_buttons_are_in_their_new_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let show = |value| look.in_folder(folder.path(), input(value)).unwrap();
+        let command = r#"python3 -B -c 'import os, signal, sys, time, tty
+tty.setcbreak(0)
+def draw(*_):
+    time.sleep(0.2)
+    print("\033[2J\033[H\033[?1000h\033[?1006h" + " " * (os.get_terminal_size().columns - 40) + "[Run]", flush=True)
+signal.signal(signal.SIGWINCH, draw); draw()
+said = ""
+while not said.endswith("m"): said += sys.stdin.read(1)
+print(said.split("<")[-1])'"#;
+        show(json!({"command": command, "columns": 80}));
+        let clicked = show(json!({"columns": 120, "click": "[Run]"}));
+        assert!(clicked.ends_with("0;83;1m"), "{clicked}");
     }
 
     #[test]

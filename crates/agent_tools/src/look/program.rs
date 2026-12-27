@@ -263,6 +263,10 @@ impl Program {
                 self.sender
                     .send(Msg::Resize(size))
                     .context("the program ended before it could resize, give a new command")?;
+                if !does_nothing {
+                    // Another button can be where the one to click was in the old size.
+                    self.wait_for_screen(WaitFor::Update, start + BEFORE_INPUT, None);
+                }
             }
             let bytes = input::bytes(&self.terminal.lock(), step)?;
             if !bytes.is_empty() {

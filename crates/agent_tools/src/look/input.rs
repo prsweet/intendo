@@ -92,8 +92,13 @@ fn find(terminal: &Term<impl EventListener>, place: &str) -> Result<(usize, usiz
             && let Some((words, columns)) = lines.get_mut(line)
         {
             columns.push((words.len(), cell.point.column.0 + 1));
-            words.push(cell.c);
-            words.extend(cell.zerowidth().unwrap_or_default());
+            // Nobody can click what they can't see.
+            if cell.flags.contains(Flags::HIDDEN) {
+                words.push(' ');
+            } else {
+                words.push(cell.c);
+                words.extend(cell.zerowidth().unwrap_or_default());
+            }
         }
     }
     let mut found = Vec::new();
@@ -254,6 +259,9 @@ mod tests {
         assert!(refused("0,1").contains("not on the screen"));
         assert!(refused("Maybe").contains("not on the screen"));
         assert!(refused(" ").contains("Say which words"));
+        let secret = self::terminal("\x1b[8m[Delete]\x1b[0m [Run]");
+        assert!(find(&secret, "[Delete]").is_err());
+        assert_eq!(find(&secret, "[Run]").unwrap(), (12, 1));
     }
 
     #[test]
