@@ -50,22 +50,21 @@ fn standing(session: &Path) -> Result<String> {
         return Ok(rules);
     }
     // A hub can take over a running agent whose launch file still mixes rules and
-    // memory. Remove the exact block saved at its start, never individual lines.
-    let Some(known) = read(&session.join("memory.md"))? else {
-        return Ok(String::new());
-    };
-    let mut rules = read(&agent_launch::rules_path(session))?.unwrap_or_default();
-    if !known.is_empty() {
-        let block = format!("\n\n{known}");
-        let Some((before, after)) = rules.rsplit_once(&block) else {
-            bail!("the saved instructions no longer match the memory at launch");
-        };
-        let after = after
-            .strip_prefix(&format!("\n\n{CORRECT_IT}"))
-            .unwrap_or(after);
-        rules = format!("{before}{after}");
+    // memory. Remove the exact block saved at its start, never individual lines. If that
+    // is not to be found, an old fact does less harm than an agent without its rules.
+    let rules = read(&agent_launch::rules_path(session))?.unwrap_or_default();
+    let known = read(&session.join("memory.md"))?.unwrap_or_default();
+    if known.is_empty() {
+        return Ok(rules);
     }
-    Ok(rules)
+    let Some((before, after)) = rules.rsplit_once(&format!("\n\n{known}")) else {
+        log::warn!("{} has other facts than its rules", session.display());
+        return Ok(rules);
+    };
+    let after = after
+        .strip_prefix(&format!("\n\n{CORRECT_IT}"))
+        .unwrap_or(after);
+    Ok(format!("{before}{after}"))
 }
 
 fn read(path: &Path) -> Result<Option<String>> {
@@ -303,8 +302,18 @@ mod tests {
         )
         .unwrap();
 
-        let recall = |session| recalled_rules(&files, "worker", Role::Writer, session).unwrap();
+        let recall = |session: Option<&Path>| {
+            recalled_rules(&files, "worker", Role::Writer, session).unwrap()
+        };
         assert_eq!(recall(Some(session.as_path())), "My rules\n\nRead here");
+        for without_its_facts in ["before-facts-were-kept", "with-others"] {
+            let session = folder.path().join(without_its_facts);
+            write(&agent_launch::rules_path(&session), "My rules\n\n- A fact").unwrap();
+            if without_its_facts == "with-others" {
+                write(&session.join("memory.md"), "- Another fact").unwrap();
+            }
+            assert_eq!(recall(Some(session.as_path())), "My rules\n\n- A fact");
+        }
         files.remember(Memory::Project, "Use just").unwrap();
         files
             .remember(Memory::Agent("somebody-else"), "Private")
