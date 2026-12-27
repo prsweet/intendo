@@ -17,6 +17,8 @@ pub(super) struct Capture {
     folder: PathBuf,
     command: Option<String>,
     last: Option<TerminalScreen>,
+    /// Whether that is of a program with the whole screen to itself, as an editor has.
+    is_full_screen: bool,
     files: Files,
 }
 
@@ -26,6 +28,7 @@ impl Capture {
             folder: folder.to_owned(),
             command: command.map(str::to_owned),
             last: None,
+            is_full_screen: false,
             files: Files::default(),
         }
     }
@@ -38,8 +41,20 @@ impl Capture {
         self.files.changes(&self.folder).names()
     }
 
-    pub(super) fn record(&mut self, ansi: Option<String>, size: WindowSize) {
+    pub(super) fn record(
+        &mut self,
+        ansi: Option<String>,
+        size: WindowSize,
+        is_full_screen: bool,
+        has_quit: bool,
+    ) {
         self.files.after_look(&self.folder);
+        // Whoever looks at a program carefully also quits it, and it takes its screen away
+        // then. What counts is what it showed before. A crash is worth seeing instead.
+        if has_quit && (ansi.is_none() || self.is_full_screen && !is_full_screen) {
+            return;
+        }
+        self.is_full_screen = is_full_screen;
         self.last = ansi.and_then(|ansi| {
             let screen = TerminalScreen {
                 command: self.command.clone()?,
@@ -242,13 +257,13 @@ pub(super) mod tests {
         let folder = repository();
         let mut capture = Capture::new(folder.path(), Some("demo"));
         let mut term = terminal("seen");
-        capture.record(encode(&term), size());
+        capture.record(encode(&term), size(), false, false);
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"\x1b[2J");
         let frame = capture.hand_in().unwrap();
         assert!(frame.ansi.contains("seen"));
         assert!(frame.changes.is_empty());
-        capture.record(encode(&term), size());
+        capture.record(encode(&term), size(), false, false);
         assert!(capture.hand_in().is_none());
     }
 
@@ -256,7 +271,7 @@ pub(super) mod tests {
     fn without_git_the_screen_is_never_shown_as_current() {
         let folder = tempfile::tempdir().unwrap();
         let mut capture = Capture::new(folder.path(), Some("demo"));
-        capture.record(encode(&terminal("seen")), size());
+        capture.record(encode(&terminal("seen")), size(), false, false);
         assert!(capture.hand_in().unwrap().changes.unknown);
     }
 
@@ -356,7 +371,7 @@ pub(super) mod tests {
     fn edits_accumulate_once_through_finish_with_at_most_five_names() {
         let folder = repository();
         let mut capture = Capture::new(folder.path(), Some("demo"));
-        capture.record(Some("seen".into()), size());
+        capture.record(Some("seen".into()), size(), false, false);
         for name in ["README.md", "test_cases.py"] {
             fs::write(folder.path().join(name), "first").unwrap();
         }
@@ -365,7 +380,7 @@ pub(super) mod tests {
             Some("README.md, test_cases.py")
         );
         fs::write(folder.path().join("program.db"), "data").unwrap();
-        capture.record(Some("seen again".into()), size());
+        capture.record(Some("seen again".into()), size(), false, false);
         for name in ["README.md", "a", "b", "c", "d"] {
             fs::write(folder.path().join(name), "more").unwrap();
         }
@@ -381,7 +396,7 @@ pub(super) mod tests {
     fn an_ignored_build_after_looking_keeps_the_screen_current() {
         let folder = repository();
         let mut capture = Capture::new(folder.path(), Some("demo"));
-        capture.record(encode(&terminal("seen")), size());
+        capture.record(encode(&terminal("seen")), size(), false, false);
         let target = folder.path().join("target");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("build output"), "compiled").unwrap();
@@ -389,7 +404,7 @@ pub(super) mod tests {
         fs::remove_file(folder.path().join("tracked")).unwrap();
         assert_eq!(capture.hand_in().unwrap().changes.paths, ["tracked"]);
         let mut capture = Capture::new(folder.path(), Some("demo"));
-        capture.record(encode(&terminal("seen")), size());
+        capture.record(encode(&terminal("seen")), size(), false, false);
         assert!(capture.hand_in().unwrap().changes.is_empty());
     }
 
@@ -402,7 +417,7 @@ pub(super) mod tests {
         let term = terminal("seen");
         for edit in ["create", "replace", "remove"] {
             let mut capture = Capture::new(folder.path(), Some("demo"));
-            capture.record(encode(&term), size());
+            capture.record(encode(&term), size(), false, false);
             assert!(capture.hand_in().unwrap().changes.is_empty());
             if edit == "remove" {
                 fs::remove_file(&file).unwrap();

@@ -124,7 +124,9 @@ fn description(tool: Tool, role: Option<Role>, project: &ProjectState) -> String
         }
         Tool::Look => {
             let mut text =
-                "See your terminal screen and colours. Call again to watch or interact.".to_owned();
+                "Run a program and see its terminal screen and colours. Try all you want to try in \
+                 one call, with `then`."
+                    .to_owned();
             if agent_launch::program_uses_own_lock() {
                 text.push_str(" The program reaches only this computer.");
             }

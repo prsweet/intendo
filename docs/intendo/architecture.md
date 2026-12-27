@@ -387,6 +387,9 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   agent's folder and in temporary ones, reaches only this computer, and can't start apps. A program may do no more than
   its agent, or the tool would be a way around the sandbox of the CLI. Inside of our own lock it is held to that one, as
   there can't be a second. Where there is no lock at all, there is no such tool.
+  It clicks and points at words of the screen, and does several things in one call (`then`), because every call
+  sends the whole conversation once more. Colours that never stand still are not waited for. The screen that is kept
+  is the one from before the program was quit, or the crash.
 - **What a writer or tester saw last goes along with `finish`** (`look/capture.rs`), without a word to the model. The hub
   keeps it in a file beside its database, and `Branch::screens` says whose it is, of which commit, and whether something that
   git would commit was changed after it. `agent_review/src/saved_screens.rs` draws them on the page of the branch, which

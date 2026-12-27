@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
+mod input;
+#[cfg(target_os = "macos")]
 mod program;
 #[cfg(target_os = "macos")]
 mod screen;
@@ -13,23 +15,56 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[cfg(target_os = "macos")]
-use {anyhow::Context as _, program::Program, std::path::PathBuf};
+use {
+    anyhow::Context as _,
+    program::Program,
+    std::path::PathBuf,
+    std::time::{Duration, Instant},
+};
+
+/// As many as the schema says.
+#[cfg(target_os = "macos")]
+const STEPS: usize = 12;
+/// Some CLIs give a tool a minute.
+#[cfg(target_os = "macos")]
+const ALL_STEPS: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Input {
     /// Start or replace the program in your folder.
     command: Option<String>,
-    /// Type this first.
+    /// Click on these words of the screen, or on a cell such as "12,5" (column, line).
+    click: Option<String>,
+    /// Point there without a click.
+    hover: Option<String>,
+    /// Then type this.
     text: String,
     /// Then press these, e.g. enter, esc, up, ctrl+c.
     keys: Vec<String>,
+    /// What to do after that, one by one. You get the screen after each, for much less than
+    /// another call takes.
+    #[schemars(length(max = 12))]
+    then: Vec<Step>,
     /// Width, initially 100.
     #[schemars(range(min = 2, max = 500))]
     columns: Option<u16>,
     /// Height, initially 30.
     #[schemars(range(min = 1, max = 200))]
     rows: Option<u16>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct Step {
+    /// As above.
+    click: Option<String>,
+    /// As above.
+    hover: Option<String>,
+    /// As above.
+    text: String,
+    /// As above.
+    keys: Vec<String>,
 }
 
 #[derive(Default)]
@@ -88,13 +123,34 @@ impl Look {
         if state.closed {
             bail!("This session ended. Start a new one to use look.");
         }
-        // Reject a bad key before it can replace or resize a running terminal.
-        keys(&input.keys, false)?;
-        if let Some(command) = &input.command {
+        let sizes = (input.columns, input.rows);
+        let Input {
+            command,
+            click,
+            hover,
+            text,
+            keys,
+            then,
+            ..
+        } = input;
+        let first = Step {
+            click,
+            hover,
+            text,
+            keys,
+        };
+        // Reject a mistake before it can replace or resize a running terminal.
+        if then.len() > STEPS {
+            bail!("Give at most {STEPS} steps in `then`.");
+        }
+        for step in std::iter::once(&first).chain(&then) {
+            input::check(step)?;
+        }
+        if let Some(command) = &command {
             if command.trim().is_empty() {
                 bail!("Give a command to start a program or leave it out to see the screen.");
             }
-            let size = input.size(None)?;
+            let size = program::size(sizes, None)?;
             state.stop()?;
             state.program = Some(Program::start(folder, size, command, program::IDLE)?);
             let save = matches!(role, Some(Role::Writer | Role::Tester));
@@ -106,8 +162,32 @@ impl Look {
         let program = program
             .as_mut()
             .context("No program has started. Call look with a command first.")?;
+        let size = program::size(sizes, Some(program.size()))?;
         let changed = capture.as_mut().and_then(capture::Capture::changed_files);
-        let mut answer = program.show(input, capture.as_mut())?;
+        let deadline = Instant::now() + ALL_STEPS;
+        let mut answer = match program.show(&first, size, capture.as_mut()) {
+            // It is not known yet what can be clicked in a program that has only started.
+            Err(error) if command.is_some() => {
+                let screen = program.show(&Step::default(), size, capture.as_mut())?;
+                bail!("{error:#}\n{screen}");
+            }
+            answer => answer?,
+        };
+        for (index, step) in then.iter().enumerate() {
+            let shown = if Instant::now() < deadline {
+                program.show(step, size, capture.as_mut())
+            } else {
+                Err(anyhow::anyhow!("The steps took too long."))
+            };
+            // What was seen before counts all the same, and would take a call to see again.
+            match shown {
+                Ok(screen) => answer.push_str(&format!("\n\nthen[{index}]: {screen}")),
+                Err(error) => {
+                    answer.push_str(&format!("\n\nStopped at then[{index}]: {error:#}"));
+                    break;
+                }
+            }
+        }
         if let Some(names) = changed {
             answer.push_str(&format!("\nChanged after this program started: {names}"));
         }
@@ -140,100 +220,6 @@ impl Look {
         state.closed = true;
         state.stop()
     }
-}
-
-#[cfg(target_os = "macos")]
-fn keys(names: &[String], application_cursor: bool) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for key in names {
-        let name = key.to_ascii_lowercase();
-        let mut parts = name.split('+').collect::<Vec<_>>();
-        let last = parts.pop().unwrap_or_default();
-        let mut modifier = 0;
-        for part in parts {
-            modifier |= match part {
-                "shift" => 1,
-                "alt" => 2,
-                "ctrl" | "control" => 4,
-                _ => bail!("Unknown modifier in {key}. Use ctrl, alt or shift."),
-            };
-        }
-        let shift = modifier & 1 != 0;
-        let alt = modifier & 2 != 0;
-        let control = modifier & 4 != 0;
-        let modifier = modifier + 1;
-        let special = match last {
-            "up" => "A",
-            "down" => "B",
-            "right" => "C",
-            "left" => "D",
-            "home" => "H",
-            "end" => "F",
-            "insert" => "2~",
-            "del" | "delete" => "3~",
-            "pageup" | "pgup" => "5~",
-            "pagedown" | "pgdn" => "6~",
-            "f1" => "P",
-            "f2" => "Q",
-            "f3" => "R",
-            "f4" => "S",
-            "f5" => "15~",
-            "f6" => "17~",
-            "f7" => "18~",
-            "f8" => "19~",
-            "f9" => "20~",
-            "f10" => "21~",
-            "f11" => "23~",
-            "f12" => "24~",
-            _ => "",
-        };
-        if !special.is_empty() {
-            let sequence = if let Some(number) = special.strip_suffix('~') {
-                if modifier == 1 {
-                    format!("\x1b[{special}")
-                } else {
-                    format!("\x1b[{number};{modifier}~")
-                }
-            } else if modifier != 1 {
-                format!("\x1b[1;{modifier}{special}")
-            } else if application_cursor || last.starts_with('f') {
-                format!("\x1bO{special}")
-            } else {
-                format!("\x1b[{special}")
-            };
-            bytes.extend(sequence.bytes());
-            continue;
-        }
-        if alt {
-            bytes.push(0x1b);
-        }
-        let code = match last {
-            "enter" | "return" => b'\r',
-            "esc" | "escape" => 0x1b,
-            "tab" if shift => {
-                bytes.extend(b"\x1b[Z");
-                continue;
-            }
-            "tab" => b'\t',
-            "backspace" => 0x7f,
-            "space" => b' ',
-            "backslash" => b'\\',
-            _ => match last.as_bytes() {
-                [byte] if byte.is_ascii_graphic() => *byte,
-                _ => bail!(
-                    "Unknown key {key:?}. Try enter, esc, up or ctrl+c, or send words as text."
-                ),
-            },
-        };
-        bytes.push(if control {
-            code & 0x1f
-        } else if shift {
-            code.to_ascii_uppercase()
-        } else {
-            code
-        });
-    }
-    Ok(bytes)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -371,14 +357,76 @@ mod tests {
         assert!(folder.path().join("here").is_file());
     }
 
+    /// Has the whole screen, says where it is clicked, and ends as it is told to.
+    const CLICKS: &str = r#"python3 -B -c 'import sys, tty
+tty.setcbreak(0)
+print("\033[?1049h\033[?1003h\033[?1006h東京 [run] [stop]", flush=True)
+keys = ""
+while True:
+    keys += sys.stdin.read(1)
+    if keys[-1] in "Mm" and "<" in keys:
+        print(keys.split("<")[-1], flush=True); keys = ""
+    elif keys == "q":
+        print("\033[?1003l\033[?1049lbye"); break
+    elif keys == "x":
+        print("\033[?1003l\033[?1049lbroken"); sys.exit(3)'"#;
+
     #[test]
-    fn key_names_use_terminal_cursor_mode() {
-        let names = ["enter", "esc", "up", "ctrl+c", "alt+x", "shift+tab", "f5"].map(String::from);
+    fn several_steps_in_one_call_show_the_screen_after_each() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let show = |value| look.in_folder(folder.path(), input(value)).unwrap();
+        let answer = show(json!({"command": CLICKS, "columns": 40, "then": [
+            {"click": "[stop]"}, {"hover": "2,1"}, {"click": "[start]"}, {"keys": ["q"]},
+        ]}));
+        let parts = answer.split("\n\n").collect::<Vec<_>>();
+        let [begin, click, hover, stopped] = parts.as_slice() else {
+            panic!("{answer}")
+        };
+        assert_eq!(*begin, "40 × 30, runs\n東京 [run] [stop]");
+        // The middle of the word, whose letters begin after two wide ones.
+        assert!(click.starts_with("then[0]: 40 × 30, runs\n"), "{click}");
+        assert!(click.ends_with("\n35;15;1M\n0;15;1M\n0;15;1m"), "{click}");
+        assert!(hover.ends_with("0;15;1m\n35;2;1M"), "{hover}");
         assert_eq!(
-            keys(&names, false).unwrap(),
-            b"\r\x1b\x1b[A\x03\x1bx\x1b[Z\x1b[15~"
+            *stopped,
+            "Stopped at then[2]: \"[start]\" is not on the screen."
         );
-        assert_eq!(keys(&["up".into()], true).unwrap(), b"\x1bOA");
+    }
+
+    #[test]
+    fn what_can_not_be_clicked_in_a_new_program_comes_with_its_screen() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let show = |value| look.in_folder(folder.path(), input(value));
+        let refused = show(json!({"command": CLICKS, "click": "[start]"})).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "\"[start]\" is not on the screen.\n100 × 30, runs\n東京 [run] [stop]"
+        );
+        // Nothing of a call with a mistake is done.
+        let steps = json!([{"keys": ["enter"]}, {"click": "2,1", "hover": "2,1"}]);
+        assert!(show(json!({"then": steps})).is_err());
+        assert!(show(json!({"then": vec![json!({}); STEPS + 1]})).is_err());
+        assert_eq!(show(json!({})).unwrap(), "100 × 30, runs, screen unchanged");
+    }
+
+    #[test]
+    fn the_screen_from_before_the_program_was_quit_is_handed_in() {
+        for (end, seen) in [("q", "[run]"), ("x", "broken")] {
+            let folder = capture::tests::repository();
+            let look = Look::default();
+            let steps = json!([{"keys": [end]}, {}]);
+            let answer = look
+                .in_folder(
+                    folder.path(),
+                    input(json!({"command": CLICKS, "then": steps})),
+                )
+                .unwrap();
+            assert!(answer.contains("then[1]"), "{answer}");
+            let screen = look.finish(Ok).unwrap().unwrap();
+            assert!(screen.ansi.contains(seen), "{end}: {}", screen.ansi);
+        }
     }
 
     #[test]
@@ -392,6 +440,22 @@ mod tests {
             .unwrap();
         assert_eq!(reply, "100 × 30, runs\nready");
         assert!(start.elapsed() < std::time::Duration::from_millis(1400));
+    }
+
+    #[test]
+    fn colours_that_never_stand_still_are_not_waited_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let command = r#"while :; do for i in 1 2 3 4; do printf "\033[H\033[3${i}mlogo"; sleep 0.05; done; done"#;
+        let start = std::time::Instant::now();
+        let reply = look
+            .in_folder(
+                folder.path(),
+                input(json!({"command":command, "then":[{}]})),
+            )
+            .unwrap();
+        assert!(reply.starts_with("100 × 30, runs\nlogo\n"), "{reply}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[test]

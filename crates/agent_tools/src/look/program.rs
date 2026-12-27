@@ -21,11 +21,13 @@ use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 
 use super::capture::{self, Capture};
 use super::screen::Screen;
-use super::{Input, keys, screen};
+use super::{Step, input, screen};
 
 const QUIET: Duration = Duration::from_millis(500);
 const BEFORE_INPUT: Duration = Duration::from_secs(2);
-const LIMIT: Duration = Duration::from_secs(10);
+const FIRST_FRAME: Duration = Duration::from_secs(10);
+/// For what never stands still, and what is not ready by then can be looked at again.
+const LIMIT: Duration = Duration::from_secs(5);
 pub(super) const IDLE: Duration = Duration::from_secs(600);
 
 pub(super) struct Program {
@@ -108,24 +110,22 @@ impl EventListener for Listener {
     }
 }
 
-impl Input {
-    pub(super) fn size(&self, current: Option<WindowSize>) -> Result<WindowSize> {
-        let columns = self
-            .columns
-            .unwrap_or(current.map_or(100, |size| size.num_cols));
-        let rows = self
-            .rows
-            .unwrap_or(current.map_or(30, |size| size.num_lines));
-        if !(2..=500).contains(&columns) || !(1..=200).contains(&rows) {
-            bail!("Choose between 2 and 500 columns and between 1 and 200 rows.");
-        }
-        Ok(WindowSize {
-            num_cols: columns,
-            num_lines: rows,
-            cell_width: 8,
-            cell_height: 16,
-        })
+/// `chosen`: the columns and rows that were asked for. The others stay as they are.
+pub(super) fn size(
+    chosen: (Option<u16>, Option<u16>),
+    current: Option<WindowSize>,
+) -> Result<WindowSize> {
+    let (columns, rows) = current.map_or((100, 30), |size| (size.num_cols, size.num_lines));
+    let (columns, rows) = (chosen.0.unwrap_or(columns), chosen.1.unwrap_or(rows));
+    if !(2..=500).contains(&columns) || !(1..=200).contains(&rows) {
+        bail!("Choose between 2 and 500 columns and between 1 and 200 rows.");
     }
+    Ok(WindowSize {
+        num_cols: columns,
+        num_lines: rows,
+        cell_width: 8,
+        cell_height: 16,
+    })
 }
 
 impl Program {
@@ -222,11 +222,21 @@ impl Program {
         })
     }
 
-    pub(super) fn show(&mut self, input: Input, capture: Option<&mut Capture>) -> Result<String> {
+    pub(super) fn size(&self) -> WindowSize {
+        self.shared.lock().size
+    }
+
+    pub(super) fn show(
+        &mut self,
+        step: &Step,
+        size: WindowSize,
+        capture: Option<&mut Capture>,
+    ) -> Result<String> {
         let start = Instant::now();
+        let does_nothing = input::is_empty(step);
         let mut wait = WaitFor::Update;
-        if input.command.is_some() {
-            if input.text.is_empty() && input.keys.is_empty() {
+        if self.previous.is_none() {
+            if does_nothing {
                 wait = WaitFor::FirstFrame;
             } else {
                 // Switching to raw mode can flush pending input and change arrow key codes.
@@ -235,11 +245,10 @@ impl Program {
             }
         }
         let state = self.shared.lock();
-        let size = input.size(Some(state.size))?;
         let resize = size.num_cols != state.size.num_cols || size.num_lines != state.size.num_lines;
         let ended = state.ended || state.exit.is_some() || state.expired;
         drop(state);
-        if ended && (resize || !input.text.is_empty() || !input.keys.is_empty()) {
+        if ended && (resize || !does_nothing) {
             bail!(
                 "The program ended. Give a command to start it again or call look with no arguments for its last screen."
             );
@@ -255,16 +264,18 @@ impl Program {
                     .send(Msg::Resize(size))
                     .context("the program ended before it could resize, give a new command")?;
             }
-            let application = self.terminal.lock().mode().contains(TermMode::APP_CURSOR);
-            let mut bytes = input.text.into_bytes();
-            bytes.extend(keys(&input.keys, application)?);
+            let bytes = input::bytes(&self.terminal.lock(), step)?;
             if !bytes.is_empty() {
                 self.sender
                     .send(Msg::Input(bytes.into()))
                     .context("the program ended before it could take input, give a new command")?;
             }
         }
-        let (screen, status) = self.wait_for_screen(wait, start + LIMIT, capture);
+        let limit = match wait {
+            WaitFor::FirstFrame => FIRST_FRAME,
+            WaitFor::Update => LIMIT,
+        };
+        let (screen, status) = self.wait_for_screen(wait, start + limit, capture);
         let header = format!("{} × {}, {status}", size.num_cols, size.num_lines);
         if let Some((last_header, last_screen)) = &self.previous
             && *last_header == header
@@ -296,10 +307,11 @@ impl Program {
             let mut state = self.shared.lock();
             if state.dirty || state.ended || screen.words.is_empty() {
                 let current = screen::describe(&terminal);
-                if screen != current {
-                    screen = current;
+                // Many programs shimmer for as long as they are open. That is no reason to wait.
+                if !screen.is_written_like(&current) {
                     quiet = Instant::now() + QUIET;
                 }
+                screen = current;
                 state.dirty = false;
             }
             let now = Instant::now();
@@ -327,6 +339,8 @@ impl Program {
                 };
                 if let Some(capture) = capture {
                     let size = state.size;
+                    let has_quit = state.ended && state.exit.is_some_and(|it| it.success());
+                    let full_screen = terminal.mode().contains(TermMode::ALT_SCREEN);
                     drop(state);
                     let ansi = if capture.keeps_screen() {
                         capture::encode(&terminal)
@@ -334,7 +348,7 @@ impl Program {
                         None
                     };
                     drop(terminal);
-                    capture.record(ansi, size);
+                    capture.record(ansi, size, full_screen, has_quit);
                 }
                 return (screen, status);
             }
@@ -439,7 +453,7 @@ mod tests {
     #[test]
     fn an_idle_program_ends_and_keeps_its_screen() {
         let folder = tempfile::tempdir().unwrap();
-        let size = Input::default().size(None).unwrap();
+        let size = size((None, None), None).unwrap();
         let mut program = Program::start(
             folder.path(),
             size,
@@ -447,7 +461,7 @@ mod tests {
             Duration::from_millis(300),
         )
         .unwrap();
-        let answer = program.show(Input::default(), None).unwrap();
+        let answer = program.show(&Step::default(), size, None).unwrap();
         assert!(
             answer.contains("stopped") && answer.ends_with("ready"),
             "{answer}"

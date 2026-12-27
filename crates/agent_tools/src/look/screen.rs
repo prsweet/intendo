@@ -12,8 +12,16 @@ const EXAMPLES: usize = 3;
 
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Screen {
+    /// What is written on it, and after that in which colours.
     pub words: String,
+    written: usize,
     cells: u64,
+}
+
+impl Screen {
+    pub fn is_written_like(&self, other: &Self) -> bool {
+        self.words.get(..self.written) == other.words.get(..other.written)
+    }
 }
 
 pub(super) fn describe(terminal: &Term<impl EventListener>) -> Screen {
@@ -68,6 +76,8 @@ pub(super) fn describe(terminal: &Term<impl EventListener>) -> Screen {
         lines.pop();
     }
 
+    let written = lines.join("\n").len();
+
     let mut groups = groups.into_iter().collect::<Vec<_>>();
     // An unreadable control can be the last thing on an otherwise colourful screen.
     groups.sort_by_key(|(style, examples)| {
@@ -89,6 +99,7 @@ pub(super) fn describe(terminal: &Term<impl EventListener>) -> Screen {
     }
     Screen {
         words: lines.join("\n"),
+        written,
         cells: cells.finish(),
     }
 }
