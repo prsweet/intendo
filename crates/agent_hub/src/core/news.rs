@@ -12,7 +12,7 @@ use super::effects::Effect;
 use super::first_words::{employee_begins, manager_begins};
 use super::judging::said_by;
 use super::recall::notes_of;
-use super::records::{BranchRecord, SavedPlan, is_done, plan_of};
+use super::records::{BranchRecord, SavedPlan, Talk, is_done, plan_of};
 use super::{Caller, Core};
 
 const UNHEARD_LIMIT: usize = 20;
@@ -41,7 +41,7 @@ pub(super) struct News {
 pub(super) enum Told {
     First(Seat),
     /// The oldest letters to a seat.
-    Letters(Seat, usize),
+    Letters(Seat, std::ops::Range<usize>),
     /// The oldest letters to whoever proposed a plan.
     ProposerLetters(PlanId, usize),
     Question(Seat),
@@ -137,7 +137,7 @@ impl Core {
             news.told.extend(first.told);
             return;
         }
-        add_letters(seat, &talk.letters, news);
+        add_letters(seat, talk, news);
         if let Seat::BranchManager { branch, .. } = seat {
             news_of_steps(saved, branch, news);
         }
@@ -148,7 +148,7 @@ impl Core {
         let mut news = News::default();
         if let (Some(text), Some(talk)) = (known_in(saved, seat), saved.talk(seat)) {
             news.add(text, Told::First(seat.clone()));
-            add_letters(seat, &talk.letters, &mut news);
+            add_letters(seat, talk, &mut news);
         }
         news
     }
@@ -178,9 +178,12 @@ impl Core {
                         talk.has_begun = true;
                     }
                 }
-                Told::Letters(seat, count) => {
-                    if let Some(talk) = saved.talk_mut(seat) {
-                        talk.has_given(*count);
+                Told::Letters(seat, letters) => {
+                    if saved.address_in(seat) == Some(address)
+                        && let Some(talk) = saved.talk_mut(seat)
+                        && talk.first_waiting == letters.start
+                    {
+                        talk.has_given(letters.len());
                     }
                 }
                 Told::ProposerLetters(_, count) => {
@@ -282,11 +285,12 @@ pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
     Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
 }
 
-fn add_letters(seat: &Seat, letters: &[String], news: &mut News) {
-    if !letters.is_empty() {
+fn add_letters(seat: &Seat, talk: &Talk, news: &mut News) {
+    if !talk.letters.is_empty() {
+        let first = talk.first_waiting;
         news.add(
-            letters.join("\n\n"),
-            Told::Letters(seat.clone(), letters.len()),
+            talk.letters.join("\n\n"),
+            Told::Letters(seat.clone(), first..first + talk.letters.len()),
         );
     }
 }

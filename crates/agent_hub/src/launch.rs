@@ -22,6 +22,7 @@ pub struct Prepared {
     /// For the user's shell.
     pub line: String,
     pub has_message: bool,
+    pub resumed: bool,
 }
 
 /// The folder with the files of a start.
@@ -42,6 +43,7 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
             return Ok(Prepared {
                 line: command.clone(),
                 has_message: false,
+                resumed: false,
             });
         }
         Program::Cli { id, model, effort } => Recipe {
@@ -131,6 +133,7 @@ pub fn prepare(location: &HubLocation, ticket: Ticket, launch: &Launch) -> Resul
     Ok(Prepared {
         line: start.line,
         has_message: start.has_message,
+        resumed: goes_on_with.is_some(),
     })
 }
 

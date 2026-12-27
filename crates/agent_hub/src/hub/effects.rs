@@ -123,7 +123,19 @@ impl Hub {
         let inputs = self.inputs.clone();
         smol::spawn(async move {
             let cli = start.cli;
-            let read = move || agent_launch::usage(cli, &conversations, since_ms);
+            let folder = start.folder.clone();
+            let read = move || {
+                let mut usage = agent_launch::usage(cli, &conversations, since_ms)?;
+                if let Some(usage) = &mut usage
+                    && let Some(folder) = folder
+                {
+                    usage.conversation = usage
+                        .conversation
+                        .take()
+                        .filter(|id| agent_launch::can_go_on(cli, id, &folder));
+                }
+                anyhow::Ok(usage)
+            };
             match smol::unblock(read).await {
                 Ok(Some(usage)) => {
                     if inputs.send(Input::Used(start, usage)).is_err() {
@@ -159,6 +171,7 @@ impl Hub {
                         .map(|record| Launched {
                             record,
                             has_message: prepared.has_message,
+                            resumed: prepared.resumed,
                         })
                 }
                 Err(error) => Err(NotLaunched::Refused(format!("{error:#}"))),

@@ -58,6 +58,8 @@ pub(super) struct BranchRecord {
     /// Set from when the user comments on a branch that was ready until it is so again.
     #[serde(default)]
     pub(super) corrected: Option<Corrected>,
+    #[serde(default)]
+    pub(super) comment_ids: Vec<String>,
     /// All that is new in it, until whoever proposed the plan has been told.
     #[serde(default)]
     pub(super) changed: Vec<Changed>,
@@ -123,6 +125,9 @@ pub(super) struct Talk {
     /// The last ones that were given, for whoever has to be told again.
     #[serde(default)]
     pub(super) given: Vec<String>,
+    /// A receipt can arrive after `finish` gave those letters. Receipts live only in this hub.
+    #[serde(skip)]
+    pub(super) first_waiting: usize,
     pub(super) question: Option<Question>,
     /// Whether it was told that it stopped without handing in its work.
     pub(super) is_reminded: bool,
@@ -242,9 +247,19 @@ impl BranchRecord {
 }
 
 impl Talk {
+    /// A late letter belongs to the seat, even when another agent will do the work.
+    pub(super) fn end(&mut self) {
+        *self = Self {
+            letters: std::mem::take(&mut self.letters),
+            first_waiting: self.first_waiting,
+            ..Self::default()
+        };
+    }
+
     /// The oldest letters have reached whoever sits there.
     pub(super) fn has_given(&mut self, count: usize) {
         let given = self.letters.drain(..count.min(self.letters.len()));
+        self.first_waiting += given.len();
         self.given.extend(given);
         let excess = self.given.len().saturating_sub(GIVEN_KEPT);
         self.given.drain(..excess);

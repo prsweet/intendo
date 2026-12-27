@@ -22,6 +22,10 @@ pub struct SendComments {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
+    /// The same whenever the same words are sent again, because nobody knows whether they
+    /// have arrived. Another one once the user has changed them.
+    #[serde(default)]
+    pub id: String,
     /// Whose work it is about: see [`Branch::author_of`].
     pub step: StepId,
     pub text: String,
@@ -146,6 +150,7 @@ mod tests {
             text: text.into(),
             about,
             is_moved: false,
+            id: String::new(),
         };
         let lines = |first, last, code: &str, before: Option<&str>| Subject::Lines {
             file: "src/lib.rs".into(),

@@ -110,9 +110,11 @@ impl Core {
 
     /// What whoever does a step again goes on with, if that costs less than to begin anew.
     fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
-        let before = saved.plan.goes_on_with(id, step)?;
-        let now = self.runs_on(&saved.plan.project, &step.draft.who);
-        (now.cli.as_ref() == Some(&before.cli)).then(|| before.conversation.clone())?
+        step.attempts.last()?;
+        self.for_comments(&saved.plan)
+            .goes_on_with(id, step)?
+            .conversation
+            .clone()
     }
 
     pub(super) fn could_not_seat(&mut self, seat: &Seat, reason: &str) {

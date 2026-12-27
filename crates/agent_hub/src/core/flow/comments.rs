@@ -17,10 +17,20 @@ pub(super) fn comment(step: &str, text: &str) -> Comment {
             has_changed: false,
         },
         is_moved: false,
+        id: String::new(),
     }
 }
 
 impl World {
+    fn working(&mut self, name: &str) {
+        let address = self.address_of(name);
+        let now = self.now_ms;
+        self.core.terminal_updated(&address, now, |record| {
+            record.status = Some("working".into());
+            record.status_ms = Some(now);
+        });
+    }
+
     pub(super) fn comments(&mut self, plan: PlanId, comments: Vec<Comment>) -> Result<()> {
         let sent = SendComments {
             plan,
@@ -180,8 +190,170 @@ fn comments_on_the_work_of_two_start_both_and_the_branch_waits_for_them() {
 }
 
 #[test]
-fn a_small_conversation_goes_on_and_a_large_one_does_not() {
-    for (context, goes_on) in [(40_000, true), (300_000, false)] {
+fn a_busy_writer_gets_waiting_comments_at_finish_even_after_a_restart() {
+    for restart in [false, true] {
+        let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);
+        world.working("pr-1-icons");
+        world
+            .comments(plan, vec![comment("icons", "Make it blue")])
+            .expect("comment");
+        if restart {
+            world.replace_hub();
+        }
+        let finish = world.finish("pr-1-icons", "First version", None);
+        assert_refused(finish, "Make it blue");
+        assert_eq!(world.step_of(plan, "icons").state, StepState::Working);
+        assert!(
+            !world
+                .typed_to(&world.address_of("pr-1-icons"))
+                .contains("Make it blue")
+        );
+        world
+            .finish("pr-1-icons", "Blue", None)
+            .expect("finish again");
+        assert!(matches!(
+            world.state(plan, "pr-1"),
+            BranchState::Ready { .. }
+        ));
+    }
+}
+
+#[test]
+fn a_delivery_without_confirmation_is_still_waiting_at_finish() {
+    for reply in [Sent::Refused("cannot type".into()), Sent::Unknown] {
+        let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);
+        let writer = world.address_of("pr-1-icons");
+        world.send_without_reply(plan);
+        world.core.sent(&writer, reply, world.now_ms);
+        world.settle();
+        assert!(!world.typed_to(&writer).contains("Blue"));
+        assert_refused(world.finish("pr-1-icons", "Done", None), "Blue");
+        world.finish("pr-1-icons", "Blue", None).expect("finish");
+    }
+}
+
+#[test]
+fn a_late_receipt_cannot_take_the_next_letter_even_if_it_reads_the_same() {
+    let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);
+    let writer = world.address_of("pr-1-icons");
+    world.send_without_reply(plan);
+    world.working("pr-1-icons");
+    assert_refused(world.finish("pr-1-icons", "First", None), "Blue");
+    world
+        .comments(plan, vec![comment("icons", "Blue")])
+        .expect("again");
+    world.core.sent(&writer, Sent::In { turn: 1 }, world.now_ms);
+    assert_refused(world.finish("pr-1-icons", "Second", None), "Blue");
+    world.finish("pr-1-icons", "Blue", None).expect("finish");
+}
+
+impl World {
+    fn send_without_reply(&mut self, plan: PlanId) {
+        let request = SendComments {
+            plan,
+            branch: BranchId("pr-1".into()),
+            comments: vec![comment("icons", "Blue")],
+        };
+        self.core
+            .send_comments(&Caller::Editor, request, self.now_ms)
+            .expect("send");
+        let effects = self.core.take_effects();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Send { text, .. } if text.contains("Blue")))
+        );
+    }
+}
+
+#[test]
+fn a_manager_gets_a_waiting_letter_at_finish_too() {
+    let mut world = World::new();
+    let plan = ready(&mut world);
+    world.working("pr-1");
+    world
+        .decide_branch(
+            plan,
+            "pr-1",
+            BranchDecision::SendBack {
+                note: "Please check the colours".into(),
+            },
+        )
+        .expect("send back");
+    assert_refused(world.finish("pr-1", "Done", None), "check the colours");
+    assert_eq!(world.state(plan, "pr-1"), BranchState::Working);
+    world.finish("pr-1", "Checked", None).expect("finish again");
+}
+
+#[test]
+fn a_comment_during_a_check_survives_its_late_result() {
+    let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", Some("test"))]);
+    world.holds = |job| matches!(job, Job::Check { .. });
+    world.finish("pr-1-icons", "First", None).expect("finish");
+    world
+        .comments(plan, vec![comment("icons", "Make it blue")])
+        .expect("comment");
+    assert_eq!(world.held, world.stopped);
+    world
+        .core
+        .done(world.held[0], Ok(Done::Passed), world.now_ms);
+    world.holds = |_| false;
+    world.settle();
+    assert_eq!(world.step_of(plan, "icons").state, StepState::Working);
+    let told = world.typed_to(&world.address_of("pr-1-icons"));
+    assert_eq!(told.matches("Make it blue").count(), 1, "{told}");
+    world
+        .finish("pr-1-icons", "Blue", None)
+        .expect("finish again");
+    assert!(matches!(
+        world.state(plan, "pr-1"),
+        BranchState::Ready { .. }
+    ));
+}
+
+#[test]
+fn a_retry_only_sends_unseen_comments_even_after_restarting_or_merging() {
+    let mut world = World::new();
+    let plan = ready(&mut world);
+    let first = Comment {
+        id: "one".into(),
+        ..comment("icons", "Make it blue")
+    };
+    world
+        .comments(plan, vec![first.clone(), first.clone()])
+        .expect("send");
+    let message = world.message_of("pr-1-icons");
+    assert_eq!(message.matches("Make it blue").count(), 1);
+    let told = world.typed.len();
+    world
+        .comments(plan, vec![first.clone()])
+        .expect("same comment in flight");
+    assert_eq!(world.typed.len(), told);
+    world.finish("pr-1-icons", "Blue", None).expect("finish");
+    world.replace_hub();
+    let second = Comment {
+        id: "two".into(),
+        ..comment("icons", "Darker")
+    };
+    world
+        .comments(plan, vec![first.clone(), second.clone()])
+        .expect("retry");
+    let message = world.message_of("pr-1-icons");
+    assert!(!message.contains("Make it blue"), "{message}");
+    assert!(message.contains("Darker"), "{message}");
+    world.finish("pr-1-icons", "Darker", None).expect("finish");
+    world.merge(plan, "pr-1").expect("merge");
+    world.replace_hub();
+    let launches = world.launches.len();
+    world
+        .comments(plan, vec![first, second])
+        .expect("already taken");
+    assert_eq!(world.launches.len(), launches);
+}
+
+#[test]
+fn only_a_cheaper_conversation_goes_on() {
+    for (context, goes_on) in [(20_000, true), (40_000, false), (300_000, false)] {
         let mut world = World::new();
         world.uses.output = 1_000;
         world.context = context;
@@ -190,10 +362,11 @@ fn a_small_conversation_goes_on_and_a_large_one_does_not() {
         let start = icons.attempts[0].start.expect("a start");
         let before = goes_on.then(|| format!("chat {start}"));
         let takes = |world: &World| {
+            let icons = world.step_of(plan, "icons");
             let plan = world.core.plan(plan).expect("plan");
             plan.correction_takes(&BranchId("pr-1".into()), &icons)
         };
-        assert_eq!(takes(&world), if goes_on { 102_000 } else { 80_000 });
+        assert_eq!(takes(&world), if goes_on { 61_000 } else { 80_000 });
 
         world
             .comments(plan, vec![comment("icons", "Smaller")])
@@ -201,11 +374,51 @@ fn a_small_conversation_goes_on_and_a_large_one_does_not() {
         let (_, launch) = world.launches.last().expect("a start");
         assert_eq!(launch.goes_on_with, before);
         world.finish("pr-1-icons", "Smaller", None).expect("it");
-        if !goes_on {
-            // What the last one took is known now.
-            assert_eq!(takes(&world), 5_000);
-        }
+        world.replace_hub();
+        assert_eq!(takes(&world), if goes_on { 61_000 } else { 5_000 });
     }
+}
+
+#[test]
+fn a_different_cli_begins_anew_in_the_panel_and_in_the_folder() {
+    let mut world = World::new();
+    world.uses.output = 1_000;
+    world.context = 10_000;
+    let plan = ready(&mut world);
+    let project = world.core.plan(plan).expect("plan").project.clone();
+    let files = world.core.files.get_mut(&project).expect("files");
+    let worker = files
+        .agents
+        .iter_mut()
+        .find(|agent| agent.name == "worker")
+        .expect("worker");
+    worker.program = agent_files::Program::Cli {
+        id: "codex".into(),
+        model: None,
+        effort: None,
+    };
+    world.core.clis.push(InstalledCli {
+        id: "codex".into(),
+        name: "Codex".into(),
+        roles: Role::ALL.to_vec(),
+        ..InstalledCli::default()
+    });
+    let shown = world.core.project_state(Path::new(ROOT));
+    let shown = shown.plans.iter().find(|it| it.id == plan).expect("plan");
+    let branch = &shown.branches[0];
+    let icons = branch.step(&StepId("icons".into())).expect("icons");
+    assert_eq!(shown.goes_on_with(&branch.id, icons), None);
+    assert_eq!(shown.correction_takes(&branch.id, icons), 80_000);
+    world
+        .comments(plan, vec![comment("icons", "Smaller")])
+        .expect("comment");
+    assert_eq!(world.launches.last().expect("launch").1.goes_on_with, None);
+    world.finish("pr-1-icons", "Smaller", None).expect("finish");
+    let icons = world.step_of(plan, "icons");
+    assert_eq!(
+        icons.attempts[1].correction.expect("correction").expected,
+        80_000
+    );
 }
 
 #[test]

@@ -286,7 +286,7 @@ impl Core {
                 .plans
                 .values()
                 .filter(|saved| saved.plan.project == project.id() && !saved.is_try_out)
-                .map(|saved| saved.plan.clone())
+                .map(|saved| self.for_comments(&saved.plan).into_owned())
                 .collect(),
             try_outs: self
                 .plans

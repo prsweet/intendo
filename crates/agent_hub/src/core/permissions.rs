@@ -123,7 +123,10 @@ impl Core {
             }));
         }
         let terminal = self.terminals.get(address)?;
-        if terminal.activity() == Activity::NeedsUser || terminal.is_asking {
+        if terminal.activity() == Activity::NeedsUser
+            || terminal.is_asking
+            || terminal.unconfirmed_letters
+        {
             return Some(Need::Screen);
         }
         let is_quiet = terminal.record.status.is_none()

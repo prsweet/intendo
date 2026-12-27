@@ -22,7 +22,10 @@ pub struct StepCheck {
 /// How a merge begins.
 pub(super) fn first_phase(branch: &Branch, is_unchecked: bool) -> Merging {
     match is_unchecked || checks_of(branch).is_empty() {
-        true => Merging::Joining { onto: None },
+        true => Merging::Joining {
+            onto: None,
+            work: None,
+        },
         false => Merging::Checking,
     }
 }
@@ -51,7 +54,12 @@ pub(super) fn set_merging(saved: &mut SavedPlan, id: &BranchId, phase: Option<Me
 
 impl Core {
     /// Asked every time, so that a merge goes on after the hub was replaced.
-    pub(super) fn go_on_merging(&mut self, saved: &SavedPlan, branch: &Branch, place: BranchPlace) {
+    pub(super) fn go_on_merging(
+        &mut self,
+        saved: &mut SavedPlan,
+        branch: &Branch,
+        place: BranchPlace,
+    ) {
         let id = &branch.id;
         let (BranchState::Ready { summary, merging }, Some(record)) =
             (&branch.state, saved.record(id))
@@ -64,10 +72,16 @@ impl Core {
                 checks: checks_of(branch),
                 passed: record.passed.clone().zip(record.passed_on.clone()),
             },
-            Some(Merging::Joining { onto }) => Job::Merge {
+            Some(Merging::Joining {
+                onto: Some(_),
+                work: None,
+            }) => {
+                return set_merging(saved, id, Some(Merging::Checking));
+            }
+            Some(Merging::Joining { onto, work }) => Job::Merge {
                 branch: place,
                 message: format!("{}\n\n{summary}", branch.title),
-                onto: onto.clone(),
+                checked: onto.clone().zip(work.clone()),
             },
             Some(Merging::Refused(_)) | None => return,
         };
@@ -98,8 +112,18 @@ impl Core {
         result: Result<Done, String>,
     ) {
         match result {
-            Ok(Done::Tried(Trial::Passed { onto })) => {
-                set_merging(saved, id, Some(Merging::Joining { onto }));
+            Ok(Done::Tried(Trial::NothingNew)) => {
+                self.has_merged(saved, id, Ok(Done::Merged(Merge::Done(None))));
+            }
+            Ok(Done::Tried(Trial::Passed { onto, work })) => {
+                set_merging(
+                    saved,
+                    id,
+                    Some(Merging::Joining {
+                        onto: Some(onto),
+                        work: Some(work),
+                    }),
+                );
             }
             Ok(Done::Tried(Trial::Conflict(files))) => self.conflicts(saved, id, files),
             Ok(Done::Tried(Trial::Failed { check, printed })) => {
@@ -143,7 +167,12 @@ impl Core {
                 self.user_did(&saved.plan.project, news);
             }
             Ok(Done::Merged(Merge::Conflict(files))) => self.conflicts(saved, id, files),
-            Ok(Done::Merged(Merge::Moved)) => set_merging(saved, id, Some(Merging::Checking)),
+            Ok(Done::Merged(Merge::Moved)) => {
+                let phase = saved.plan.branch(id).and_then(Branch::merging);
+                if matches!(phase, Some(Merging::Joining { onto: Some(_), .. })) {
+                    set_merging(saved, id, Some(Merging::Checking));
+                }
+            }
             Ok(other) => self.refuse(saved, id, format!("it came back as {other:?}"), None),
             Err(error) => self.refuse(saved, id, error, None),
         }
@@ -204,7 +233,7 @@ pub(super) fn leave(
     let place = branch.place.take();
     record.forget_obstacles();
     record.forget_changes();
-    record.talk = Default::default();
+    record.talk.end();
     if let Some(place) = place {
         saved.leftovers.push(Leftover {
             branch: id.clone(),

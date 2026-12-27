@@ -71,6 +71,7 @@ pub struct Launched {
     pub record: TerminalRecord,
     /// Whether its command line says what it begins with.
     pub has_message: bool,
+    pub resumed: bool,
 }
 
 #[derive(Debug)]
@@ -421,6 +422,7 @@ impl Core {
         let Launched {
             record,
             has_message,
+            resumed,
         } = launched;
         let address = record.address.clone();
         // The subscription can report readiness before the launch reply arrives.
@@ -453,7 +455,7 @@ impl Core {
         }
         if let Some(seat) = starting.seat {
             let project = starting.project.unwrap_or_default();
-            self.take_seat(&project, seat, party.clone());
+            self.take_seat(&project, seat, party.clone(), resumed);
         }
         let started = StartedAgent {
             address,

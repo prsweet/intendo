@@ -27,6 +27,9 @@ pub struct Attempt {
 /// Nobody goes by it. It is there to see later how well the user is understood.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Correction {
+    /// Only a confirmed fresh start predicts the cost of another one.
+    #[serde(default)]
+    pub began_anew: bool,
     pub comments: u32,
     /// How many of them the user gave to somebody else than Intendo would have.
     pub moved: u32,

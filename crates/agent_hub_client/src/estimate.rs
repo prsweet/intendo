@@ -205,9 +205,6 @@ fn first_guess(role: Role) -> u64 {
     }
 }
 
-/// A conversation is read once more when somebody goes on with it, and again with each
-/// thing that they do. From here on it takes less to begin anew with what the comments say.
-const GOES_ON_UP_TO: u64 = 60_000;
 /// How many things somebody does for a few comments: look, change, test, hand in.
 const REQUESTS: u64 = 8;
 /// What the work itself takes, beside what was there before.
@@ -219,35 +216,63 @@ impl Plan {
     /// What was used the last time that a step was done, if whoever does it again can go on
     /// with that conversation, and it takes less than to begin anew.
     pub fn goes_on_with(&self, branch: &BranchId, step: &Step) -> Option<&Used> {
-        let start = step.attempts.last()?.start?;
-        let last = self.used.iter().find(|used| {
-            let is_its_own = matches!(&used.seat, Seat::Employee { branch: its, step: its_step, .. }
-                if its == branch && *its_step == step.draft.id);
-            is_its_own && used.start == start
-        })?;
-        let is_small = last.context.is_some_and(|it| it <= GOES_ON_UP_TO);
-        (is_small && last.conversation.is_some()).then_some(last)
+        self.correction(branch, step).0
     }
 
     /// What it will take, more or less, to do a step again for some comments.
     pub fn correction_takes(&self, branch: &BranchId, step: &Step) -> u64 {
-        if let Some(before) = self.goes_on_with(branch, step) {
-            let context = before.context.unwrap_or_default();
-            return context * 5 / 4 + context * REQUESTS / 10 + CORRECTION;
+        self.correction(branch, step).1
+    }
+
+    fn correction(&self, branch: &BranchId, step: &Step) -> (Option<&Used>, u64) {
+        let anew = self.beginning_anew();
+        let before = step
+            .attempts
+            .last()
+            .and_then(|attempt| attempt.start)
+            .and_then(|start| self.used_in_attempt(branch, step, start));
+        if let Some(before) = before
+            && before
+                .conversation
+                .as_ref()
+                .is_some_and(|id| !id.is_empty())
+            && let Some(context) = before.context
+        {
+            // Assume the first request fills the cache and later ones read from it.
+            let continued =
+                context.saturating_mul(5) / 4 + context.saturating_mul(REQUESTS) / 10 + CORRECTION;
+            if continued < anew {
+                return (Some(before), continued);
+            }
         }
-        let steps = self.branches.iter().flat_map(|branch| &branch.steps);
-        let attempts = steps.flat_map(|step| &step.attempts);
-        let corrections = attempts.filter(|attempt| attempt.correction.is_some());
-        let starts = corrections.filter_map(|attempt| attempt.start);
-        let took = starts.filter_map(|start| {
-            let used = self.used.iter().find(|used| used.start == start)?;
-            Some(used.spent.tokens())
-        });
-        let took = took.collect::<Vec<_>>();
-        match took.len() as u64 {
-            0 => ANEW,
-            count => took.iter().sum::<u64>() / count,
+        (None, anew)
+    }
+
+    fn used_in_attempt(&self, branch: &BranchId, step: &Step, start: u64) -> Option<&Used> {
+        self.used.iter().find(|used| {
+            used.start == start
+                && matches!(&used.seat, Seat::Employee { branch: its, step: its_step, .. }
+                if its == branch && *its_step == step.draft.id)
+        })
+    }
+
+    fn beginning_anew(&self) -> u64 {
+        let mut total = 0u64;
+        let mut count = 0;
+        for branch in &self.branches {
+            for step in &branch.steps {
+                for attempt in &step.attempts {
+                    if attempt.correction.is_some_and(|it| it.began_anew)
+                        && let Some(start) = attempt.start
+                        && let Some(used) = self.used_in_attempt(&branch.id, step, start)
+                    {
+                        total = total.saturating_add(used.spent.tokens());
+                        count += 1;
+                    }
+                }
+            }
         }
+        total.checked_div(count).unwrap_or(ANEW)
     }
 }
 

@@ -77,7 +77,7 @@ pub enum Merged {
     Done(Option<String>),
     /// Nothing was changed. Both sides changed the same lines in these files.
     Conflict(Vec<PathBuf>),
-    /// Nothing was changed. What it is merged into has news since it was tried.
+    /// Nothing was changed. One of the branches has news since it was tried.
     Moved,
 }
 
@@ -328,15 +328,15 @@ impl Repository {
     /// Merges a branch into the one it came from, wherever that is checked out.
     /// Fails without changing anything if files there are in the way.
     ///
-    /// `onto`: only if this is still the last commit of what it is merged into.
+    /// `checked`: the destination and branch commits that passed together.
     pub async fn merge(
         &self,
         branch: &BranchPlace,
         message: &str,
-        onto: Option<&str>,
+        checked: Option<(&str, &str)>,
     ) -> Result<Merged> {
         let _turn = self.turns.alone().await;
-        merge::merge(&self.root, branch, message, onto).await
+        merge::merge(&self.root, branch, message, checked).await
     }
 
     /// Sends a branch to `origin`: to the pull request that it started from, or as a

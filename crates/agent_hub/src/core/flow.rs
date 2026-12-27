@@ -234,6 +234,7 @@ impl World {
                 let launched = Launched {
                     record,
                     has_message: launch.message.is_some() && !self.warms_up,
+                    resumed: launch.goes_on_with.is_some(),
                 };
                 self.launches.push((address.clone(), launch));
                 self.core.launched(ticket, Ok(launched), now_ms);
@@ -295,7 +296,15 @@ impl World {
 
     /// Another hub goes on with what the last one saved. What ran outside is lost.
     fn replace_hub(&mut self) {
-        let plans = self.core.plans.values().cloned().collect();
+        let plans = self
+            .core
+            .plans
+            .values()
+            .map(|plan| {
+                let saved = serde_json::to_vec(plan).expect("save plan");
+                serde_json::from_slice(&saved).expect("open plan")
+            })
+            .collect();
         let terminals = self.core.terminals.values();
         let terminals = terminals.map(|it| it.record.clone()).collect::<Vec<_>>();
         let mut next = Self::at(&self.root, None).core;
@@ -385,7 +394,8 @@ impl World {
                 started_from: "abc".into(),
             },
             Job::TryMerge { .. } => Done::Tried(self.trials.pop_front().unwrap_or(Trial::Passed {
-                onto: Some("abc".into()),
+                onto: "abc".into(),
+                work: "cab".into(),
             })),
             Job::Merge { .. } => {
                 let merge = self.merges.pop_front();

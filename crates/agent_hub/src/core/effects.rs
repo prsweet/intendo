@@ -74,8 +74,8 @@ pub enum Job {
     Merge {
         branch: BranchPlace,
         message: String,
-        /// Only if this is still the last commit of what it is merged into.
-        onto: Option<String>,
+        /// The destination and branch commits that passed together.
+        checked: Option<(String, String)>,
     },
     Push {
         branch: BranchPlace,
@@ -144,20 +144,15 @@ pub enum Merge {
     /// With the commit that did it, unless it was merged before.
     Done(Option<String>),
     Conflict(Vec<PathBuf>),
-    /// What it is merged into has news since the checks ran.
+    /// One of the two branches has news since the checks ran.
     Moved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trial {
-    Passed {
-        /// The last commit of what it is merged into, unless it was merged before.
-        onto: Option<String>,
-    },
-    Failed {
-        check: StepCheck,
-        printed: String,
-    },
+    NothingNew,
+    Passed { onto: String, work: String },
+    Failed { check: StepCheck, printed: String },
     Conflict(Vec<PathBuf>),
 }
 

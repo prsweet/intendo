@@ -166,7 +166,7 @@ impl Repositories {
             } => {
                 repository.keep_edits(&branch).await?;
                 Done::Tried(match repository.outcome(&branch).await? {
-                    Outcome::NothingNew => Trial::Passed { onto: None },
+                    Outcome::NothingNew => Trial::NothingNew,
                     Outcome::Conflict(files) => Trial::Conflict(files),
                     Outcome::Joined(joint) => {
                         let passed = passed
@@ -183,10 +183,13 @@ impl Repositories {
             Job::Merge {
                 branch,
                 message,
-                onto,
+                checked,
             } => {
                 repository.keep_edits(&branch).await?;
-                let merged = repository.merge(&branch, &message, onto.as_deref()).await?;
+                let checked = checked
+                    .as_ref()
+                    .map(|(onto, work)| (onto.as_str(), work.as_str()));
+                let merged = repository.merge(&branch, &message, checked).await?;
                 Done::Merged(match merged {
                     Merged::Done(commit) => Merge::Done(commit),
                     Merged::Conflict(files) => Merge::Conflict(files),
@@ -240,7 +243,8 @@ impl Repositories {
     ) -> Result<Trial> {
         if checks.is_empty() {
             return Ok(Trial::Passed {
-                onto: Some(joint.onto),
+                onto: joint.onto,
+                work: joint.work,
             });
         }
         let folder = repository.start_trial(branch, &joint).await?;
@@ -257,7 +261,8 @@ impl Repositories {
                 }
             }
             Ok(Trial::Passed {
-                onto: Some(joint.onto),
+                onto: joint.onto,
+                work: joint.work,
             })
         };
         let tried = tried.await;

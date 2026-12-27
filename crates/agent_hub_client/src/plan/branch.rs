@@ -83,6 +83,9 @@ pub enum Merging {
         /// The commit of the project that the checks passed on top of. `None` if there
         /// are no checks, or the user did not want them.
         onto: Option<String>,
+        /// The branch commit tried with it. Older plans only recorded the destination.
+        #[serde(default)]
+        work: Option<String>,
     },
     /// Nothing was merged.
     Refused(Refusal),

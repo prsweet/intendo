@@ -33,8 +33,10 @@ impl World {
         let jobs = self.jobs.iter();
         let jobs = jobs.filter_map(|job| match job {
             Job::TryMerge { .. } => Some("try"),
-            Job::Merge { onto: Some(_), .. } => Some("merge what was tried"),
-            Job::Merge { onto: None, .. } => Some("merge"),
+            Job::Merge {
+                checked: Some(_), ..
+            } => Some("merge what was tried"),
+            Job::Merge { checked: None, .. } => Some("merge"),
             _ => None,
         });
         jobs.collect()
@@ -58,6 +60,35 @@ fn a_branch_is_tried_before_it_is_merged_and_again_if_the_project_has_news() {
         _ => None,
     });
     assert_eq!(passed, Some(("cargo test".into(), "cab".into())));
+}
+
+#[test]
+fn an_older_hub_that_only_recorded_the_destination_needs_another_trial() {
+    let (mut world, plan) = ready(false);
+    let old = serde_json::from_str(r#"{"phase":"joining","onto":"abc"}"#).expect("old plan");
+    world.core.change_plan_of(plan, |_, saved| {
+        crate::core::merging::set_merging(saved, &BranchId("pr-1".into()), Some(old));
+    });
+    world.replace_hub();
+    assert_eq!(world.merge_jobs(), ["try", "merge what was tried"]);
+}
+
+#[test]
+fn a_trial_with_nothing_left_never_starts_an_unchecked_merge() {
+    let (mut world, plan) = ready(false);
+    world.trials.push_back(Trial::NothingNew);
+    world.merge(plan, "pr-1").expect("already merged");
+    assert_eq!(world.merge_jobs(), ["try"]);
+}
+
+#[test]
+fn an_unchecked_merge_stays_unchecked_when_a_commit_moves() {
+    let (mut world, plan) = ready(false);
+    world.merges.push_back(Merge::Moved);
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::MergeUnchecked)
+        .expect("merge");
+    assert_eq!(world.merge_jobs(), ["merge", "merge"]);
 }
 
 #[test]
@@ -236,7 +267,8 @@ fn the_user_can_stop_the_checks_of_a_merge() {
         .expect("stop");
     assert_eq!(world.stopped, world.held);
     let passed = Trial::Passed {
-        onto: Some("abc".into()),
+        onto: "abc".into(),
+        work: "cab".into(),
     };
     let late = Ok(Done::Tried(passed));
     world.core.done(world.held[0], late, world.now_ms);

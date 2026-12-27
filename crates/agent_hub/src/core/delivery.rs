@@ -7,6 +7,7 @@
 use agent_hub_client::{Outcome, RequestId};
 
 use super::news::Told;
+use super::records::plan_of;
 use super::terminals::{Activity, Delivered, Terminal};
 use super::{Core, Effect, Sent};
 
@@ -149,7 +150,7 @@ impl Core {
         });
         let (message, text) = match next.and_then(|next| terminal.messages.get(next)) {
             Some(message) => (message.clone(), self.text_of(address, message)),
-            None if terminal.current.is_some() => return,
+            None if terminal.current.is_some() || terminal.unconfirmed_letters => return,
             None => {
                 let news = self.news_for(address);
                 if news.is_empty() {
@@ -258,6 +259,21 @@ impl Core {
         let Some(message) = terminal.sending.take() else {
             return;
         };
+        if matches!(sent, Sent::Refused(_) | Sent::Unknown)
+            && let Message::News(told) = &message
+            && let Some((seat, first)) = told.iter().find_map(|part| match part {
+                Told::Letters(seat, letters) => Some((seat, letters.start)),
+                _ => None,
+            })
+        {
+            // Keep them for finish without typing a possibly delivered message twice.
+            let saved = plan_of(seat).and_then(|plan| self.plans.get(&plan));
+            terminal.unconfirmed_letters = saved
+                .and_then(|saved| saved.talk(seat))
+                .is_some_and(|talk| talk.first_waiting == first);
+            log::warn!("delivery to {address} was not confirmed: {sent:?}");
+            return self.advance(now_ms);
+        }
         let turn = match sent {
             Sent::In { turn } => turn,
             // Typing it twice would be worse than looking whether it arrived.
@@ -314,7 +330,6 @@ impl Core {
                 return self.finish_request(id, Outcome::Failed { reason }, now_ms);
             }
             Message::Answer(id) => self.update_request(id, |saved| saved.answer_later = false),
-            // Herdr would refuse it for ever.
             Message::News(told) => self.mark_told(address, told, 0),
             Message::First { .. } | Message::Reminder(_) => {}
         }

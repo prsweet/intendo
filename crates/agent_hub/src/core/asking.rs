@@ -150,6 +150,7 @@ impl World {
         let launched = Launched {
             record,
             has_message: launch.message.is_some(),
+            resumed: launch.goes_on_with.is_some(),
         };
         self.core.launched(id, Ok(launched), self.now_ms);
         launch

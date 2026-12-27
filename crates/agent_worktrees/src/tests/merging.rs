@@ -146,6 +146,31 @@ fn a_branch_is_merged_wherever_it_came_from() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_merge_aside_does_not_overwrite_a_commit_made_during_a_hook() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = Project::new();
+    let root = project.root();
+    git(root, &["branch", "elsewhere"]);
+    let branch = project
+        .try_branch("aside", &Base::Commit("elsewhere".into()), &[])
+        .expect("branch");
+    project.do_step(&branch, "work", "new.txt", "new");
+    write(root, "mine.txt", "mine");
+    save(root, "Mine");
+    let hook = ".git/hooks/pre-merge-commit";
+    write(
+        root,
+        hook,
+        "#!/bin/sh\ngit update-ref refs/heads/elsewhere refs/heads/main\n",
+    );
+    fs::set_permissions(root.join(hook), fs::Permissions::from_mode(0o755)).expect("hook");
+    assert_eq!(project.merge(&branch).expect("merge"), Merged::Moved);
+    assert_eq!(git(root, &["rev-parse", "elsewhere"]), head(root));
+}
+
+#[test]
 fn the_users_hooks_decide_about_a_merge() {
     let project = Project::new();
     let root = project.root();

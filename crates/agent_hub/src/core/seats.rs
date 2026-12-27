@@ -140,11 +140,19 @@ impl Core {
     }
 
     /// Puts an agent that has just been started where it belongs.
-    pub(super) fn take_seat(&mut self, project: &str, seat: Seat, party: Party) {
+    pub(super) fn take_seat(&mut self, project: &str, seat: Seat, party: Party, resumed: bool) {
         let Some(plan) = plan_of(&seat) else {
             return self.become_project_manager(project, party);
         };
-        self.change_plan_of(plan, |_, saved| saved.seat(&seat, Some(party)));
+        self.change_plan_of(plan, |_, saved| {
+            if let Seat::Employee { branch, step, .. } = &seat
+                && let Some((_, record)) = saved.step_mut(branch, step)
+                && let Some(correction) = &mut record.correction
+            {
+                correction.began_anew = !resumed;
+            }
+            saved.seat(&seat, Some(party));
+        });
     }
 
     fn become_project_manager(&mut self, project: &str, party: Party) {

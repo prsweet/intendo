@@ -7,6 +7,7 @@ use agent_hub_client::{
 use anyhow::{Context as _, Result, bail};
 
 use super::records::{Handover, Needs, Question, SavedPlan, Stage, is_done};
+use super::returns::go_back;
 use super::terminals::Activity;
 use super::{Caller, Core};
 
@@ -58,12 +59,30 @@ impl Core {
         if answer.is_empty() {
             bail!("the answer is empty: say what you did or found");
         }
-        self.change_plan_of(plan, |_, saved| match &seat {
-            Seat::Employee { branch, step, .. } => {
-                finish_step(saved, branch, step, answer, finish.verdict)
+        self.change_plan_of(plan, |core, saved| {
+            if let Some(talk) = saved.talk_mut(&seat)
+                && !talk.letters.is_empty()
+            {
+                if let Caller::Agent(address) = caller
+                    && let Some(terminal) = core.terminals.get_mut(address)
+                {
+                    terminal.unconfirmed_letters = false;
+                }
+                let letters = talk.letters.join("\n\n");
+                talk.has_given(talk.letters.len());
+                talk.is_reminded = false;
+                talk.question = None;
+                bail!(
+                    "This came in while you worked. Do it as well, then call `finish` again.\n\n{letters}"
+                );
             }
-            Seat::BranchManager { branch, .. } => finish_branch(saved, branch, answer),
-            Seat::ProjectManager => bail!("a project manager never finishes"),
+            match &seat {
+                Seat::Employee { branch, step, .. } => {
+                    finish_step(saved, branch, step, answer, finish.verdict)
+                }
+                Seat::BranchManager { branch, .. } => finish_branch(saved, branch, answer),
+                Seat::ProjectManager => bail!("a project manager never finishes"),
+            }
         })
         .context("that plan is gone")??;
         self.advance(now_ms);
@@ -126,12 +145,17 @@ impl Core {
                 && let Some((_, record)) = saved.step_mut(branch, step)
             {
                 record.heard.push(message.to_owned());
+                if record.handover.is_some() {
+                    return go_back(saved, branch, step, letter);
+                }
             }
             if let Some(talk) = saved.talk_mut(&seat) {
                 talk.question = None;
                 talk.letters.push(letter);
             }
-        });
+            Ok(())
+        })
+        .context("that plan is gone")??;
         self.advance(now_ms);
         Ok(party)
     }

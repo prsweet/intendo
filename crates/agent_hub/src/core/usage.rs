@@ -1,9 +1,11 @@
 //! What each agent of a plan used, for the user to see and for the next estimate.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use agent_files::Program;
-use agent_hub_client::{AgentChoice, PlanId, Role, Seat, Typical, Used};
+use agent_hub_client::{AgentChoice, Plan, PlanId, Role, Seat, Typical, Used};
 use agent_launch::{AgentCli, Usage, known_agents};
 
 use super::records::{SavedPlan, plan_of};
@@ -19,6 +21,8 @@ pub struct SeatStart {
     /// Names the folder with its files too.
     pub start: Ticket,
     pub cli: &'static AgentCli,
+    /// Some CLIs keep conversations by the folder the writer worked in.
+    pub folder: Option<PathBuf>,
     /// As it was chosen in the plan.
     pub model: Option<String>,
 }
@@ -85,12 +89,24 @@ impl Core {
                 Seat::BranchManager { .. } => 0,
                 Seat::Employee { .. } => saved.began_anew_ms(&seat, start),
             };
+            let folder = match &seat {
+                Seat::Employee { branch, step, .. }
+                    if matches!(who_sits(saved, &seat), Some((Role::Writer, _))) =>
+                {
+                    let folder = saved
+                        .step(branch, step)
+                        .and_then(|(step, _)| step.folder.clone());
+                    Some(folder.unwrap_or_else(|| terminal.directory().to_owned()))
+                }
+                _ => None,
+            };
             self.effects.push(Effect::ReadUse {
                 start: SeatStart {
                     plan,
                     seat: seat.clone(),
                     start,
                     cli,
+                    folder,
                     model: model.clone(),
                 },
                 since_ms,
@@ -113,6 +129,7 @@ impl Core {
             start,
             cli,
             model,
+            ..
         } = start;
         let role = self.plans.get(&plan).and_then(|saved| {
             let (role, _) = who_sits(saved, &seat)?;
@@ -181,6 +198,32 @@ impl Core {
         let saved = self.plans.get(&plan)?;
         let (_, choice) = who_sits(saved, seat)?;
         Some(self.runs_on(&saved.plan.project, choice?))
+    }
+
+    /// A saved agent can change CLI between attempts. Keep its history, but offer only
+    /// conversations the current writer can use, both in the editor and when starting it.
+    pub(super) fn for_comments<'a>(&self, plan: &'a Plan) -> Cow<'a, Plan> {
+        let mut shown = Cow::Borrowed(plan);
+        for (index, used) in plan.used.iter().enumerate() {
+            if used.role != Role::Writer || used.conversation.is_none() {
+                continue;
+            }
+            let Seat::Employee { branch, step, .. } = &used.seat else {
+                continue;
+            };
+            let writer = plan.branch(branch).and_then(|branch| branch.step(step));
+            let cli = writer.and_then(|step| self.runs_on(&plan.project, &step.draft.who).cli);
+            let installed = self
+                .clis
+                .iter()
+                .any(|it| it.id == used.cli && it.roles.contains(&Role::Writer));
+            if (!installed || cli.as_ref() != Some(&used.cli))
+                && let Some(used) = shown.to_mut().used.get_mut(index)
+            {
+                used.conversation = None;
+            }
+        }
+        shown
     }
 
     pub(super) fn runs_on(&self, project: &str, choice: &AgentChoice) -> RunsOn {

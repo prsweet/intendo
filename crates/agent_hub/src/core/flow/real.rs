@@ -356,6 +356,43 @@ fn whoever_tries_something_out_has_what_is_not_committed_and_leaves_nothing() {
 }
 
 #[test]
+fn an_edit_after_a_successful_trial_has_to_pass_the_check_too() {
+    let folder = tempfile::tempdir().expect("folder");
+    let (mut world, project) = real_world(folder.path());
+    let steps = vec![writes("api", Some("grep -q items cart"))];
+    let plan = world
+        .propose(vec![branch("pr-1", false, steps)])
+        .expect("plan");
+    world.approve(plan);
+    world.writes_file("pr-1-api", "cart", "items\n");
+    world.finish("pr-1-api", "Items", None).expect("finish");
+    let place = world.core.plan(plan).expect("plan").branches[0]
+        .place
+        .clone()
+        .expect("place");
+    let before = git(&project, &["rev-parse", "HEAD"]);
+    world.holds = |job| matches!(job, Job::Merge { .. });
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Merge)
+        .expect("merge");
+    assert_eq!(world.held.len(), 1);
+    std::fs::write(place.folder.join("cart"), "nothing\n").expect("write");
+    world.replace_hub();
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), before);
+    assert!(matches!(
+        world.state(plan, "pr-1"),
+        BranchState::Ready {
+            merging: Some(Merging::Refused(_)),
+            ..
+        }
+    ));
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::MergeUnchecked)
+        .expect("merge anyway");
+    assert_eq!(git(&project, &["show", "HEAD:cart"]), "nothing");
+}
+
+#[test]
 fn what_the_user_changes_by_hand_is_checked_again_and_merged() {
     let folder = tempfile::tempdir().expect("folder");
     let (mut world, project) = real_world(folder.path());

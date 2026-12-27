@@ -411,7 +411,7 @@ impl Core {
             manager.agent = None;
         }
         record.forget_changes();
-        record.talk = Default::default();
+        record.talk.end();
         let place = branch.place.take();
         let mut left = Vec::new();
         let mut steps = Vec::new();
@@ -420,7 +420,7 @@ impl Core {
             step.agent = None;
             if let Some(step_record) = record.steps.get_mut(&step.draft.id) {
                 step_record.handover = None;
-                step_record.talk = Default::default();
+                step_record.talk.end();
                 left.extend(LeftoverStep::of(step, step_record));
             }
         }

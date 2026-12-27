@@ -63,6 +63,8 @@ pub(super) struct Terminal {
     pub(super) is_ending: bool,
     /// Whether a question stood on its screen when something was to be typed.
     pub(super) is_asking: bool,
+    /// Herdr refused the letters or lost the connection before confirming delivery.
+    pub(super) unconfirmed_letters: bool,
     pub(super) stop: StopReport,
 }
 
@@ -93,6 +95,7 @@ impl Terminal {
             need: None,
             is_ending: false,
             is_asking: false,
+            unconfirmed_letters: false,
             stop: StopReport::Nothing,
         };
         terminal.last_cli = terminal.cli();
@@ -308,6 +311,7 @@ impl Core {
         // It went on, so the question was answered.
         if (&terminal.record.status, terminal.record.turn) != (&record.status, record.turn) {
             terminal.is_asking = false;
+            terminal.unconfirmed_letters = false;
             terminal.stop = StopReport::Nothing;
         }
         terminal.record = record;

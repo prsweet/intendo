@@ -67,22 +67,30 @@ pub async fn merge(
     root: &Path,
     branch: &BranchPlace,
     message: &str,
-    onto: Option<&str>,
+    checked: Option<(&str, &str)>,
 ) -> Result<Merged> {
     let git = Git::with_our_rules(root);
-    let into = match planned(&git, branch).await? {
+    let (into, work) = match planned(&git, branch).await? {
         Planned::NothingLeft => return Ok(Merged::Done(None)),
         Planned::Conflict(files) => return Ok(Merged::Conflict(files)),
-        Planned::Join { into, .. } => into,
+        Planned::Join { into, work, .. } => (into, work),
     };
-    if onto.is_some_and(|onto| onto != into) {
+    if checked.is_some_and(|tried| tried != (into.as_str(), work.as_str())) {
         return Ok(Merged::Moved);
     }
     match checked_out_in(&git, branch).await? {
-        Some(folder) => merge_in(&folder, branch, message).await?,
-        None => merge_aside(&git, branch, &into, message).await?,
+        Some(folder) => {
+            let there = Git::with_our_rules(&folder);
+            if there.run(["symbolic-ref", "HEAD"]).await? != reference(&branch.into)
+                || there.head().await? != into
+            {
+                return Ok(Merged::Moved);
+            }
+            merge_in(&folder, &work, message).await?;
+            Ok(Merged::Done(Some(git.tip(&branch.into).await?)))
+        }
+        None => merge_aside(&git, branch, &into, &work, message).await,
     }
-    Ok(Merged::Done(Some(git.tip(&branch.into).await?)))
 }
 
 /// The folder that has what the branch is merged into.
@@ -137,7 +145,7 @@ async fn is_under_way(there: &Git<'_>, branch: &BranchPlace, work: &str) -> Resu
     Ok(!is_staged(&into).await? && is_staged(&tree).await?)
 }
 
-async fn merge_in(folder: &Path, branch: &BranchPlace, message: &str) -> Result<()> {
+async fn merge_in(folder: &Path, work: &str, message: &str) -> Result<()> {
     let git = Git::with_users_rules(folder);
     let output = git
         .output([
@@ -148,7 +156,7 @@ async fn merge_in(folder: &Path, branch: &BranchPlace, message: &str) -> Result<
             "--no-autostash",
             "-m",
             message,
-            &reference(&branch.git_branch),
+            work,
         ])
         .await?;
     if !output.status.success() {
@@ -163,7 +171,13 @@ async fn merge_in(folder: &Path, branch: &BranchPlace, message: &str) -> Result<
 
 /// Merges in a folder that is only there for this, as hooks need one. It is not on
 /// the git branch, so the user can check that out whatever happens here.
-async fn merge_aside(git: &Git<'_>, branch: &BranchPlace, into: &str, message: &str) -> Result<()> {
+async fn merge_aside(
+    git: &Git<'_>,
+    branch: &BranchPlace,
+    into: &str,
+    work: &str,
+    message: &str,
+) -> Result<Merged> {
     let beside = branch
         .folder
         .parent()
@@ -180,12 +194,20 @@ async fn merge_aside(git: &Git<'_>, branch: &BranchPlace, into: &str, message: &
     )
     .await?;
     let merged = async {
-        merge_in(&folder, branch, message).await?;
+        merge_in(&folder, work, message).await?;
         let commit = Git::with_our_rules(&folder).head().await?;
-        // Git refuses this if the user has begun to work on it meanwhile.
-        git.run(["branch", "--quiet", "--force", &branch.into, &commit])
-            .await?;
-        anyhow::Ok(())
+        if checked_out_in(git, branch).await?.is_some() {
+            return Ok(Merged::Moved);
+        }
+        // Hooks can take long enough for somebody else to advance the destination.
+        let updated = git
+            .run(["update-ref", &reference(&branch.into), &commit, into])
+            .await;
+        if updated.is_err() && git.tip(&branch.into).await? != into {
+            return Ok(Merged::Moved);
+        }
+        updated?;
+        Ok(Merged::Done(Some(commit)))
     }
     .await;
     // Hooks may leave files there. That is no reason to call it not merged.

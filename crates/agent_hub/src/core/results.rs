@@ -303,7 +303,7 @@ fn accepted(
     for review in reviews {
         if let Some((step, record)) = saved.step_mut(id, &review) {
             step.agent = None;
-            record.talk = Default::default();
+            record.talk.end();
             left.extend(LeftoverStep::of(step, record));
         }
     }
@@ -315,7 +315,11 @@ fn accepted(
     let Some((step, record)) = saved.step_mut(id, step_id) else {
         return;
     };
-    step.state = StepState::done(handover.answer);
+    step.state = if record.talk.letters.is_empty() {
+        StepState::done(handover.answer)
+    } else {
+        StepState::Waiting
+    };
     step.agent = None;
     let commit = attempt.commit.clone();
     step.attempts.push(Attempt {
@@ -331,7 +335,7 @@ fn accepted(
     record.handover = None;
     record.is_told = false;
     record.changed.extend(changed);
-    record.talk = Default::default();
+    record.talk.end();
     let leftovers = left.into_iter().map(|step| Leftover {
         branch: id.clone(),
         place: place.clone(),

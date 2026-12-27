@@ -44,16 +44,18 @@ fn a_merge_that_was_tried_waits_for_another_try_if_the_project_has_news() {
     let project = Project::new();
     let root = project.root();
     let branch = project.branch_with("pr-1", "new.txt", "new");
-    let merge =
-        |onto: &str| block_on(project.repository.merge(&branch, "Merge it", Some(onto))).unwrap();
-    let tried = joint(&project, &branch).onto;
+    let merge = |tried: &Joint| {
+        let checked = Some((tried.onto.as_str(), tried.work.as_str()));
+        block_on(project.repository.merge(&branch, "Merge it", checked)).unwrap()
+    };
+    let tried = joint(&project, &branch);
     write(root, "mine.txt", "mine");
     save(root, "Mine");
     assert_eq!(merge(&tried), Merged::Moved);
     assert_eq!(titles(root, "main"), ["Mine", "First"]);
 
     assert!(matches!(
-        merge(&joint(&project, &branch).onto),
+        merge(&joint(&project, &branch)),
         Merged::Done(Some(_))
     ));
     let outcome = block_on(project.repository.outcome(&branch)).unwrap();

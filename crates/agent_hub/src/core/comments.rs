@@ -14,6 +14,8 @@ use super::records::{BranchRecord, SavedPlan, is_done};
 use super::returns::go_back;
 use super::{Caller, Core};
 
+const COMMENT_IDS_KEPT: usize = 512;
+
 impl Core {
     pub fn send_comments(
         &mut self,
@@ -24,12 +26,33 @@ impl Core {
         let SendComments {
             plan,
             branch: id,
-            comments,
+            mut comments,
         } = sent;
         if *caller != Caller::Editor {
             bail!("only the user comments on a branch");
         }
+        if comments.is_empty() {
+            bail!("there are no comments");
+        }
         let running = self.plan(plan)?;
+        // The reply can be lost even if the work has since finished or been merged.
+        let record = self.plans.get(&plan).and_then(|saved| saved.record(&id));
+        let mut ids = Vec::new();
+        comments.retain(|comment| {
+            if comment.id.is_empty() {
+                return true;
+            }
+            if record.is_some_and(|it| it.comment_ids.contains(&comment.id))
+                || ids.contains(&comment.id)
+            {
+                return false;
+            }
+            ids.push(comment.id.clone());
+            true
+        });
+        if comments.is_empty() {
+            return Ok(running.clone());
+        }
         if running.state != PlanState::Running {
             bail!("plan {plan} is not running");
         }
@@ -40,9 +63,6 @@ impl Core {
         }
         if branch.is_merging() {
             bail!("{id} is being merged");
-        }
-        if comments.is_empty() {
-            bail!("there are no comments");
         }
         let mut by_step = BTreeMap::<StepId, Vec<Comment>>::new();
         for comment in comments {
@@ -66,11 +86,11 @@ impl Core {
             format!("`{step}`: {}", texts.collect::<Vec<_>>().join(", "))
         });
         let said = said.collect::<Vec<_>>().join("; ");
-        self.change_plan_of(plan, |_, saved| {
+        self.change_plan_of(plan, |core, saved| {
             for (step, comments) in &by_step {
-                take_comments(saved, &id, step, comments, now_ms)?;
+                take_comments(core, saved, &id, step, comments, now_ms)?;
             }
-            begin_correction(saved, &id, by_step.into_keys());
+            begin_correction(saved, &id, by_step.into_keys(), ids);
             anyhow::Ok(())
         })
         .context("that plan is gone")??;
@@ -125,6 +145,7 @@ pub(super) struct Corrected {
 }
 
 fn take_comments(
+    core: &Core,
     saved: &mut SavedPlan,
     id: &BranchId,
     step_id: &StepId,
@@ -137,7 +158,7 @@ fn take_comments(
     );
     let expected = saved.plan.branch(id).and_then(|branch| {
         let step = branch.step(step_id)?;
-        Some(saved.plan.correction_takes(id, step))
+        Some(core.for_comments(&saved.plan).correction_takes(id, step))
     });
     go_back(saved, id, step_id, letter)?;
     if let Some((step, record)) = saved.step_mut(id, step_id) {
@@ -153,10 +174,18 @@ fn take_comments(
     Ok(())
 }
 
-fn begin_correction(saved: &mut SavedPlan, id: &BranchId, steps: impl IntoIterator<Item = StepId>) {
+fn begin_correction(
+    saved: &mut SavedPlan,
+    id: &BranchId,
+    steps: impl IntoIterator<Item = StepId>,
+    ids: Vec<String>,
+) {
     let Some((branch, record)) = saved.branch_mut(id) else {
         return;
     };
+    record.comment_ids.extend(ids);
+    let excess = record.comment_ids.len().saturating_sub(COMMENT_IDS_KEPT);
+    record.comment_ids.drain(..excess);
     if let BranchState::Ready { summary, .. } = &branch.state {
         record.corrected = Some(Corrected {
             summary: summary.clone(),
