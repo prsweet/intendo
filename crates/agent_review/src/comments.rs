@@ -6,6 +6,7 @@ mod lines;
 mod screens;
 mod sending;
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -114,6 +115,8 @@ pub(crate) struct BranchComments {
     last_id: usize,
     writing: Option<Writing>,
     sending: Sending,
+    /// See [`SendComments::in_new_chats`]. For the next time that something is sent.
+    in_new_chats: BTreeSet<StepId>,
     /// While what has changed is not on disk yet.
     save: Option<Task<()>>,
     /// What the user has saved and git may not know yet.
@@ -152,6 +155,7 @@ impl BranchComments {
             last_id: 0,
             writing: None,
             sending: Sending::Idle,
+            in_new_chats: BTreeSet::new(),
             save: None,
             new_files: HashSet::default(),
             saved_ms: 0,

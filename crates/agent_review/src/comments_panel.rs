@@ -18,7 +18,7 @@ use crate::comment_box::CommentBox;
 use crate::comments::{BranchComments, CommentId, Drafted, ForOne, Sending, SentToOne};
 use crate::in_editor::numbered;
 use crate::open_branch::{Then, show_comment};
-use crate::who::{choose_who, step_number};
+use crate::who::{choose_chat, choose_who, step_number};
 
 actions!(
     branch,
@@ -89,14 +89,18 @@ impl CommentsPanel {
                 .color(Color::Muted)
         });
         let how = for_one.step.map(|step| {
-            let how = self.how_it_goes_on(step, cx);
             // One employee may have done several steps, and gets the comments on each apart.
             let branch = self.comments.read(cx).branch(cx);
-            let how = match branch.and_then(|branch| step_number(branch, step)) {
-                Some(number) => format!("Step {number}. {how}"),
-                None => how,
-            };
-            Label::new(how).size(LabelSize::Small).color(Color::Muted)
+            let number = branch.and_then(|branch| step_number(branch, step));
+            let number = number.map(|number| {
+                Label::new(format!("Step {number}."))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+            });
+            h_flex()
+                .gap_1()
+                .children(number)
+                .children(self.how_it_goes_on(step, cx))
         });
         let letter = self.shows_letters.then(|| {
             div()
@@ -145,19 +149,16 @@ impl CommentsPanel {
     }
 
     /// Whether the agent knows its work still, as that is what the tokens depend on.
-    fn how_it_goes_on(&self, step: &Step, cx: &App) -> String {
-        let comments = self.comments.read(cx);
+    fn how_it_goes_on(&self, step: &Step, cx: &App) -> Option<AnyElement> {
         if is_at_work(step) {
-            return "Is at work, and gets it right away".into();
+            let at_work = Label::new("Is at work, and gets it right away")
+                .size(LabelSize::Small)
+                .color(Color::Muted);
+            return Some(at_work.into_any_element());
         }
-        let Some(plan) = comments.plan(cx) else {
-            return String::new();
-        };
-        let tokens = tokens_in_words(plan.correction_takes(&comments.branch, step));
-        match plan.goes_on_with(&comments.branch, step) {
-            Some(_) => format!("Goes on with its conversation, ~{tokens}"),
-            None => format!("Begins anew, ~{tokens}"),
-        }
+        let comments = self.comments.read(cx);
+        let again = comments.plan(cx)?.again(&comments.branch, step);
+        Some(choose_chat(step, again, self.comments.clone(), cx))
     }
 
     fn render_comment(
@@ -307,7 +308,10 @@ impl CommentsPanel {
                 return "Goes into the work in progress".into();
             }
             let takes = begin.iter();
-            let takes = takes.map(|step| plan.correction_takes(&comments.branch, step));
+            let takes = takes.map(|step| {
+                let again = plan.again(&comments.branch, step);
+                again.tokens(comments.wants_new_chat(step))
+            });
             format!("About {} tokens", tokens_in_words(takes.sum()))
         });
         let cannot_send = comments.cannot_send(cx);

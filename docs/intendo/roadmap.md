@@ -57,8 +57,8 @@ As of 27 December 2026.
   see in the chart.
 - You go through a branch in the editor, change it yourself and comment on it. Comments are collected and sent
   together, each to the agent that wrote those lines, and no manager is paid for it. A comment can also be about the
-  running program, with a picture of it. The same conversation goes on while that is cheap, otherwise a new agent gets
-  the comments, the lines, that change and your decisions. What you change is a commit of its own, and the checks run on it.
+  running program, with a picture of it. The agent goes on in the chat that did the work, unless that is nearly full or
+  you choose a new one, which gets the comments, the lines, that change and your decisions. What you change is a commit of its own, and the checks run on it.
 - **Newest:** Agents see the terminal programs that they make: `look` runs one, clicks, types, and shows the screen and
   its colours, the same in every CLI. The page of a branch keeps the last screen of every version that was handed in, with
   who made it and which files were changed after it, and you can comment on any of them.

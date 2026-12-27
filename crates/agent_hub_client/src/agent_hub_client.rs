@@ -25,7 +25,9 @@ pub use agent::*;
 pub use budget::{Budget, SetBudget};
 pub use cli::*;
 pub use client::{HubClient, HubEvent, HubEvents, Rejected};
-pub use estimate::{Basis, Estimate, Known, Share, Typical, tokens_in_words};
+pub use estimate::{
+    Again, Basis, Estimate, Known, NoChat, SameChat, Share, Typical, tokens_in_words,
+};
 pub use history::*;
 pub use location::HubLocation;
 pub use plan::*;

@@ -87,7 +87,7 @@ impl Core {
             let since_ms = match seat {
                 Seat::ProjectManager => saved.begun_ms,
                 Seat::BranchManager { .. } => 0,
-                Seat::Employee { .. } => saved.began_anew_ms(&seat, start),
+                Seat::Employee { .. } => saved.work_began_ms(&seat, start),
             };
             let folder = match &seat {
                 Seat::Employee { branch, step, .. }
@@ -248,19 +248,18 @@ impl Core {
 }
 
 impl SavedPlan {
-    /// When a start went on with a conversation that another one had. What was used before
-    /// that was counted there.
-    fn began_anew_ms(&self, seat: &Seat, start: Ticket) -> u64 {
+    /// When the attempt before this start was done, as it may go on with the conversation of
+    /// that one. What was used until then was counted there.
+    fn work_began_ms(&self, seat: &Seat, start: Ticket) -> u64 {
         let Seat::Employee { branch, step, .. } = seat else {
             return 0;
         };
-        let Some((step, record)) = self.step(branch, step) else {
+        let Some((step, _)) = self.step(branch, step) else {
             return 0;
         };
-        let mut done = step.attempts.iter();
-        let done = done.find(|attempt| attempt.start == Some(start.0));
-        let correction = done.map_or(record.correction, |attempt| attempt.correction);
-        correction.map_or(0, |correction| correction.sent_ms)
+        let attempts = step.attempts.iter();
+        let before = attempts.take_while(|attempt| attempt.start != Some(start.0));
+        before.last().map_or(0, |attempt| attempt.done_ms)
     }
 }
 

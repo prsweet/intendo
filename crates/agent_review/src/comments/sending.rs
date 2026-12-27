@@ -120,6 +120,7 @@ impl BranchComments {
             step.is_some_and(|step| !it.is_done_in(step))
         });
         self.sent.extend(sent);
+        self.in_new_chats.clear();
         self.comments.retain(|comment| !ids.contains(&comment.id));
         self.changed(cx);
     }
@@ -131,6 +132,18 @@ impl BranchComments {
         let changed = attempts.filter(|attempt| attempt.commit.is_some());
         let changed = changed.map(|attempt| attempt.done_ms).max();
         changed.unwrap_or(0).max(self.saved_ms)
+    }
+
+    pub fn wants_new_chat(&self, step: &Step) -> bool {
+        self.in_new_chats.contains(&step.draft.id)
+    }
+
+    pub fn choose_chat(&mut self, step: StepId, wants_new: bool, cx: &mut Context<Self>) {
+        match wants_new {
+            true => self.in_new_chats.insert(step),
+            false => self.in_new_chats.remove(&step),
+        };
+        cx.notify();
     }
 
     pub fn sending(&self) -> &Sending {
@@ -205,6 +218,7 @@ impl BranchComments {
             plan: self.plan,
             branch: self.branch.clone(),
             comments,
+            in_new_chats: self.in_new_chats.clone(),
         };
         // Should Intendo end before it hears that they have arrived, they are sent again
         // under the same ids, and the hub knows them.

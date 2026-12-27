@@ -28,6 +28,7 @@ impl Core {
             plan,
             branch: id,
             mut comments,
+            in_new_chats,
         } = sent;
         if *caller != Caller::Editor {
             bail!("only the user comments on a branch");
@@ -89,7 +90,8 @@ impl Core {
         let said = said.collect::<Vec<_>>().join("; ");
         self.change_plan_of(plan, |core, saved| {
             for (step, comments) in &by_step {
-                take_comments(core, saved, &id, step, comments, now_ms)?;
+                let wants_new_chat = in_new_chats.contains(step);
+                take_comments(core, saved, &id, step, comments, wants_new_chat, now_ms)?;
             }
             begin_correction(saved, &id, by_step.into_keys(), ids);
             anyhow::Ok(())
@@ -153,6 +155,7 @@ fn take_comments(
     id: &BranchId,
     step_id: &StepId,
     comments: &[Comment],
+    wants_new_chat: bool,
     now_ms: u64,
 ) -> Result<()> {
     let letter = format!(
@@ -161,7 +164,8 @@ fn take_comments(
     );
     let expected = saved.plan.branch(id).and_then(|branch| {
         let step = branch.step(step_id)?;
-        Some(core.for_comments(&saved.plan).correction_takes(id, step))
+        let plan = core.for_comments(&saved.plan);
+        Some(plan.again(id, step).tokens(wants_new_chat))
     });
     go_back(saved, id, step_id, letter)?;
     for comment in comments {
@@ -174,6 +178,7 @@ fn take_comments(
             expected: expected.unwrap_or_default(),
             ..Correction::default()
         });
+        correction.wants_new_chat = wants_new_chat;
         correction.comments += comments.len() as u32;
         correction.moved += comments.iter().filter(|it| it.is_moved).count() as u32;
     }

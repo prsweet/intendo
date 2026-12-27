@@ -214,42 +214,69 @@ const CORRECTION: u64 = 20_000;
 const PART_OF_THE_STEP: u64 = 6;
 /// What somebody new takes until they know what they have to.
 const GETTING_IN: u64 = 60_000;
+/// From here on a conversation may be shortened by its CLI in the middle of a correction,
+/// which loses what it is gone on with for. Of 105 that were, none had less than 206k.
+const NEARLY_FULL: u64 = 150_000;
+
+/// How a step can be done again, and about what each way takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Again<'a> {
+    pub same_chat: Result<SameChat<'a>, NoChat>,
+    /// What somebody new takes, who gets the task, the last answer and the changes.
+    pub new_chat: u64,
+}
+
+/// The conversation of whoever did the step the last time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SameChat<'a> {
+    pub conversation: &'a str,
+    pub tokens: u64,
+}
+
+/// Why nobody can go on with the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoChat {
+    /// None is known that this agent could open.
+    Gone,
+    NearlyFull,
+}
+
+impl Again<'_> {
+    pub fn tokens(&self, wants_new_chat: bool) -> u64 {
+        match self.same_chat {
+            Ok(same_chat) if !wants_new_chat => same_chat.tokens,
+            _ => self.new_chat,
+        }
+    }
+}
 
 impl Plan {
-    /// What was used the last time that a step was done, if whoever does it again can go on
-    /// with that conversation, and it takes less than to begin anew.
-    pub fn goes_on_with(&self, branch: &BranchId, step: &Step) -> Option<&Used> {
-        self.correction(branch, step).0
-    }
-
-    /// What it will take, more or less, to do a step again for some comments.
-    pub fn correction_takes(&self, branch: &BranchId, step: &Step) -> u64 {
-        self.correction(branch, step).1
-    }
-
-    fn correction(&self, branch: &BranchId, step: &Step) -> (Option<&Used>, u64) {
+    /// Whoever did the step goes on with it, also where somebody new would take less: they
+    /// know what they read and why they did it that way, and nobody else can be told all of it.
+    pub fn again(&self, branch: &BranchId, step: &Step) -> Again<'_> {
         let work = self.work_of_correction(branch, step);
-        let anew = self.getting_in().saturating_add(work);
         let before = step
             .attempts
             .last()
             .and_then(|attempt| attempt.start)
             .and_then(|start| self.used_in_attempt(branch, step, start));
-        if let Some(before) = before
-            && before
-                .conversation
-                .as_ref()
-                .is_some_and(|id| !id.is_empty())
-            && let Some(context) = before.context
-        {
+        let known = before.and_then(|before| {
+            let conversation = before.conversation.as_deref()?;
+            Some((conversation, before.context?))
+        });
+        let same_chat = match known.filter(|(conversation, _)| !conversation.is_empty()) {
+            None => Err(NoChat::Gone),
+            Some((_, NEARLY_FULL..)) => Err(NoChat::NearlyFull),
             // Assume the first request fills the cache and later ones read from it.
-            let continued =
-                context.saturating_mul(5) / 4 + context.saturating_mul(REQUESTS) / 10 + work;
-            if continued < anew {
-                return (Some(before), continued);
-            }
+            Some((conversation, context)) => Ok(SameChat {
+                conversation,
+                tokens: context * 5 / 4 + context * REQUESTS / 10 + work,
+            }),
+        };
+        Again {
+            same_chat,
+            new_chat: self.getting_in().saturating_add(work),
         }
-        (None, anew)
     }
 
     fn used_in_attempt(&self, branch: &BranchId, step: &Step, start: u64) -> Option<&Used> {

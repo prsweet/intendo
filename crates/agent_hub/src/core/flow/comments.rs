@@ -1,6 +1,8 @@
 //! The user reads what is in a branch and says what has to be different.
 
-use agent_hub_client::{Comment, Correction, Seat, SendComments, Step, Subject};
+use std::collections::BTreeSet;
+
+use agent_hub_client::{Comment, NoChat, Seat, SendComments, Step, Subject};
 
 use super::*;
 
@@ -32,10 +34,28 @@ impl World {
     }
 
     pub(super) fn comments(&mut self, plan: PlanId, comments: Vec<Comment>) -> Result<()> {
+        self.comments_in(plan, comments, BTreeSet::new())
+    }
+
+    /// What goes on in the same chat would take, and what a new one would.
+    fn again(&self, plan: PlanId, step: &str) -> (Result<u64, NoChat>, u64) {
+        let step = self.step_of(plan, step);
+        let plan = self.core.plan(plan).expect("plan");
+        let again = plan.again(&BranchId("pr-1".into()), &step);
+        (again.same_chat.map(|it| it.tokens), again.new_chat)
+    }
+
+    fn comments_in(
+        &mut self,
+        plan: PlanId,
+        comments: Vec<Comment>,
+        in_new_chats: BTreeSet<StepId>,
+    ) -> Result<()> {
         let sent = SendComments {
             plan,
             branch: BranchId("pr-1".into()),
             comments,
+            in_new_chats,
         };
         self.core
             .send_comments(&Caller::Editor, sent, self.now_ms)?;
@@ -395,6 +415,7 @@ impl World {
             plan,
             branch: BranchId("pr-1".into()),
             comments: vec![comment("icons", "Blue")],
+            in_new_chats: BTreeSet::new(),
         };
         self.core
             .send_comments(&Caller::Editor, request, self.now_ms)
@@ -494,66 +515,108 @@ fn a_retry_only_sends_unseen_comments_even_after_restarting_or_merging() {
 }
 
 #[test]
-fn only_a_cheaper_conversation_goes_on() {
-    for (context, goes_on) in [(20_000, true), (40_000, false), (300_000, false)] {
+fn whoever_did_the_work_goes_on_with_it_until_the_conversation_is_nearly_full() {
+    for (context, same_chat) in [
+        (20_000, Ok(61_000)),
+        // Somebody new would take less, and know less.
+        (149_000, Ok(325_450)),
+        (150_000, Err(NoChat::NearlyFull)),
+    ] {
         let mut world = World::new();
         world.uses.output = 1_000;
         world.context = context;
         let plan = ready(&mut world);
-        let icons = world.step_of(plan, "icons");
-        let start = icons.attempts[0].start.expect("a start");
-        let before = goes_on.then(|| format!("chat {start}"));
-        let takes = |world: &World| {
-            let icons = world.step_of(plan, "icons");
-            let plan = world.core.plan(plan).expect("plan");
-            plan.correction_takes(&BranchId("pr-1".into()), &icons)
-        };
-        assert_eq!(takes(&world), if goes_on { 61_000 } else { 80_000 });
+        let start = world.step_of(plan, "icons").attempts[0].start;
+        let start = start.expect("a start");
+        assert_eq!(world.again(plan, "icons"), (same_chat, 80_000));
 
         world
             .comments(plan, vec![comment("icons", "Smaller")])
             .expect("comments");
         let (_, launch) = world.launches.last().expect("a start");
         let goes_on_with = launch.goes_on_with.as_ref();
-        assert_eq!(goes_on_with.map(|it| it.conversation.clone()), before);
+        assert_eq!(
+            goes_on_with.map(|it| it.conversation.clone()),
+            same_chat.is_ok().then(|| format!("chat {start}"))
+        );
         let message = world.message_of("pr-1-icons");
         assert!(message.contains("Smaller"), "{message}");
         // Whoever still has it in the conversation is not told again.
         for known in ["The task of the step was", "What was said last time"] {
-            assert_eq!(message.contains(known), !goes_on, "{message}");
+            assert_eq!(message.contains(known), same_chat.is_err(), "{message}");
         }
         world.finish("pr-1-icons", "Smaller", None).expect("it");
         world.replace_hub();
         // It took 5,000, so somebody new needs less to get in than the 60,000 expected.
-        assert_eq!(takes(&world), if goes_on { 61_000 } else { 50_000 });
+        let new_chat = if same_chat.is_ok() { 80_000 } else { 50_000 };
+        assert_eq!(world.again(plan, "icons").1, new_chat);
     }
 }
 
 #[test]
-fn a_small_correction_elsewhere_does_not_make_a_large_one_begin_anew() {
+fn the_user_can_have_somebody_new_for_one_correction() {
     let mut world = World::new();
     world.uses.output = 1_000;
-    world.context = 10_000;
+    world.context = 100_000;
     let plan = ready(&mut world);
-    let icons = world.step_of(plan, "icons");
-    let mut plan = world.core.plan(plan).expect("plan").clone();
-    let first = icons.attempts[0].start.expect("a start");
-    for used in &mut plan.used {
-        if used.start == first {
-            used.spent.output = 288_000;
-        }
-    }
-    let pr = BranchId("pr-1".into());
-    assert_eq!(plan.correction_takes(&pr, &icons), 260_500);
-    let mut steps = plan.branches[0].steps.iter_mut();
-    let runner = steps.find(|step| step.draft.id == StepId("runner".into()));
-    let runner = runner.expect("a step");
-    runner.attempts[0].correction = Some(Correction {
-        began_anew: true,
-        ..Correction::default()
+    let icons = StepId("icons".into());
+    world
+        .comments_in(
+            plan,
+            vec![comment("icons", "Smaller"), comment("runner", "Faster")],
+            BTreeSet::from([icons]),
+        )
+        .expect("comments");
+    let goes_on = |world: &World, name: &str| {
+        let launches = world.launches.iter().rev();
+        let mut its = launches.filter(|(_, it)| it.name.as_deref() == Some(name));
+        its.next().expect("a start").1.goes_on_with.is_some()
+    };
+    assert!(!goes_on(&world, "pr-1-icons"));
+    world.finish("pr-1-icons", "Smaller", None).expect("it");
+    assert!(goes_on(&world, "pr-1-runner"));
+    world.finish("pr-1-runner", "Faster", None).expect("it");
+    let correction = |world: &World, step: &str| {
+        let correction = world.step_of(plan, step).attempts[1].correction;
+        let correction = correction.expect("a correction");
+        (correction.began_anew, correction.expected)
+    };
+    assert_eq!(correction(&world, "icons"), (true, 80_000));
+    assert_eq!(correction(&world, "runner"), (false, 225_000));
+
+    // It was for that one time.
+    world
+        .comments(plan, vec![comment("icons", "Smaller still")])
+        .expect("comments");
+    assert!(goes_on(&world, "pr-1-icons"));
+}
+
+#[test]
+fn what_a_conversation_used_before_is_not_counted_again() {
+    let (mut world, plan) = super::sentences::approved(false, vec![writes("icons", None)]);
+    world.uses.output = 1_000;
+    world.context = 10_000;
+    // Heard while it is at work, so it belongs to the same attempt.
+    world
+        .comments(plan, vec![comment("icons", "Make it blue")])
+        .expect("comments");
+    world.now_ms += 60_000;
+    world.finish("pr-1-icons", "Blue", None).expect("it");
+    world.now_ms += 60_000;
+    let note = "Too dark".to_owned();
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::SendBack { note })
+        .expect("back");
+    let (_, launch) = world.launches.last().expect("a start");
+    assert!(launch.goes_on_with.is_some());
+    world.finish("pr-1-icons", "Lighter", None).expect("it");
+    let attempts = world.step_of(plan, "icons").attempts;
+    let since = attempts.iter().map(|attempt| {
+        let mut read = world.uses_read.iter().rev();
+        let read = read.find(|(start, _)| Some(*start) == attempt.start);
+        read.expect("it was read").1
     });
-    assert!(plan.goes_on_with(&pr, &icons).is_some());
-    assert_eq!(plan.correction_takes(&pr, &icons), 260_500);
+    assert_eq!(since.collect::<Vec<_>>(), [0, attempts[0].done_ms]);
 }
 
 #[test]
@@ -588,10 +651,8 @@ fn a_correction_of_a_large_step_is_expected_to_take_more() {
         for used in &mut plan.used {
             used.spent.output = output;
         }
-        assert_eq!(
-            plan.correction_takes(&BranchId("pr-1".into()), &icons),
-            takes
-        );
+        let again = plan.again(&BranchId("pr-1".into()), &icons);
+        assert_eq!(again.new_chat, takes);
     }
 }
 
@@ -623,8 +684,11 @@ fn a_different_cli_begins_anew_in_the_panel_and_in_the_folder() {
     let shown = shown.plans.iter().find(|it| it.id == plan).expect("plan");
     let branch = &shown.branches[0];
     let icons = branch.step(&StepId("icons".into())).expect("icons");
-    assert_eq!(shown.goes_on_with(&branch.id, icons), None);
-    assert_eq!(shown.correction_takes(&branch.id, icons), 80_000);
+    let again = shown.again(&branch.id, icons);
+    assert_eq!(
+        (again.same_chat, again.new_chat),
+        (Err(NoChat::Gone), 80_000)
+    );
     world
         .comments(plan, vec![comment("icons", "Smaller")])
         .expect("comment");
@@ -690,6 +754,7 @@ fn what_nobody_could_do_anything_about_is_refused() {
         plan,
         branch: BranchId("pr-1".into()),
         comments: vec![comment("icons", "x")],
+        in_new_chats: BTreeSet::new(),
     };
     let agent = Caller::Agent(USER_AGENT.into());
     let refused = world.core.send_comments(&agent, sent, world.now_ms);

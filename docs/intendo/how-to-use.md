@@ -67,6 +67,8 @@ There is no download yet, so build it:
    gets the text and a picture of it. If the code has changed since the program was started, that is said above it.
 4. The list on the right says who gets what. **Show what they get** shows the exact words. Then press **Send**. What
    you sent stays in the list with how far it is, until it is done and you send something else.
+5. The agent goes on in the chat that did the work, as it knows what it read and why. Press **Same chat** in that list
+   for a new one, which is often cheaper and knows only the task, the last answer and the changes. Both say what they take.
 
 You don't have to send small things: change the file yourself and save it. It becomes part of the branch, and the checks run again.
 A new file does too, once you have saved it.

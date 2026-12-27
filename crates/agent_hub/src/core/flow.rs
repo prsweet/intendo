@@ -68,6 +68,8 @@ struct World {
     uses: Spent,
     /// How large its conversation is by then.
     context: u64,
+    /// By which start, and what was used from when on.
+    uses_read: Vec<(u64, u64)>,
     /// Until when the subscription turns out to be used up once an agent has stopped.
     limit_found: Option<u64>,
     /// Whether Herdr knows already what an agent is when it stops.
@@ -192,6 +194,7 @@ impl World {
             stopped: Vec::new(),
             uses: Spent::default(),
             context: 200_000,
+            uses_read: Vec::new(),
             limit_found: None,
             shows_its_program: true,
         }
@@ -266,7 +269,8 @@ impl World {
                 self.core.screen_read(&address, SCREEN.into(), now_ms);
             }
             Effect::ReadScreen(address) => self.core.screen_read(&address, SCREEN.into(), now_ms),
-            Effect::ReadUse { start, .. } => {
+            Effect::ReadUse { start, since_ms } => {
+                self.uses_read.push((start.start.0, since_ms));
                 let usage = Usage {
                     spent: self.uses,
                     conversation: Some(format!("chat {}", start.start.0)),

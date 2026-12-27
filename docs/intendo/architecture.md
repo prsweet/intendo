@@ -158,8 +158,10 @@ only told.
 - If that finds nobody, it is whoever changed the file, or else whoever wrote last. `AuthorReason` says which, so the
   user sees when it is a guess, and can choose somebody else. For a picture whose words nobody in the branch wrote, the
   user has to choose, unless only one agent has written anything there.
-- `Plan::goes_on_with` decides whether the agent goes on with its conversation, which is cheap only while it is short, or
-  begins anew with the comments and its own change. The user sees which, and about what it takes.
+- Whoever did a step goes on with it in the same conversation, also where somebody new would take fewer tokens
+  (`Plan::again`): only they know what they read and why they did it that way. Somebody new begins if that conversation is
+  gone, belongs to another CLI or is nearly full, or if the user chooses it for a comment. The user sees what both take.
+- What a conversation used is counted from the end of the attempt before, as it holds the earlier ones too.
 - Each time is a `Correction` with what was expected, what it used, how long it took, and how many comments the user had
   given to somebody else. That is all there is to measure by. There are no events.
 - Work goes on after it was handed in when a comment came late, a check failed or a review wants changes. What was said

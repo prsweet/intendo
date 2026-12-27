@@ -109,15 +109,17 @@ impl Core {
         self.appoint(appointment, now_ms);
     }
 
-    /// What whoever does a step again goes on with, if that costs less than to begin anew.
+    /// What whoever does a step again goes on with. See [`Plan::again`].
     fn conversation_for(&self, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<Continued> {
-        step.attempts.last()?;
+        let (_, record) = saved.step(id, &step.draft.id)?;
+        if record.correction.is_some_and(|it| it.wants_new_chat) {
+            return None;
+        }
         let plan = self.for_comments(&saved.plan);
-        let conversation = plan.goes_on_with(id, step)?.conversation.clone()?;
-        let message = new_in(saved, id, step)?;
+        let same_chat = plan.again(id, step).same_chat.ok()?;
         Some(Continued {
-            conversation,
-            message,
+            conversation: same_chat.conversation.to_owned(),
+            message: new_in(saved, id, step)?,
         })
     }
 

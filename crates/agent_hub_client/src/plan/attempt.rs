@@ -30,6 +30,9 @@ pub struct Correction {
     /// Only a confirmed fresh start predicts the cost of another one.
     #[serde(default)]
     pub began_anew: bool,
+    /// See [`SendComments::in_new_chats`].
+    #[serde(default)]
+    pub wants_new_chat: bool,
     pub comments: u32,
     /// How many of them the user gave to somebody else than Intendo would have.
     pub moved: u32,

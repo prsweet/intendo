@@ -1,6 +1,7 @@
 //! What the user has to say about work that is in a branch, line by line. It goes straight
 //! to whoever did it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,9 @@ pub struct SendComments {
     pub plan: PlanId,
     pub branch: BranchId,
     pub comments: Vec<Comment>,
+    /// The steps that the user wants somebody new for, though whoever did them could go on.
+    #[serde(default)]
+    pub in_new_chats: BTreeSet<StepId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
