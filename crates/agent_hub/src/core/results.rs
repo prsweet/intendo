@@ -7,6 +7,7 @@ use agent_worktrees::{BroughtIn, Changed};
 
 use super::handover::{check_failed, fail_step, set_stage};
 use super::judging::{has_copied, outdated_tests};
+use super::past::What;
 use super::records::{
     Handover, Leftover, LeftoverStep, Needs, SAY_WHAT_IS_NEW, SavedPlan, Stage, reviews_of,
 };
@@ -51,8 +52,8 @@ impl Core {
             (Job::CopyProject { .. }, Some(step)) => {
                 has_copied(saved, id, step, None, None, result);
             }
-            (Job::TryMerge { .. }, _) => self.has_tried(saved, id, result),
-            (Job::Merge { .. }, _) => self.has_merged(saved, id, result),
+            (Job::TryMerge { .. }, _) => self.has_tried(saved, id, result, now_ms),
+            (Job::Merge { .. }, _) => self.has_merged(saved, id, result, now_ms),
             (Job::Push { .. }, _) => self.has_pushed(saved, ticket, id, result),
             (Job::RemoveStep { .. } | Job::RemoveCopy { .. } | Job::RemoveBranch { .. }, step) => {
                 match result {
@@ -264,8 +265,9 @@ fn has_handled(
             in_branch,
             started_from,
         }) => {
+            let revision = commit.clone().or(unchanged);
             if let Some(screen) = &mut handover.screen {
-                screen.commit = commit.clone().or(unchanged);
+                screen.commit = revision.clone();
                 screen.done_ms = now_ms;
             }
             let is_new = commit.is_some();
@@ -276,6 +278,11 @@ fn has_handled(
                 correction: None,
             };
             accepted(saved, id, step_id, handover, attempt, changed);
+            let passed = saved.record(id).and_then(|record| record.passed.clone());
+            if let Some((check, commit)) = passed.zip(revision) {
+                let what = What::Passed { check, commit };
+                saved.keep(now_ms, Some(id), Some(step_id), what);
+            }
             if let Some((branch, record)) = saved.branch_mut(id) {
                 if is_new {
                     record.changed = in_branch;

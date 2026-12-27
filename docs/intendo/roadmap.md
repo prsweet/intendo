@@ -85,29 +85,40 @@ top of that. Almost half of the job is carrying what was read before through 25 
 
 ## Tried and not built
 
-- **A map of the code** as a tool: a function, who calls it and its tests. Offered on that job, it was not called once, and
-  the agent read whole files as before.
 - **Telling agents to read less.** 437,421 tokens until the first change with those sentences, and 437,499 without.
-- **Memory that notices when it is wrong.** All ten facts that agents have remembered so far were looked at: two are partly
-  old, two can't be checked, and none is useless. That is not worth a mechanism. The next ten are looked at in the same
-  way.
+- **More of `look`.** Ten runs in pairs, with and without it, are prepared and not started. Until somebody wants to know,
+  it stays as it is.
 
-## Next, in this order
+## Next: any AI that comes to a project knows it already
 
-One goal at a time. Each has a picture or a trial before it is built, and it is done when the user has used it.
+Decided by the user on 27 December 2026: without this, Intendo is Zed with agents next to it. An AI in any CLI can find out
+what happened in the project, and Intendo can show why it believes that. One part at a time, and each is done when the user has
+used it.
 
-1. **Is `look` worth its tokens?** Ten runs of a job where the look matters, in pairs with and without it. It is, if in at
-   least two of them the agent finds a fault on its own screen, and if clean work comes out at least twice more
-   often for less than 100k tokens each. If not, it stays as it is, and no more is built on it.
-2. **An open door.** Every chat in every CLI can get Intendo's tools once the user has said yes, and becomes the project
-   manager with `lead_project`. Then the rule that no settings of a CLI are changed is another one: one entry, only
-   after a yes, removed with one click. The command for that is there (`intendo-agents connect`), and no screen offers it.
-   With it alone, two chats outside a plan can ask each other and get the whole answer.
+1. **Connect and history**, as one piece, since a door to an empty room is of little use.
+   - *Connect:* every chat in every CLI, also an old one, can get Intendo's tools and lead the project. One entry in the settings
+     of that CLI, only after the user has pressed **Connect**, and removed with one click. A chat that the user brought along
+     is never closed when somebody else takes the lead. Two chats can ask each other and get the whole answer.
+   - *History:* one tool for every AI, and "Why this line?" in the editor. Which job, what the user wanted, what the agent said,
+     which check passed on which commit. It comes from git and from the plans, without a model, and says so when something is
+     not known. It goes by what is in the code, as work of a plan that was cancelled can be there too.
+   - Tried by hand with twelve questions on a real project: nine answers were right, three found the right job and left out the
+     reason, none was wrong. That was 80% less to read than what git prints, and 40% less than for somebody who knows when to
+     stop. It is one project, and the questions were written by whoever wrote the answers.
+   - What was missing for it is kept from now on: the words of the user, and the commit that a check passed on.
+2. **Facts that Intendo knows by itself:** the checks that work, what the user decided, what each part of the project is. They are
+   renewed when a chat connects, a step begins, a check has passed or a branch is merged. That agents had remembered only ten
+   facts in ten plans says how little is collected, and not that it is worth nothing.
+3. **An index, given at the start of a step** as a short page about the code that it needs. A map as a *tool* was offered once on
+   the real job, and the agent never called it. Whether it helps when it is there from the beginning was not tried, and is
+   tried first.
+
+The screens of the first part wait for the new design of the AI window.
 
 ## Later
 
-- **What happens, as events**, and routines that start by them. Taken out of the four above once several of them need the
-  same, not built ahead of them.
+- **Events, and routines that users can set.** Taken out of the parts above once several of them need the same, not built
+  ahead of them.
 - **Any CLI in real plans.** OpenCode and Codex are done. Antigravity in a whole plan, then Copilot, which takes
   tools for one start, and Grok if it does too.
 - **Small and large jobs.** An even shorter way for small jobs, and managers below managers for very large ones.

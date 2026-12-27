@@ -8,6 +8,7 @@ use agent_hub_client::{
     Branch, BranchId, BranchPlace, BranchState, Merging, Refusal, StepId, StepKind,
 };
 
+use super::past::What;
 use super::records::{Leftover, SavedPlan, is_done};
 use super::run::names_of;
 use super::{Core, Done, Effect, Job, Merge, Trial};
@@ -110,10 +111,11 @@ impl Core {
         saved: &mut SavedPlan,
         id: &BranchId,
         result: Result<Done, String>,
+        now_ms: u64,
     ) {
         match result {
             Ok(Done::Tried(Trial::NothingNew)) => {
-                self.has_merged(saved, id, Ok(Done::Merged(Merge::Done(None))));
+                self.has_merged(saved, id, Ok(Done::Merged(Merge::Done(None))), now_ms);
             }
             Ok(Done::Tried(Trial::Passed { onto, work })) => {
                 set_merging(
@@ -147,9 +149,11 @@ impl Core {
         saved: &mut SavedPlan,
         id: &BranchId,
         result: Result<Done, String>,
+        now_ms: u64,
     ) {
         match result {
             Ok(Done::Merged(Merge::Done(commit))) => {
+                keep_merge(saved, id, commit.clone(), now_ms);
                 let place = saved
                     .plan
                     .branch(id)
@@ -202,6 +206,35 @@ impl Core {
         let refusal = Refusal { reason, printed };
         set_merging(saved, id, Some(Merging::Refused(refusal)));
     }
+}
+
+/// Git merges only what the checks ran on, so what they said holds for this commit too.
+fn keep_merge(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>, now_ms: u64) {
+    let Some(branch) = saved.plan.branch(id) else {
+        return;
+    };
+    let is_tried = matches!(
+        branch.merging(),
+        Some(Merging::Joining {
+            onto: Some(_),
+            work: Some(_)
+        })
+    );
+    let checks = match is_tried {
+        true => checks_of(branch),
+        false => Vec::new(),
+    };
+    let is_checked = !checks.is_empty() && commit.is_some();
+    if let Some(commit) = &commit {
+        for check in checks {
+            let what = What::Passed {
+                check: check.command,
+                commit: commit.clone(),
+            };
+            saved.keep(now_ms, Some(id), Some(&check.step), what);
+        }
+    }
+    saved.keep(now_ms, Some(id), None, What::Merged { commit, is_checked });
 }
 
 /// The branch is in the project, or there is nothing to merge. Nothing of it is needed

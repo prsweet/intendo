@@ -24,6 +24,7 @@ mod handover;
 mod judging;
 mod merging;
 mod news;
+mod past;
 mod permissions;
 mod recall;
 mod records;

@@ -148,6 +148,10 @@ only told.
   given to somebody else. That is all there is to measure by. There are no events.
 - Work goes on after it was handed in when a comment came late, a check failed or a review wants changes. What was said
   about it before is kept (`Talk::said`), as others read nothing but the answer.
+- What the user said and decided, and which check passed on which commit, stays with the plan for good (`core/past.rs`).
+  Only what was typed in Intendo counts as said by the user. A manager who writes "the user wants" is not quoted there as
+  the user, and what the user typed into the terminal of an agent is not known to the hub. A merge says that it was checked
+  only if git merged exactly what the checks ran on.
 - What the user edited in the folder is committed as theirs before anybody goes on (`keep_edits`), and the checks run
   again before a merge.
 

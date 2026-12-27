@@ -24,6 +24,7 @@ mod choosing;
 mod comments;
 mod judging;
 mod merging;
+mod past;
 mod races;
 mod real;
 mod refusals;

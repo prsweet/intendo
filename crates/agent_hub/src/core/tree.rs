@@ -9,6 +9,7 @@ use agent_hub_client::{
 use anyhow::{Context as _, Result, bail};
 
 use super::merging::{first_phase, leave, set_merging};
+use super::past::What;
 use super::records::{Leftover, LeftoverStep, SavedPlan};
 use super::returns::send_branch_back;
 use super::{Answer, Caller, Core, Effect, Job, Ticket};
@@ -195,6 +196,7 @@ impl Core {
         }
         let DecidePlan { id, decision } = decide;
         let plan = self.plan(id)?.clone();
+        let kept = What::decided(&decision, plan.change.is_some());
         if plan.change.is_some() {
             let is_discarded = decision == Decision::Cancel;
             self.decide_change(&plan, decision)?;
@@ -202,6 +204,7 @@ impl Core {
                 let sentence = format!("The user discarded the change to plan {id}.");
                 self.user_did(&plan.project, sentence);
             }
+            self.change_plan_of(id, |_, saved| saved.keep(now_ms, None, None, kept));
             self.advance(now_ms);
             return Ok(self.plan(id)?.clone());
         }
@@ -267,6 +270,7 @@ impl Core {
                 self.user_did(&plan.project, news);
             }
         }
+        self.change_plan_of(id, |_, saved| saved.keep(now_ms, None, None, kept));
         self.advance(now_ms);
         Ok(self.plan(id)?.clone())
     }
@@ -360,6 +364,7 @@ impl Core {
                 self.change_plan_of(plan, |_, saved| send(saved))
                     .context("that plan is gone")??;
                 if *caller == Caller::Editor {
+                    self.keep_of(plan, &branch, What::said(&note), now_ms);
                     let sentence = format!("The user sent `{branch}` back: {note}");
                     self.user_did(&project_plan_id, sentence);
                 }
@@ -375,12 +380,14 @@ impl Core {
                 self.change_plan_of(plan, |_, saved| {
                     leave(saved, &branch, |summary| BranchState::Finished { summary });
                 });
+                self.keep_of(plan, &branch, What::Closed, now_ms);
                 let sentence = format!("The user has read `{branch}` and closed it.");
                 self.user_did(&project_plan_id, sentence);
                 self.answer_now(plan)?
             }
             BranchDecision::Drop => {
                 self.change_plan_of(plan, |core, saved| core.drop_branch(saved, &branch));
+                self.keep_of(plan, &branch, What::Dropped, now_ms);
                 let sentence = format!("The user discarded `{branch}`.");
                 self.user_did(&project_plan_id, sentence);
                 self.answer_now(plan)?
@@ -388,6 +395,12 @@ impl Core {
         };
         self.advance(now_ms);
         Ok(ticket)
+    }
+
+    fn keep_of(&mut self, plan: PlanId, branch: &BranchId, what: What, now_ms: u64) {
+        self.change_plan_of(plan, |_, saved| {
+            saved.keep(now_ms, Some(branch), None, what);
+        });
     }
 
     fn answer_now(&mut self, plan: PlanId) -> Result<Ticket> {

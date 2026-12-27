@@ -7,6 +7,7 @@ use agent_hub_client::{
 use anyhow::{Context as _, Result, bail};
 
 use super::judging::settled;
+use super::past::What;
 use super::records::{Handover, Needs, SavedPlan, Stage, is_done, reviewed_by, reviews_of};
 use super::returns::go_back;
 use super::{Caller, Core};
@@ -59,16 +60,24 @@ impl Core {
             }
         };
         let who = self.sender(caller)?;
+        let kept = match &decision {
+            StepDecision::Accept => What::Accepted,
+            StepDecision::SendBack { note } => What::said(note),
+        };
         self.change_plan_of(plan, |core, saved| {
             if saved.plan.branch(&branch).is_some_and(Branch::is_merging) {
                 bail!("{branch} is being merged");
             }
             match decision {
-                StepDecision::Accept => core.accept_step(saved, &branch, &step),
+                StepDecision::Accept => core.accept_step(saved, &branch, &step)?,
                 StepDecision::SendBack { note } => {
-                    send_step_back(saved, &branch, &step, &who, note.trim())
+                    send_step_back(saved, &branch, &step, &who, note.trim())?;
                 }
             }
+            if *caller == Caller::Editor {
+                saved.keep(now_ms, Some(&branch), Some(&step), kept);
+            }
+            Ok(())
         })
         .context("that plan is gone")??;
         if *caller == Caller::Editor {

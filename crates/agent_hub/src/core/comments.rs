@@ -10,6 +10,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
+use super::past::What;
 use super::records::{BranchRecord, SavedPlan, is_done};
 use super::returns::go_back;
 use super::{Caller, Core};
@@ -163,6 +164,9 @@ fn take_comments(
         Some(core.for_comments(&saved.plan).correction_takes(id, step))
     });
     go_back(saved, id, step_id, letter)?;
+    for comment in comments {
+        saved.keep(now_ms, Some(id), Some(step_id), What::comment(comment));
+    }
     if let Some((step, record)) = saved.step_mut(id, step_id) {
         step.returned = 0;
         let correction = record.correction.get_or_insert(Correction {

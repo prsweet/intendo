@@ -96,6 +96,19 @@ pub fn comments_in_words<'a>(comments: impl IntoIterator<Item = &'a Comment>) ->
 }
 
 impl Subject {
+    /// Where to look, in a few words.
+    pub fn place(&self) -> String {
+        match self {
+            Self::Lines {
+                file, first, last, ..
+            } if first == last => format!("{}:{first}", file.display()),
+            Self::Lines {
+                file, first, last, ..
+            } => format!("{}:{first}-{last}", file.display()),
+            Self::Screen { command, .. } => format!("the screen of `{command}`"),
+        }
+    }
+
     fn in_words(&self) -> String {
         match self {
             Self::Lines {

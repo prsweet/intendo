@@ -171,7 +171,8 @@ impl Core {
             .collect::<Vec<_>>();
         for plan in plans {
             self.change_plan_of(plan, |_, saved| {
-                saved.plan.by = party.clone();
+                let former = std::mem::replace(&mut saved.plan.by, party.clone());
+                saved.first_by.get_or_insert(former);
                 saved.ask_again_above();
             });
         }

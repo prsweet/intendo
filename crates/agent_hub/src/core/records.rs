@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Branch, BranchId, BranchPlace, Correction, Plan, PlanId, PlanState, Seat, Step, StepId,
+    Branch, BranchId, BranchPlace, Correction, Party, Plan, PlanId, PlanState, Seat, Step, StepId,
     StepKind, StepState,
 };
 use agent_worktrees::{Changed, StepPlace};
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Job;
 use super::comments::Corrected;
+use super::past::Moment;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPlan {
@@ -30,6 +31,11 @@ pub struct SavedPlan {
     /// See [`TryOut`](agent_hub_client::TryOut). The user never sees it as a plan.
     #[serde(default)]
     pub(super) is_try_out: bool,
+    #[serde(default)]
+    pub(super) past: Vec<Moment>,
+    /// Who proposed it, once somebody else has taken that place in [`Plan::by`].
+    #[serde(default)]
+    pub(super) first_by: Option<Party>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +322,8 @@ impl SavedPlan {
             letters: Vec::new(),
             leftovers: Vec::new(),
             is_try_out: false,
+            past: Vec::new(),
+            first_by: None,
         };
         saved.match_records();
         saved

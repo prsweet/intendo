@@ -115,7 +115,9 @@ All of this is plain text that the user can read and edit, in `~/.intendo`, and 
 - **Nobody installs Herdr**, Node or anything else for this. If it is needed, it ships
   inside.
 - None of the user's settings of any command line agent are changed. What an agent needs is
-  given to it for that one session.
+  given to it for that one session. The one exception is a chat that the user started without
+  Intendo: once the user presses **Connect** for a command line agent, Intendo adds one entry for
+  its tools there, and nothing else. One click removes it.
 - Agents outlive the window. Closing the app never stops work; stopping an agent is always
   a choice of its own.
 - Work that is not saved is never deleted.
