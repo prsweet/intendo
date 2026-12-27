@@ -91,6 +91,9 @@ pub struct Hub {
     inputs: mpsc::Sender<Input>,
     clients: HashMap<ClientId, Client>,
     waits: Vec<Wait>,
+    /// Of agents that are just being told something. Whether they have read it decides
+    /// what the answer is, and Herdr says so in a moment.
+    held: Vec<(ClientId, Message)>,
     /// The calls that the core answers later.
     awaited: HashMap<Ticket, (ClientId, u64)>,
     repositories: Repositories,
@@ -127,6 +130,7 @@ impl Hub {
             inputs,
             clients: HashMap::new(),
             waits: Vec::new(),
+            held: Vec::new(),
             awaited: HashMap::new(),
             repositories: Repositories::new(agent_files::Home::find()?),
             stops: HashMap::new(),
@@ -203,7 +207,12 @@ impl Hub {
             Input::Client(client, event) => self.handle_client(client, event, now_ms),
             Input::Files(project, files) => self.core.set_files(project, files),
             Input::Overlaps(project, overlaps) => self.core.set_overlaps(project, overlaps),
-            Input::Sent(address, sent) => self.core.sent(&address, sent, now_ms),
+            Input::Sent(address, sent) => {
+                self.core.sent(&address, sent, now_ms);
+                for (client, message) in std::mem::take(&mut self.held) {
+                    self.take_call(client, message, now_ms);
+                }
+            }
             Input::Launched(ticket, launched) => self.core.launched(ticket, launched, now_ms),
             Input::Done(ticket, result) => {
                 self.stops.remove(&ticket);
@@ -277,29 +286,39 @@ impl Hub {
                 };
                 self.clients.insert(id, client);
             }
-            ClientEvent::Called(message) => {
-                let call = message.id;
-                let answer = self.call(id, message, now_ms);
-                // Whatever a client is told must be saved by then.
-                if let Err(error) = self.flush_effects() {
-                    self.is_over = true;
-                    return self.reply(id, call, Err(error));
-                }
-                let reply = match answer {
-                    Ok(Answer::Now(reply)) => Ok(reply),
-                    Ok(Answer::Later) => return,
-                    Err(error) => Err(error),
-                };
-                self.reply(id, call, reply);
-            }
+            ClientEvent::Called(message) => self.take_call(id, message, now_ms),
             ClientEvent::Disconnected => {
                 self.waits.retain(|wait| wait.client != id);
+                self.held.retain(|(client, _)| *client != id);
                 let client = self.clients.remove(&id);
                 if let Some(Caller::Agent(address)) = client.and_then(|client| client.caller) {
                     self.core.tools_disconnected(&address, now_ms);
                 }
             }
         }
+    }
+
+    fn take_call(&mut self, id: ClientId, message: Message, now_ms: u64) {
+        let client = self.clients.get(&id);
+        let caller = client.and_then(|client| client.caller.as_ref());
+        if message.method == Finish::METHOD
+            && caller.is_some_and(|caller| self.core.is_being_told(caller))
+        {
+            return self.held.push((id, message));
+        }
+        let call = message.id;
+        let answer = self.call(id, message, now_ms);
+        // Whatever a client is told must be saved by then.
+        if let Err(error) = self.flush_effects() {
+            self.is_over = true;
+            return self.reply(id, call, Err(error));
+        }
+        let reply = match answer {
+            Ok(Answer::Now(reply)) => Ok(reply),
+            Ok(Answer::Later) => return,
+            Err(error) => Err(error),
+        };
+        self.reply(id, call, reply);
     }
 
     fn reply(&self, client: ClientId, call: u64, reply: Result<Value>) {

@@ -9,7 +9,7 @@ use agent_hub_client::{Outcome, RequestId};
 use super::news::Told;
 use super::records::plan_of;
 use super::terminals::{Activity, Delivered, Terminal};
-use super::{Core, Effect, Sent};
+use super::{Caller, Core, Effect, Sent};
 
 /// How long an agent that stopped may take to go on by itself, for example
 /// because an answer it waited for arrives.
@@ -252,6 +252,15 @@ impl Core {
 
 /// What became of the effects.
 impl Core {
+    /// Whether something is on its way into this agent, and nobody knows yet if it arrived.
+    pub fn is_being_told(&self, caller: &Caller) -> bool {
+        let Caller::Agent(address) = caller else {
+            return false;
+        };
+        let terminal = self.terminals.get(address);
+        terminal.is_some_and(|terminal| terminal.sending.is_some())
+    }
+
     pub fn sent(&mut self, address: &str, sent: Sent, now_ms: u64) {
         let Some(terminal) = self.terminals.get_mut(address) else {
             return;
