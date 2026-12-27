@@ -113,9 +113,17 @@ used it.
 2. **Facts that Intendo knows by itself:** the checks that work, what the user decided, what each part of the project is. They are
    renewed when a chat connects, a step begins, a check has passed or a branch is merged. That agents had remembered only ten
    facts in ten plans says how little is collected, and not that it is worth nothing.
+   - *Built:* what the user decided, kept with the day and their words and told to every chat. And the commands that finished
+     work was checked with. In ten plans of a real project 18 checks were almost all different, but one command was in 15.
+   - *Before it,* six new chats were asked who had decided how a text is written. All of them found the text, one of the six
+     found out that it was the user, and they needed 4 to 10 calls. The same question is asked again with it.
+   - *Open:* what each part of the project is.
 3. **An index, given at the start of a step** as a short page about the code that it needs. A map as a *tool* was offered once on
    the real job, and the agent never called it. Whether it helps when it is there from the beginning was not tried, and is
    tried first.
+
+The first part was tried with a real chat: connected, asked to lead, a plan, the work of another agent, merged. With OpenCode
+as it normally runs, behind a service of its own, it got as far as the approved plan, as its free messages were used up.
 
 The screens of the first part wait for the new design of the AI window.
 
