@@ -122,11 +122,12 @@ used it.
    in the project that it was measured on, it would not have saved one request.
    - Eight finished steps and eleven plans of a project with 74 files. The pages were made by rules from the commit that the
      step began with, and only then compared with what the agent had really read.
-   - Nobody was searching. The writers made 1 to 5 requests before the first edit and had the files after the first one, as
-     the plan names 2 to 13 of them. Before the eleven plans there was no request that only searched.
+   - The writers made 1 to 5 requests before the first edit, 22 together. Eight of these only searched, but for lines, values
+     and how something is used, which no page of files has. The plan had named 2 to 13 files to them. Before the eleven plans
+     no request only searched.
    - What costs is reading large files whole. In the largest step that was 250,000 characters before the first edit.
-   - It says nothing about a project with thousands of files, or about a chat that nobody gives a plan to. If one of the two
-     turns out to search a lot, the same measurement is made there before anything is built.
+   - All eleven plans are from one long chat that knew the project. So it says little about a chat that is new, and nothing about
+     a project with thousands of files. If one of them turns out to search a lot, the same is measured there first.
 
 The first part was tried with a real chat: connected, asked to lead, a plan, the work of another agent, merged. With OpenCode
 as it normally runs, behind a service of its own, it got as far as the approved plan, as its free messages were used up.
