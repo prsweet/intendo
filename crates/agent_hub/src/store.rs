@@ -10,6 +10,8 @@ use sqlez::connection::Connection;
 
 use crate::core::{Effect, SavedHub, SavedPlan, SavedRequest};
 
+mod screens;
+
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE requests (id INTEGER PRIMARY KEY, record TEXT NOT NULL) STRICT;",
     "CREATE TABLE plans (id INTEGER PRIMARY KEY, record TEXT NOT NULL) STRICT;",
@@ -20,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Store {
     connection: Connection,
+    pub screens: screens::Screens,
 }
 
 impl Store {
@@ -35,7 +38,10 @@ impl Store {
         connection
             .migrate("agent_hub", MIGRATIONS, &mut |_, _, _| false)
             .context("preparing the hub's database")?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            screens: screens::Screens::beside(path),
+        })
     }
 
     pub fn plans(&self) -> Result<Vec<SavedPlan>> {
@@ -50,6 +56,19 @@ impl Store {
                     .ok()
             })
             .collect())
+    }
+
+    pub fn remove_lost_screens(&mut self, plans: &[SavedPlan]) -> Result<()> {
+        // An unreadable row or an unavailable database is not a deleted plan.
+        if self.connection.persistent() {
+            let count = self
+                .connection
+                .select::<i64>("SELECT COUNT(*) FROM plans")?()?;
+            if count == [i64::try_from(plans.len())?] {
+                self.screens.recover(plans);
+            }
+        }
+        Ok(())
     }
 
     /// What this hub remembers about itself. A new one gets an id that no other has.
@@ -75,7 +94,7 @@ impl Store {
         .context("saving what the hub remembers")
     }
 
-    pub fn persist(&self, effects: &[Effect]) -> Result<()> {
+    pub fn persist(&mut self, effects: &[Effect]) -> Result<()> {
         if effects.is_empty() {
             return Ok(());
         }
@@ -97,7 +116,13 @@ impl Store {
                 }
             }
             Ok(())
-        })
+        })?;
+        for effect in effects {
+            if let Effect::SavePlan(saved) = effect {
+                self.screens.keep(saved);
+            }
+        }
+        Ok(())
     }
 
     pub fn requests(&self) -> Result<Vec<SavedRequest>> {
@@ -133,9 +158,92 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{Outcome, Party, Request};
+    use agent_hub_client::{
+        Branch, BranchScreen, Outcome, Party, Plan, PlanId, PlanState, Request, StepId,
+        TerminalScreen,
+    };
+    use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_closed_plan_keeps_its_screen_until_the_plan_is_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hub.db");
+        let mut store = Store::open(&path).unwrap();
+        let screen = TerminalScreen {
+            command: "unique command".into(),
+            columns: 80,
+            rows: 20,
+            ansi: "the screen".into(),
+            outdated: false,
+        };
+        let id = PlanId(12);
+        let file = store.screens.save(id, &screen).unwrap();
+        let discarded = store.screens.save(id, &screen).unwrap();
+        let draft = serde_json::from_value(json!({
+            "id":"a","title":"a","goal":"a","steps":[{
+                "id":"code","title":"title","task":"task","does":"test",
+                "who":{"kind":"saved","name":"tester"}
+            }]
+        }))
+        .unwrap();
+        let mut branch = Branch::new(draft);
+        branch.screens.push(BranchScreen {
+            file: file.clone(),
+            step: StepId("code".into()),
+            commit: Some("abc".into()),
+            done_ms: 42,
+            outdated: false,
+        });
+        let mut plan = Plan::new(
+            id,
+            "p".into(),
+            "a".into(),
+            Party {
+                name: "user".into(),
+                address: None,
+            },
+            0,
+            vec![branch],
+        );
+        plan.state = PlanState::Done;
+        let saved: SavedPlan = serde_json::from_value(json!({
+            "plan":plan,"root":directory.path(),"branches":{},"letters":[],"leftovers":[]
+        }))
+        .unwrap();
+        let record = serde_json::to_string(&saved).unwrap();
+        assert!(!record.contains(&screen.command) && !record.contains(&screen.ansi));
+        store.persist(&[Effect::SavePlan(saved.clone())]).unwrap();
+        assert!(!discarded.exists());
+        let orphan = store.screens.save(id, &screen).unwrap();
+        drop(store);
+
+        let mut store = Store::open(&path).unwrap();
+        let plans = store.plans().unwrap();
+        assert_eq!(plans, [saved]);
+        assert!(orphan.exists());
+        store.remove_lost_screens(&plans).unwrap();
+        assert!(file.exists() && !orphan.exists());
+        let mut without_step = plans[0].clone();
+        let branch = &mut without_step.plan.branches[0];
+        branch.screens = branch.screens_for(&[]);
+        branch.steps.clear();
+        store.persist(&[Effect::SavePlan(without_step)]).unwrap();
+        assert!(!file.exists());
+
+        let file = store.screens.save(id, &screen).unwrap();
+        let mut restored = plans[0].clone();
+        restored.plan.branches[0].screens[0].file = file.clone();
+        store.persist(&[Effect::SavePlan(restored)]).unwrap();
+        store.connection.exec("DELETE FROM plans").unwrap()().unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        let plans = store.plans().unwrap();
+        assert!(plans.is_empty() && file.exists());
+        store.remove_lost_screens(&plans).unwrap();
+        assert!(!file.exists());
+    }
 
     #[test]
     fn adding_plans_preserves_existing_requests() {
@@ -165,7 +273,10 @@ mod tests {
         connection
             .migrate("agent_hub", &MIGRATIONS[..1], &mut |_, _, _| false)
             .unwrap();
-        let store = Store { connection };
+        let store = Store {
+            connection,
+            screens: screens::Screens::beside(&path),
+        };
         store.save(&saved).unwrap();
         saved.request.outcome = Outcome::Working;
         store.save(&saved).unwrap();

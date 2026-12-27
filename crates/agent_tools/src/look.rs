@@ -1,10 +1,13 @@
 #[cfg(target_os = "macos")]
+mod capture;
+#[cfg(target_os = "macos")]
 mod program;
 #[cfg(target_os = "macos")]
 mod screen;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use agent_hub_client::{Role, TerminalScreen};
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -39,6 +42,8 @@ struct State {
     closed: bool,
     #[cfg(target_os = "macos")]
     program: Option<Program>,
+    #[cfg(target_os = "macos")]
+    capture: Option<capture::Capture>,
 }
 
 impl State {
@@ -57,21 +62,26 @@ impl Look {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn show(&self, input: Input) -> Result<String> {
+    pub fn show(&self, input: Input, role: Option<Role>) -> Result<String> {
         let folder = std::env::var_os(agent_hub_client::FOLDER_VARIABLE)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .context("Your folder is unknown. Restart the agent to use look.")?;
-        self.in_folder(&folder, input)
+        self.run(&folder, input, role)
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn show(&self, _: Input) -> Result<String> {
+    pub fn show(&self, _: Input, _: Option<Role>) -> Result<String> {
         bail!("This system cannot isolate a terminal. Use your CLI to run the program.")
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(test, target_os = "macos"))]
     fn in_folder(&self, folder: &std::path::Path, input: Input) -> Result<String> {
+        self.run(folder, input, Some(Role::Writer))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run(&self, folder: &std::path::Path, input: Input, role: Option<Role>) -> Result<String> {
         let mut state = self.state.try_lock().map_err(|_| {
             anyhow::anyhow!("Wait for the previous look or finish to return before calling look.")
         })?;
@@ -87,20 +97,37 @@ impl Look {
             let size = input.size(None)?;
             state.stop()?;
             state.program = Some(Program::start(folder, size, command, program::IDLE)?);
+            state.capture = matches!(role, Some(Role::Writer | Role::Tester))
+                .then(|| capture::Capture::new(folder, command));
         }
-        state
-            .program
+        let State {
+            program, capture, ..
+        } = &mut *state;
+        program
             .as_mut()
             .context("No program has started. Call look with a command first.")?
-            .show(input)
+            .show(input, capture.as_mut())
     }
 
     /// Calls arrive on different threads. Another look must not start a program
     /// between stopping this one and the hub accepting the work.
-    pub fn finish<T>(&self, hand_in: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub fn finish<T>(
+        &self,
+        hand_in: impl FnOnce(Option<TerminalScreen>) -> Result<T>,
+    ) -> Result<T> {
         let mut state = self.lock();
         state.stop()?;
-        hand_in()
+        #[cfg(target_os = "macos")]
+        let screen = state.capture.as_ref().and_then(capture::Capture::hand_in);
+        #[cfg(not(target_os = "macos"))]
+        let screen = None;
+        // A letter waiting at finish can send the agent back to work without another look.
+        let answer = hand_in(screen)?;
+        #[cfg(target_os = "macos")]
+        {
+            state.capture = None;
+        }
+        Ok(answer)
     }
 
     pub fn shutdown(&self) -> Result<()> {
@@ -217,6 +244,38 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_finish_keeps_the_last_look_until_an_accepted_finish() {
+        let folder = capture::tests::repository();
+        let look = Look::default();
+        look.in_folder(folder.path(), input(json!({"command":"echo hello"})))
+            .unwrap();
+        let refused: Result<()> = look.finish(|screen| {
+            assert!(!screen.unwrap().outdated);
+            bail!("a letter arrived")
+        });
+        assert!(refused.is_err());
+        std::fs::write(folder.path().join("file"), "more").unwrap();
+        let screen = look.finish(Ok).unwrap().unwrap();
+        assert!(screen.outdated && screen.ansi.contains("hello"));
+        assert!(look.finish(Ok).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_runner_sees_the_program_without_saving_a_screen() {
+        let folder = tempfile::tempdir().unwrap();
+        let look = Look::default();
+        let words = look
+            .run(
+                folder.path(),
+                input(json!({"command":"echo hello"})),
+                Some(Role::Runner),
+            )
+            .unwrap();
+        assert!(words.contains("hello"));
+        assert!(look.finish(Ok).unwrap().is_none());
+    }
+
+    #[test]
     fn text_is_typed_before_keys_and_the_last_screen_survives_exit() {
         let folder = tempfile::tempdir().unwrap();
         let look = Look::default();
@@ -258,7 +317,7 @@ mod tests {
         for pid in &ids {
             assert!(test_kill_process(*pid).is_ok());
         }
-        look.finish(|| {
+        look.finish(|_| {
             for pid in ids {
                 assert_eq!(test_kill_process(pid), Err(Errno::SRCH));
             }
@@ -401,7 +460,7 @@ read -r key"#;
             .unwrap();
         let child = Pid::from_raw(answer.lines().nth(1).unwrap().parse().unwrap()).unwrap();
         assert!(test_kill_process(child).is_ok());
-        look.finish(|| {
+        look.finish(|_| {
             assert_eq!(test_kill_process(child), Err(Errno::SRCH));
             Ok(())
         })
@@ -419,6 +478,6 @@ read -r key"#;
                 .unwrap();
             assert!(screen.contains("ended with 0"), "{screen}");
         }
-        look.finish(|| Ok(())).unwrap();
+        look.finish(|_| Ok(())).unwrap();
     }
 }

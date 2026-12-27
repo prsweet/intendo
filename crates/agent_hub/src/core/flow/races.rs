@@ -67,13 +67,14 @@ fn two_branches_that_finish_in_the_same_moment_are_both_ready() {
     world.approve(plan);
     for name in ["pr-1-api", "pr-2-docs"] {
         let finish = Finish {
+            screen: None,
             answer: "done".into(),
             verdict: None,
         };
         let caller = Caller::Agent(world.address_of(name));
         world
             .core
-            .finish(&caller, finish, world.now_ms)
+            .finish(&caller, finish, None, world.now_ms)
             .expect("finish");
     }
     world.settle();
@@ -227,4 +228,63 @@ fn a_plan_that_is_cancelled_while_everything_starts_leaves_nothing() {
         let removed = removed.filter(|job| matches!(job, Job::RemoveBranch { .. }));
         assert_eq!(removed.count(), 1);
     }
+}
+
+impl World {
+    pub(super) fn finish_with_screen(&mut self, name: &str) {
+        let caller = Caller::Agent(self.address_of(name));
+        let (_, step) = self.core.screen_for(&caller).unwrap();
+        let finish = Finish {
+            answer: "Ready".into(),
+            verdict: None,
+            screen: None,
+        };
+        let screen = agent_hub_client::BranchScreen {
+            step,
+            commit: None,
+            done_ms: self.now_ms,
+            file: "screen.json".into(),
+            outdated: false,
+        };
+        self.core
+            .finish(&caller, finish, Some(screen), self.now_ms)
+            .unwrap();
+        self.settle();
+    }
+}
+
+#[test]
+fn a_screen_survives_a_restart_but_is_out_of_date_when_other_work_comes_in() {
+    let mut world = World::new();
+    let id = world
+        .propose(vec![branch(
+            "pr-1",
+            false,
+            vec![writes("api", Some("true"))],
+        )])
+        .unwrap();
+    world.approve(id);
+    world.holds = |job| matches!(job, Job::Check { .. });
+    world.finish_with_screen("pr-1-api");
+    let saved = &world.core.plans[&id];
+    assert_eq!(saved.screens().count(), 1);
+    let branch = &saved.plan.branches[0];
+    let start = world
+        .core
+        .start_of(saved, &branch.id, &branch.steps[0].draft.id)
+        .unwrap();
+    let writer = world.address_of("pr-1-api");
+    world
+        .core
+        .terminal_ended(&writer, End::Finished, world.now_ms);
+    world.moves = 1;
+    world.replace_hub();
+    let branch = &world.core.plans[&id].plan.branches[0];
+    let attempt = &branch.steps[0].attempts[0];
+    assert_eq!(attempt.start, Some(start.0));
+    let screen = &branch.screens[0];
+    assert_eq!(screen.file, std::path::Path::new("screen.json"));
+    assert_eq!(screen.commit, attempt.commit);
+    assert_eq!(screen.done_ms, attempt.done_ms);
+    assert!(screen.outdated);
 }

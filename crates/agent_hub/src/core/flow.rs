@@ -389,6 +389,7 @@ impl World {
             }
             Job::Accept { message, .. } => Done::Accepted {
                 commit: Some("cab".into()),
+                unchanged: None,
                 changed: vec![changed(message)],
                 in_branch: vec![changed("whole branch")],
                 started_from: "abc".into(),
@@ -479,11 +480,12 @@ impl World {
             .map(|(address, _)| address.clone())
             .with_context(|| format!("{name} was not started"))?;
         let finish = Finish {
+            screen: None,
             answer: answer.into(),
             verdict,
         };
         self.core
-            .finish(&Caller::Agent(address), finish, self.now_ms)?;
+            .finish(&Caller::Agent(address), finish, None, self.now_ms)?;
         self.settle();
         Ok(())
     }

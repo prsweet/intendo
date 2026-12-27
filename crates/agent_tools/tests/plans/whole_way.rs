@@ -1,9 +1,118 @@
 //! From a sentence to the merge.
 
 use agent_hub_client::PlanState;
+#[cfg(target_os = "macos")]
+use agent_hub_client::{BranchId, Comment, SendComments, StepId, Subject, TerminalScreen};
 
 use crate::orders::{branch, finish, led_branch, plan, plan_branch, review, verdict, write_file};
 use crate::world::{World, is_running};
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs hc"]
+fn both_screens_survive_a_correction_and_a_new_hub() {
+    let mut world = World::new();
+    let step = crate::orders::write(
+        "code",
+        "Two colours",
+        &[
+            "write label: First".into(),
+            r#"call look {"command":"printf '\\033[31mFirst'","columns":80,"rows":18}"#.into(),
+            finish("The first one"),
+            r#"when "Change the label": write label: Second"#.into(),
+            r#"when "Change the label": call look {"command":"printf '\\033[32mSecond'"}"#.into(),
+            format!("when \"Change the label\": {}", finish("Changed it")),
+        ],
+    );
+    let proposed = world.propose(plan(&[branch("labels", &[step])]));
+    world.approve(&proposed);
+    world.wait_ready("labels");
+    let result =
+        |world: &mut World| world.wait_plan("the branch", |plan| plan.branches.first().cloned());
+    let first = result(&mut world);
+    let saved = first.screens.first().expect("file for the first screen");
+    assert_eq!(saved.step, StepId("code".into()));
+    assert_eq!(saved.commit.as_deref(), first.steps[0].commit());
+    let path = &saved.file;
+    let read = |file: &std::path::Path| {
+        serde_json::from_slice::<TerminalScreen>(&std::fs::read(file).unwrap()).unwrap()
+    };
+    let before = read(path);
+    assert_eq!((before.columns, before.rows), (80, 18));
+    assert!(!saved.outdated);
+    assert!(before.ansi.contains("First") && before.ansi.contains("38;2;205;0;0"));
+    world
+        .call(SendComments {
+            plan: proposed.id,
+            branch: BranchId("labels".into()),
+            comments: vec![Comment {
+                id: "second".into(),
+                step: StepId("code".into()),
+                is_moved: false,
+                text: "Change the label".into(),
+                about: Subject::Lines {
+                    file: "label".into(),
+                    first: 1,
+                    last: 1,
+                    code: "First".into(),
+                    before: None,
+                    has_changed: false,
+                },
+            }],
+        })
+        .unwrap();
+    world.wait_plan("the correction was accepted", |plan| {
+        (plan.branches[0].steps[0].attempts.len() == 2).then_some(())
+    });
+    world.wait_ready("labels");
+    world.kill_hub();
+    world.start_hub();
+    let both = result(&mut world);
+    assert_eq!(both.steps[0].attempts.len(), 2);
+    assert_eq!(both.screens.len(), 2);
+    assert_eq!(&both.screens[0], saved);
+    assert_eq!(read(path), before);
+    assert_eq!(both.screens[1].commit.as_deref(), both.steps[0].commit());
+    assert!(both.screens[1].done_ms >= saved.done_ms);
+    let after = read(&both.screens[1].file);
+    assert!(after.ansi.contains("Second") && after.ansi.contains("38;2;0;205;0"));
+    assert_ne!(saved.commit, both.screens[1].commit);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs hc"]
+fn a_tester_keeps_the_screen_of_the_copy_without_becoming_its_author() {
+    let mut world = World::new();
+    let writer = write_file("code", "A label", "label", "Green");
+    let tester = crate::orders::test(
+        "try",
+        &["code"],
+        &[
+            r#"call look {"command":"cat label"}"#.into(),
+            "write scratch: new".into(),
+            verdict("good", "The label is there"),
+        ],
+    );
+    let proposed = world.propose(plan(&[branch("labels", &[writer, tester])]));
+    world.approve(&proposed);
+    world.wait_ready("labels");
+    let branch = world.wait_plan("the tested branch", |plan| plan.branches.first().cloned());
+    let writer = &branch.steps[0];
+    let tester = &branch.steps[1];
+    assert!(tester.attempts.is_empty());
+    assert_eq!(branch.last_writer(), Some(writer));
+    assert_eq!(branch.screens.len(), 1);
+    let saved = &branch.screens[0];
+    assert_eq!(saved.step, tester.draft.id);
+    assert!(saved.commit.is_some());
+    assert_eq!(saved.commit.as_deref(), writer.commit());
+    assert!(saved.outdated);
+    let data = std::fs::read(&saved.file).unwrap();
+    let screen: TerminalScreen = serde_json::from_slice(&data).unwrap();
+    assert!(screen.ansi.contains("Green"));
+    assert_eq!(screen.command, "cat label");
+}
 
 #[test]
 #[ignore = "needs hc"]

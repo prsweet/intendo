@@ -62,6 +62,7 @@ pub enum Job {
         branch: BranchPlace,
         step: StepPlace,
         message: String,
+        has_screen: bool,
     },
     /// Runs checks on what a merge would result in, in a folder that is gone again
     /// afterwards.
@@ -124,6 +125,8 @@ pub enum Done {
     Accepted {
         /// The one in the branch, if the step changed anything.
         commit: Option<String>,
+        /// A screen can still refer to the existing revision if nothing was written.
+        unchanged: Option<String>,
         /// By this step.
         changed: Vec<Changed>,
         /// By everybody, as the branch is now.

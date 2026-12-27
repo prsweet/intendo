@@ -64,12 +64,25 @@ pub struct Branch {
     pub notes: Vec<String>,
     pub manager: Option<BranchManager>,
     pub steps: Vec<Step>,
+    /// The last look at each hand-in, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<BranchScreen>,
     pub after: Vec<BranchId>,
     pub from: Base,
     pub limit: u32,
     pub state: BranchState,
     /// From when it is started until it is merged or dropped.
     pub place: Option<BranchPlace>,
+}
+
+/// A writer's accepted work or the copy tried by a tester. The file holds a [`TerminalScreen`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchScreen {
+    pub step: StepId,
+    pub commit: Option<String>,
+    pub done_ms: u64,
+    pub file: PathBuf,
+    pub outdated: bool,
 }
 
 /// How far a merge is.
@@ -204,6 +217,7 @@ impl Branch {
                 agent: None,
             }),
             steps: draft.steps.into_iter().map(Step::new).collect(),
+            screens: Vec::new(),
             after: draft.after,
             from: draft.from,
             limit: draft.limit,
@@ -280,6 +294,7 @@ impl Branch {
                     agent: None,
                 },
             }),
+            screens: self.screens_for(&steps),
             steps,
             after: draft.after,
             // It has started from somewhere already.
@@ -296,6 +311,22 @@ impl Branch {
             },
             place: self.place.clone(),
         }
+    }
+
+    /// A new task may reuse the id of a step that was taken out.
+    pub fn screens_for(&self, steps: &[Step]) -> Vec<BranchScreen> {
+        self.screens
+            .iter()
+            .filter(|screen| {
+                let Some(old) = self.step(&screen.step) else {
+                    return false;
+                };
+                steps
+                    .iter()
+                    .any(|step| step.draft.id == screen.step && old.goes_on_with(&step.draft))
+            })
+            .cloned()
+            .collect()
     }
 
     /// What is done stays done, also when it is left out.

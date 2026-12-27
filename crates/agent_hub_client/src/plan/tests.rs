@@ -131,12 +131,22 @@ fn a_change_leaves_the_same_steps_alone_and_starts_different_ones_again() {
     before.steps[0].state = done();
     before.steps[1].state = StepState::Working;
     before.steps[2].state = StepState::Working;
+    for step in &before.steps {
+        before.screens.push(BranchScreen {
+            step: step.draft.id.clone(),
+            commit: Some("abc".into()),
+            done_ms: 42,
+            file: "screen.json".into(),
+            outdated: false,
+        });
+    }
     let plan = plan(vec![before.clone()]);
 
     let mut draft = before.draft();
     draft.steps = vec![step("same", "b"), step("other", "c2"), step("new", "e")];
     let after = plan.follow(vec![draft]);
 
+    assert_eq!(after[0].screens, before.screens[..2]);
     assert_eq!(
         after[0]
             .steps

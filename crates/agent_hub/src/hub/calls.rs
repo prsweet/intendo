@@ -2,8 +2,8 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, ChooseAgent, HearUser, MyWork, SaveRunCommand, SendComments, SetBudget, StepDraft,
-    StepKind, Work,
+    About, BranchScreen, ChooseAgent, HearUser, MyWork, SaveRunCommand, SendComments, SetBudget,
+    StepDraft, StepKind, Work,
 };
 
 use super::*;
@@ -155,7 +155,29 @@ impl Hub {
                 self.save_agents(&root, agents)?;
                 now::<TryOut>(self.core.try_out(&caller, try_out, now_ms)?)
             }
-            Finish::METHOD => now::<Finish>(self.core.finish(&caller, read(params)?, now_ms)?),
+            Finish::METHOD => {
+                let mut finish = read::<Finish>(params)?;
+                let saved = finish.screen.take().and_then(|screen| {
+                    let (plan, step) = self.core.screen_for(&caller)?;
+                    let file = self.store.screens.save(plan, &screen)?;
+                    let kept = BranchScreen {
+                        step,
+                        commit: None,
+                        done_ms: now_ms,
+                        file,
+                        outdated: screen.outdated,
+                    };
+                    Some((plan, kept))
+                });
+                let screen = saved.as_ref().map(|(_, screen)| screen.clone());
+                if let Err(error) = self.core.finish(&caller, finish, screen, now_ms) {
+                    if let Some((plan, screen)) = saved {
+                        self.store.screens.discard(plan, &screen.file);
+                    }
+                    return Err(error);
+                }
+                now::<Finish>(())
+            }
             AskManager::METHOD => {
                 now::<AskManager>(self.core.ask_manager(&caller, read(params)?, now_ms)?)
             }

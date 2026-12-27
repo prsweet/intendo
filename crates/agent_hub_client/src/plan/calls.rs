@@ -136,6 +136,32 @@ pub struct Finish {
     /// tried is good if it is so, and has no verdict if that did not become clear.
     #[serde(default)]
     pub verdict: Option<Verdict>,
+    /// Added by the tool server, never an argument of the model's tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<TerminalScreen>,
+}
+
+/// The visible grid at the last look, without terminal history or input.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalScreen {
+    pub command: String,
+    pub columns: u16,
+    pub rows: u16,
+    pub ansi: String,
+    #[serde(default)]
+    pub outdated: bool,
+}
+
+impl TerminalScreen {
+    pub const MAX_BYTES: usize = 64 * 1024;
+
+    pub fn fits(&self) -> bool {
+        (2..=500).contains(&self.columns)
+            && (1..=200).contains(&self.rows)
+            && !self.ansi.is_empty()
+            && self.ansi.len() + self.command.len() <= Self::MAX_BYTES
+            && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= Self::MAX_BYTES)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,4 +209,53 @@ pub enum About {
     Branch,
     /// Only the agent itself, whatever it does in the project.
     Yourself,
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    #[test]
+    fn both_versions_can_read_the_other_tools_finish() {
+        #[derive(Deserialize)]
+        struct Before {
+            answer: String,
+            verdict: Option<Verdict>,
+        }
+        let mut finish: Finish = serde_json::from_str(r#"{"answer":"done"}"#).unwrap();
+        assert!(finish.screen.is_none());
+        assert!(
+            serde_json::to_value(&finish)
+                .unwrap()
+                .get("screen")
+                .is_none()
+        );
+        finish.screen = Some(TerminalScreen {
+            command: "demo".into(),
+            columns: 80,
+            rows: 18,
+            ansi: "Here".into(),
+            outdated: false,
+        });
+        let before: Before = serde_json::from_value(serde_json::to_value(finish).unwrap()).unwrap();
+        assert_eq!(before.answer, "done");
+        assert_eq!(before.verdict, None);
+    }
+
+    #[test]
+    fn the_screen_limit_includes_escaped_bytes_and_the_command() {
+        let mut screen = TerminalScreen {
+            command: "show".into(),
+            columns: 80,
+            rows: 18,
+            ansi: "x".into(),
+            outdated: false,
+        };
+        assert!(screen.fits());
+        screen.ansi = "\x1b[0m".repeat(8000);
+        assert!(!screen.fits());
+        screen.ansi = "x".into();
+        screen.command = "x".repeat(TerminalScreen::MAX_BYTES);
+        assert!(!screen.fits());
+    }
 }

@@ -24,8 +24,7 @@ pub struct SavedPlan {
     /// To whoever proposed it, and not given yet.
     pub(super) letters: Vec<String>,
     pub(super) leftovers: Vec<Leftover>,
-    /// When the turn began in which it was proposed. What its manager used before was
-    /// for something else.
+    /// When the proposing turn began. Earlier usage was for something else.
     #[serde(default)]
     pub(super) begun_ms: u64,
     /// See [`TryOut`](agent_hub_client::TryOut). The user never sees it as a plan.
@@ -37,8 +36,7 @@ pub struct SavedPlan {
 pub(super) struct BranchRecord {
     /// What its folder is called, from when that is being made.
     pub(super) folder_name: Option<String>,
-    /// The files that kept it from being merged. The next one who writes in it gets
-    /// both versions of them to sort out.
+    /// Files in conflict. The next writer gets both versions to sort out.
     pub(super) conflicts: Vec<PathBuf>,
     /// The step whose check did not pass on it joined with what is new in the project.
     /// The next one who writes in it gets that too.
@@ -151,6 +149,10 @@ pub(super) struct Question {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Handover {
+    #[serde(default)]
+    pub(super) start: Option<u64>,
+    #[serde(default)]
+    pub(super) screen: Option<agent_hub_client::BranchScreen>,
     pub(super) answer: String,
     pub(super) stage: Stage,
     pub(super) needs: Needs,

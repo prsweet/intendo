@@ -19,6 +19,7 @@ use rustix::process::{
 };
 use sysinfo::{ProcessRefreshKind, RefreshKind, System};
 
+use super::capture::{self, Capture};
 use super::screen::Screen;
 use super::{Input, keys, screen};
 
@@ -221,7 +222,7 @@ impl Program {
         })
     }
 
-    pub(super) fn show(&mut self, input: Input) -> Result<String> {
+    pub(super) fn show(&mut self, input: Input, capture: Option<&mut Capture>) -> Result<String> {
         let start = Instant::now();
         let mut wait = WaitFor::Update;
         if input.command.is_some() {
@@ -230,7 +231,7 @@ impl Program {
             } else {
                 // Switching to raw mode can flush pending input and change arrow key codes.
                 // A silent program may already be waiting for that input.
-                self.wait_for_screen(WaitFor::FirstFrame, start + BEFORE_INPUT);
+                self.wait_for_screen(WaitFor::FirstFrame, start + BEFORE_INPUT, None);
             }
         }
         let state = self.shared.lock();
@@ -263,7 +264,7 @@ impl Program {
                     .context("the program ended before it could take input, give a new command")?;
             }
         }
-        let (screen, status) = self.wait_for_screen(wait, start + LIMIT);
+        let (screen, status) = self.wait_for_screen(wait, start + LIMIT, capture);
         let header = format!("{} × {}, {status}", size.num_cols, size.num_lines);
         if let Some((last_header, last_screen)) = &self.previous
             && *last_header == header
@@ -280,7 +281,12 @@ impl Program {
         Ok(answer)
     }
 
-    fn wait_for_screen(&self, wait: WaitFor, deadline: Instant) -> (Screen, String) {
+    fn wait_for_screen(
+        &self,
+        wait: WaitFor,
+        deadline: Instant,
+        capture: Option<&mut Capture>,
+    ) -> (Screen, String) {
         let mut quiet = Instant::now() + QUIET;
         let mut screen = Screen::default();
         loop {
@@ -296,8 +302,6 @@ impl Program {
                 }
                 state.dirty = false;
             }
-            drop(terminal);
-
             let now = Instant::now();
             let until = if matches!(wait, WaitFor::FirstFrame) && screen.words.is_empty() {
                 deadline
@@ -321,8 +325,16 @@ impl Program {
                 } else {
                     "runs".into()
                 };
+                if let Some(capture) = capture {
+                    let size = state.size;
+                    drop(state);
+                    let ansi = capture::encode(&terminal);
+                    drop(terminal);
+                    capture.record(ansi, size);
+                }
                 return (screen, status);
             }
+            drop(terminal);
             drop(
                 self.shared
                     .changed
@@ -431,7 +443,7 @@ mod tests {
             Duration::from_millis(300),
         )
         .unwrap();
-        let answer = program.show(Input::default()).unwrap();
+        let answer = program.show(Input::default(), None).unwrap();
         assert!(
             answer.contains("stopped") && answer.ends_with("ready"),
             "{answer}"

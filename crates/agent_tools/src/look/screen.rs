@@ -189,7 +189,7 @@ fn rgb([r, g, b]: [u8; 3]) -> Rgb {
     Rgb { r, g, b }
 }
 
-fn resolve(color: Color, colors: &Colors) -> [u8; 3] {
+pub(super) fn resolve(color: Color, colors: &Colors) -> [u8; 3] {
     let value = match color {
         Color::Spec(value) => value,
         Color::Named(name) => colors[name].unwrap_or_else(|| palette(name as usize)),

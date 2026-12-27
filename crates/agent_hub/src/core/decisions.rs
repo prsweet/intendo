@@ -128,7 +128,10 @@ impl Core {
             bail!("{step_id} has no folder, so there is nothing to accept");
         }
         step.state = StepState::Checking;
+        let previous = record.handover.take();
         record.handover = Some(Handover {
+            start: previous.as_ref().and_then(|it| it.start),
+            screen: previous.and_then(|it| it.screen),
             answer,
             stage: Stage::Commit,
             needs: Needs::Nothing,

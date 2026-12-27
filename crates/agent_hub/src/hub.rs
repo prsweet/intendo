@@ -117,8 +117,10 @@ impl Hub {
         overlaps: mpsc::Sender<Work>,
         files: mpsc::Sender<files::Work>,
     ) -> Result<Self> {
-        let store = Store::open(&location.database())?;
-        let mut core = Core::new(store.requests()?, store.plans()?, store.hub()?, now_ms());
+        let mut store = Store::open(&location.database())?;
+        let plans = store.plans()?;
+        store.remove_lost_screens(&plans)?;
+        let mut core = Core::new(store.requests()?, plans, store.hub()?, now_ms());
         let clis = Clis::find(location.directory());
         core.set_clis(clis.list());
         let mut hub = Self {

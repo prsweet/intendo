@@ -9,11 +9,12 @@ use super::*;
 
 fn finish(world: &mut World, caller: &str, answer: &str, verdict: Option<Verdict>) -> Result<()> {
     let finish = Finish {
+        screen: None,
         answer: answer.into(),
         verdict,
     };
     let caller = Caller::Agent(world.address_of(caller));
-    world.core.finish(&caller, finish, world.now_ms)
+    world.core.finish(&caller, finish, None, world.now_ms)
 }
 
 /// A plan that runs: a managed branch with a writer, its reviewer and a step after it.

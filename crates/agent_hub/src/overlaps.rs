@@ -272,12 +272,15 @@ impl Seen {
     }
 }
 
+pub(crate) async fn head(folder: &Path) -> Result<String> {
+    Ok(git(folder, &["rev-parse", "HEAD"]).await?.trim().to_owned())
+}
+
 async fn look_at(folder: &Path, workers: &[&Worker], now: Instant) -> Result<Seen> {
-    let commit = git(folder, &["rev-parse", "HEAD"]).await?;
     Ok(Seen {
         at: now,
         workers: workers.iter().copied().cloned().collect(),
-        commit: commit.trim().to_owned(),
+        commit: head(folder).await?,
         uncommitted: uncommitted_files(folder).await?,
     })
 }

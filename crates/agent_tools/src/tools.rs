@@ -145,7 +145,7 @@ impl Tools {
                 let input = serde_json::from_value(Value::Object(arguments)).context(
                     "give a command or text as a string, keys as a list and sizes as whole numbers",
                 )?;
-                self.look.show(input)?
+                self.look.show(input, self.role)?
             }
             Tool::MyWork => {
                 read::<input::Nothing>(arguments, project)?;

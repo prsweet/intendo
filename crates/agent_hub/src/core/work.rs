@@ -1,8 +1,10 @@
 //! What the agents of a plan hand in, ask and tell.
 
+use std::path::Path;
+
 use agent_hub_client::{
-    About, AskManager, Asked, BranchState, Finish, Party, Remember, Seat, StepKind, StepState,
-    Tell, Tool, Verdict,
+    About, AskManager, Asked, BranchScreen, BranchState, Finish, Party, PlanId, Remember, Role,
+    Seat, StepId, StepKind, StepState, Tell, Tool, Verdict,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -53,7 +55,26 @@ impl Core {
         });
     }
 
-    pub fn finish(&mut self, caller: &Caller, finish: Finish, now_ms: u64) -> Result<()> {
+    pub fn screen_for(&self, caller: &Caller) -> Option<(PlanId, StepId)> {
+        let Caller::Agent(address) = caller else {
+            return None;
+        };
+        if !matches!(self.role_of(address)?, Role::Writer | Role::Tester) {
+            return None;
+        }
+        let (plan, Seat::Employee { step, .. }) = self.seat_for(caller, Tool::Finish).ok()? else {
+            return None;
+        };
+        Some((plan, step))
+    }
+
+    pub fn finish(
+        &mut self,
+        caller: &Caller,
+        finish: Finish,
+        screen: Option<BranchScreen>,
+        now_ms: u64,
+    ) -> Result<()> {
         let (plan, seat) = self.seat_for(caller, Tool::Finish)?;
         let answer = finish.answer.trim().to_owned();
         if answer.is_empty() {
@@ -92,7 +113,8 @@ impl Core {
             }
             match &seat {
                 Seat::Employee { branch, step, .. } => {
-                    finish_step(saved, branch, step, answer, finish.verdict)
+                    let start = core.start_of(saved, branch, step).map(|ticket| ticket.0);
+                    finish_step(saved, branch, step, answer, finish.verdict, start, screen)
                 }
                 Seat::BranchManager { branch, .. } => finish_branch(saved, branch, answer),
                 Seat::ProjectManager => bail!("a project manager never finishes"),
@@ -284,6 +306,8 @@ fn finish_step(
     id: &agent_hub_client::StepId,
     answer: String,
     verdict: Option<Verdict>,
+    start: Option<u64>,
+    screen: Option<BranchScreen>,
 ) -> Result<()> {
     let is_try_out = saved.is_try_out;
     let (step, record) = saved.step_mut(branch, id).context("your step is gone")?;
@@ -313,14 +337,36 @@ fn finish_step(
     if matches!(step.draft.kind, StepKind::Write { .. }) {
         step.state = StepState::Checking;
         record.handover = Some(Handover {
+            start,
+            screen,
             answer,
             stage: Stage::Commit,
             needs: Needs::CheckAndReviews,
         });
     } else {
         step.state = StepState::Done { answer, verdict };
+        if !is_try_out
+            && matches!(step.draft.kind, StepKind::Test)
+            && let Some(mut screen) = screen
+        {
+            screen.commit = record.copy.as_ref().map(|copy| copy.commit.clone());
+            let (branch, _) = saved.branch_mut(branch).context("your branch is gone")?;
+            branch.screens.push(screen);
+        }
     }
     Ok(())
+}
+
+impl SavedPlan {
+    pub fn screens(&self) -> impl Iterator<Item = &Path> {
+        let accepted = self.plan.branches.iter().flat_map(|branch| &branch.screens);
+        let checking = self
+            .branches
+            .values()
+            .flat_map(|branch| branch.steps.values())
+            .filter_map(|record| record.handover.as_ref()?.screen.as_ref());
+        accepted.chain(checking).map(|screen| screen.file.as_path())
+    }
 }
 
 fn finish_branch(

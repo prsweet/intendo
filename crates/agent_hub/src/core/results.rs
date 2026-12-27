@@ -84,7 +84,12 @@ impl Core {
     }
 
     /// The start of whoever does a step now.
-    fn start_of(&self, saved: &SavedPlan, id: &BranchId, step: &StepId) -> Option<Ticket> {
+    pub(super) fn start_of(
+        &self,
+        saved: &SavedPlan,
+        id: &BranchId,
+        step: &StepId,
+    ) -> Option<Ticket> {
         let address = saved.address_in(&saved.employee_seat(id, step))?;
         session_of(self.terminals.get(address)?)
     }
@@ -198,7 +203,7 @@ fn has_handled(
     let Some((_, record)) = saved.step(id, step_id) else {
         return;
     };
-    let Some(handover) = record.handover.clone() else {
+    let Some(mut handover) = record.handover.clone() else {
         return;
     };
     let stage = match job {
@@ -211,6 +216,15 @@ fn has_handled(
     // It was handed in again or went back meanwhile.
     if handover.stage != stage {
         return;
+    }
+    // Another writer's changes can arrive after the program has stopped.
+    if matches!(
+        result,
+        Ok(Done::BroughtIn(BroughtIn::Joined) | Done::Moved(BroughtIn::Joined))
+    ) && let Some((_, record)) = saved.step_mut(id, step_id)
+        && let Some(screen) = record.handover.as_mut().and_then(|it| it.screen.as_mut())
+    {
+        screen.outdated = true;
     }
     match result {
         Ok(Done::Committed) => {
@@ -245,14 +259,20 @@ fn has_handled(
         Ok(Done::Passed) => set_stage(saved, id, step_id, Stage::Review),
         Ok(Done::Accepted {
             commit,
+            unchanged,
             changed,
             in_branch,
             started_from,
         }) => {
+            if let Some(screen) = &mut handover.screen {
+                screen.commit = commit.clone().or(unchanged);
+                screen.outdated |= screen.commit.is_none();
+                screen.done_ms = now_ms;
+            }
             let is_new = commit.is_some();
             let attempt = Attempt {
                 commit,
-                start: start.map(|it| it.0),
+                start: handover.start.or_else(|| start.map(|it| it.0)),
                 done_ms: now_ms,
                 correction: None,
             };
@@ -345,7 +365,10 @@ fn accepted(
         step: Some(step),
     });
     saved.leftovers.extend(leftovers);
-    if let Some((_, record)) = saved.branch_mut(id) {
+    if let Some((branch, record)) = saved.branch_mut(id) {
+        if let Some(screen) = handover.screen {
+            branch.screens.push(screen);
+        }
         record.last_writer = Some(step_id.clone());
         record.passed = passed;
         // Without a new commit it is still the last one.

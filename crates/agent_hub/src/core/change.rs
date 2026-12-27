@@ -358,6 +358,7 @@ impl Core {
             })
             .collect::<Vec<_>>();
         if let Some((branch, record)) = saved.branch_mut(id) {
+            branch.screens = branch.screens_for(&steps);
             branch.steps = steps;
             record.is_told = false;
             // It is more than what the user commented on now.

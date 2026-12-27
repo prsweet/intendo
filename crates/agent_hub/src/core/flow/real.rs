@@ -55,6 +55,21 @@ fn real_world(folder: &Path) -> (World, PathBuf) {
 }
 
 #[test]
+fn a_screen_without_a_new_commit_names_the_revision_that_was_tried() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut world, project) = real_world(folder.path());
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![writes("api", None)])])
+        .unwrap();
+    world.approve(plan);
+    world.finish_with_screen("pr-1-api");
+    let branch = &world.core.plans[&plan].plan.branches[0];
+    assert!(branch.steps[0].attempts[0].commit.is_none());
+    assert_eq!(branch.screens[0].commit.as_ref(), Some(&head));
+}
+
+#[test]
 fn a_new_plan_from_a_stopped_branch_names_where_its_work_goes() {
     let folder = tempfile::tempdir().expect("folder");
     let (mut world, project) = real_world(folder.path());

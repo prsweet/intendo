@@ -286,6 +286,7 @@ fn a_reviewer_hands_in_a_verdict() {
     assert_eq!(
         hub.calls::<Finish>(),
         [Finish {
+            screen: None,
             answer: "README:3 is still wrong".into(),
             verdict: Some(Verdict::NeedsChanges),
         }]

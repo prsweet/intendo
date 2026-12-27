@@ -212,7 +212,7 @@ impl Server {
             return;
         }
         if let Some(tools) = self.tools.get()
-            && let Err(error) = tools.look.finish(|| Ok(()))
+            && let Err(error) = tools.look.finish(|_| Ok(()))
         {
             log::error!("stopping the terminal before the update: {error:#}");
             return;

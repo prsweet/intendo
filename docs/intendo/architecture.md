@@ -387,6 +387,9 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
   agent's folder and in temporary ones, reaches only this computer, and can't start apps. A program may do no more than
   its agent, or the tool would be a way around the sandbox of the CLI. Inside of our own lock it is held to that one, as
   there can't be a second. Where there is no lock at all, there is no such tool.
+- **What a writer or tester saw last goes along with `finish`** (`look/capture.rs`), without a word to the model. The hub
+  keeps it in a file beside its database, and `Branch::screens` says whose it is, of which commit, and whether something that
+  git would commit was changed after it.
 - OpenCode runs with a server of its own (`--standalone`), as the shared one would be outside the lock. Intendo
   chooses the id of its conversation, and asks OpenCode by that id what was used.
 - Managers can't go around the plan: they have our tools and nothing that changes files or starts
