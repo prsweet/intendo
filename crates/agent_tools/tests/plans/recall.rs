@@ -184,7 +184,7 @@ fn a_fact_is_told_with_what_is_not_in_the_code_any_more() {
     world.approve(&proposed);
     world.wait_ready("icons");
     world.merge(&proposed, "icons");
-    let told = |known: &str| known.contains("Not in the code any more: `[►]` since ");
+    let told = |known: &str| known.contains("own folder any more: `[►]` since ");
     let has_told = (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(100));
         told(&known())

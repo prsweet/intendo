@@ -4,16 +4,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Formatter};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use agent_files::{Fact, Memory};
-use anyhow::{Context as _, Result};
+use anyhow::{Result, bail};
 
 use crate::{files, git};
 
-/// What is found until then is told. Going through ten thousand commits takes seconds, and
-/// that for each quote.
+/// For everything in one go, and for one quote. Going through ten thousand commits takes
+/// seconds, and that for each quote. The next time goes on where this one ended.
 const LIMIT: Duration = Duration::from_secs(30);
 const HOW_FAR_BACK: &str = "--since=1 year ago";
 const QUOTES_TOLD: usize = 3;
@@ -25,21 +25,33 @@ pub(crate) struct Facts<'a> {
     taken_out: &'a TakenOut,
 }
 
-/// What facts quote and the code had once.
+/// What the newest commit of the project's own folder does not have, of all that the facts
+/// quote. Somebody on a branch may still have it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TakenOut {
-    /// The commit and the facts that it was found out with.
-    seen: Option<(String, BTreeSet<String>)>,
-    /// What to say about a fact, by its text.
-    notes: BTreeMap<String, String>,
+    head: String,
+    /// Every quote that was looked up, and since when it is gone if the code had it once.
+    quotes: BTreeMap<String, Option<String>>,
 }
 
 impl TakenOut {
     pub(crate) const fn none() -> Self {
         Self {
-            seen: None,
-            notes: BTreeMap::new(),
+            head: String::new(),
+            quotes: BTreeMap::new(),
         }
+    }
+
+    fn note(&self, fact: &str) -> Option<String> {
+        let gone = quotes(fact).into_iter().filter_map(|quote| {
+            let since = self.quotes.get(quote)?.as_ref()?;
+            Some(format!("`{quote}` {since}"))
+        });
+        let gone = gone.take(QUOTES_TOLD).collect::<Vec<_>>();
+        let gone = (!gone.is_empty()).then(|| gone.join(", "))?;
+        Some(format!(
+            "Not in the code of the project's own folder any more: {gone}."
+        ))
     }
 }
 
@@ -48,11 +60,9 @@ impl<'a> Facts<'a> {
         Self { text, taken_out }
     }
 
-    pub(crate) fn lines(self) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
-        self.text.lines().map(move |line| {
-            let note = self.taken_out.notes.get(&Fact::on(line).text);
-            (line, note.map(String::as_str))
-        })
+    pub(crate) fn lines(self) -> impl Iterator<Item = (&'a str, Option<String>)> {
+        let noted = move |line| (line, self.taken_out.note(&Fact::on(line).text));
+        self.text.lines().map(noted)
     }
 }
 
@@ -70,7 +80,7 @@ impl Display for Facts<'_> {
     }
 }
 
-/// `before` is what was found the last time. None if nothing has changed since.
+/// `before` is what was found the last time. None if there is nothing new to look up.
 pub(crate) async fn look_over(root: &Path, before: &TakenOut) -> Result<Option<TakenOut>> {
     let folder = root.to_owned();
     let facts = smol::unblock(move || all_facts(&folder)).await?;
@@ -78,84 +88,86 @@ pub(crate) async fn look_over(root: &Path, before: &TakenOut) -> Result<Option<T
 }
 
 /// Of the project, and what each agent keeps in mind about it.
-fn all_facts(root: &Path) -> Result<BTreeSet<String>> {
+fn all_facts(root: &Path) -> Result<String> {
     let files = files::project(root)?;
-    let mut memories = files.memory(Memory::Project)?;
+    let mut facts = files.memory(Memory::Project)?;
     for agent in files.agents()?.items {
-        memories.push('\n');
-        memories.push_str(&files.memory(Memory::Agent(&agent.name))?);
+        facts.push('\n');
+        facts.push_str(&files.memory(Memory::Agent(&agent.name))?);
     }
-    let facts = memories.lines().map(|line| Fact::on(line).text);
-    Ok(facts.filter(|fact| !fact.is_empty()).collect())
+    Ok(facts)
 }
 
-async fn look(
-    root: &Path,
-    facts: &BTreeSet<String>,
-    before: &TakenOut,
-) -> Result<Option<TakenOut>> {
-    let head = git::head(root).await?;
-    let seen = Some((head.clone(), facts.clone()));
-    if before.seen == seen {
+async fn look(root: &Path, facts: &str, before: &TakenOut) -> Result<Option<TakenOut>> {
+    let mut found = TakenOut {
+        head: git::head(root).await?,
+        quotes: BTreeMap::new(),
+    };
+    if before.head == found.head {
+        found.quotes.clone_from(&before.quotes);
+    }
+    let facts = facts.lines().map(|line| Fact::on(line).text);
+    let facts = facts.collect::<Vec<_>>();
+    let quoted = facts.iter().flat_map(|fact| quotes(fact));
+    let mut quoted = quoted.collect::<BTreeSet<_>>();
+    quoted.retain(|quote| !found.quotes.contains_key(*quote));
+    if quoted.is_empty() {
         return Ok(None);
     }
     let began = Instant::now();
-    let mut found = BTreeMap::<&str, Vec<String>>::new();
-    let quotes = facts.iter().flat_map(|fact| {
-        let quotes = quotes(fact).into_iter();
-        quotes.map(move |quote| (fact.as_str(), quote))
-    });
-    for (fact, quote) in quotes.collect::<Vec<_>>() {
+    for quote in quoted {
         if began.elapsed() > LIMIT {
-            log::info!(
-                "not everything that the facts of {} quote was looked up",
-                root.display()
-            );
             break;
         }
-        if let Some(when) = taken_out(root, &head, quote).await? {
-            let gone = found.entry(fact).or_default();
-            gone.push(format!("`{quote}` {when}"));
-        }
+        let too_long = async {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the standalone hub has no GPUI executor"
+            )]
+            smol::Timer::after(LIMIT).await;
+            bail!("git took too long")
+        };
+        let since = smol::future::race(gone_since(root, &found.head, quote), too_long).await;
+        // One that git can't look up must not keep the others from being told.
+        let since = since.unwrap_or_else(|error| {
+            log::info!("looking for {quote} in {}: {error:#}", root.display());
+            None
+        });
+        found.quotes.insert(quote.to_owned(), since);
     }
-    let notes = found.into_iter().map(|(fact, mut gone)| {
-        gone.truncate(QUOTES_TOLD);
-        let note = format!("Not in the code any more: {}.", gone.join(", "));
-        (fact.to_owned(), note)
-    });
-    let notes = notes.collect();
-    Ok(Some(TakenOut { seen, notes }))
+    Ok(Some(found))
 }
 
 /// Since when the code does not have it, if it ever had it.
-async fn taken_out(root: &Path, head: &str, quote: &str) -> Result<Option<String>> {
+async fn gone_since(root: &Path, head: &str, quote: &str) -> Result<Option<String>> {
     if git::contains(root, head, quote).await? {
         return Ok(None);
     }
-    let is_file = async |quote: &str| {
-        let file = format!("{head}:{quote}");
-        git::run(root, &["rev-parse", "--verify", "--quiet", &file])
-            .await
-            .is_ok()
-    };
-    if is_file(quote).await {
+    let is_inside = |part| matches!(part, Component::Normal(_) | Component::CurDir);
+    let can_be_a_file = Path::new(quote).components().all(is_inside);
+    let file = format!("{head}:{quote}");
+    let find_it = ["rev-parse", "--verify", "--quiet", &file];
+    if can_be_a_file && git::run(root, &find_it).await.is_ok() {
         return Ok(None);
     }
+    // What came in with a merge counts from the merge on: before it, the code did not have
+    // it, and a merge can also leave out what a branch had brought.
     let log = [
         "log",
         "-1",
-        "--no-merges",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--no-patch",
         HOW_FAR_BACK,
         "--format=since %cs (%h)",
     ];
-    let by_text = ["-S", quote, head, "--"];
-    let by_name = ["--diff-filter=D", head, "--", quote];
-    for of in [&by_text[..], &by_name[..]] {
-        let arguments = [&log[..], of].concat();
-        let last = git::run(root, &arguments).await;
-        let last = last.with_context(|| format!("looking for {quote}"))?;
-        if !last.trim().is_empty() {
-            return Ok(Some(last.trim().to_owned()));
+    let as_text = ["-S", quote, head, "--"];
+    let as_file = ["--diff-filter=D", head, "--", quote];
+    let ways = [Some(&as_text[..]), can_be_a_file.then_some(&as_file[..])];
+    for way in ways.into_iter().flatten() {
+        let since = git::run(root, &[&log[..], way].concat()).await?;
+        if !since.trim().is_empty() {
+            return Ok(Some(since.trim().to_owned()));
         }
     }
     Ok(None)
@@ -215,57 +227,114 @@ mod tests {
         assert_eq!(of("A stray ` mark, and a_name a_name"), "a_name");
     }
 
+    struct Repository(tempfile::TempDir);
+
+    impl Repository {
+        fn new() -> Self {
+            let repository = Self(tempfile::tempdir().unwrap());
+            repository.git(&["init", "-q", "-b", "main"]);
+            repository
+        }
+
+        fn git(&self, arguments: &[&str]) -> String {
+            let who = ["-c", "user.name=x", "-c", "user.email=x@example.com"];
+            let printed = block_on(git::run(self.0.path(), &[&who[..], arguments].concat()));
+            printed.unwrap().trim().to_owned()
+        }
+
+        /// Writes the file, or removes it, and says since when.
+        fn commit(&self, file: &str, text: Option<&str>) -> String {
+            let path = self.0.path().join(file);
+            match text {
+                Some(text) => std::fs::write(path, text).unwrap(),
+                None => std::fs::remove_file(path).unwrap(),
+            }
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "-q", "-m", "x"]);
+            self.newest()
+        }
+
+        fn newest(&self) -> String {
+            self.git(&["log", "-1", "--format=since %cs (%h)"])
+        }
+
+        fn look(&self, facts: &str, before: &TakenOut) -> Option<TakenOut> {
+            block_on(look(self.0.path(), facts, before)).unwrap()
+        }
+    }
+
+    const GONE: &str = "  Not in the code of the project's own folder any more:";
+
     #[test]
     fn a_fact_is_told_with_what_the_code_has_lost() {
-        let folder = tempfile::tempdir().unwrap();
-        let root = folder.path();
-        let git = |arguments: &[&str]| {
-            let printed = block_on(git::run(root, arguments)).unwrap();
-            printed.trim().to_owned()
-        };
-        let commit = |file: &str, text: &str| {
-            std::fs::write(root.join(file), text).unwrap();
-            git(&["add", "-A"]);
-            git(&[
-                "-c",
-                "user.name=x",
-                "-c",
-                "user.email=x@example.com",
-                "commit",
-                "-q",
-                "-m",
-                "x",
-            ]);
-            git(&["log", "-1", "--format=since %cs (%h)"])
-        };
-        git(&["init", "-q"]);
-        commit("old.rs", "let icon = 1;");
-        commit("icons.rs", "[►] [×] keep_this");
+        let code = Repository::new();
+        code.commit("old.rs", Some("let icon = 1;"));
+        code.commit("icons.rs", Some("[►] [×] keep_this"));
         let facts =
             "- The icons are [►] and `keep_this`\n- Look at old.rs, run `just x`\n- It is so";
-        let lines = facts.lines().map(|line| Fact::on(line).text);
-        let lines = lines.collect::<BTreeSet<_>>();
-        let look = |before: &TakenOut| block_on(look(root, &lines, before)).unwrap();
         let told = |taken_out: &TakenOut| Facts::new(facts, taken_out).to_string();
 
-        let nothing = look(&TakenOut::none()).unwrap();
+        let nothing = code.look(facts, &TakenOut::none()).unwrap();
         assert_eq!(told(&nothing), facts);
-        assert_eq!(look(&nothing), None);
+        assert_eq!(code.look(facts, &nothing), None);
 
-        let changed = commit("icons.rs", "[>] [×] keep_this");
-        std::fs::remove_file(root.join("old.rs")).unwrap();
-        let removed = commit("new.rs", "let icon = 2;");
-        let lost = look(&nothing).unwrap();
+        let changed = code.commit("icons.rs", Some("[>] [×] keep_this"));
+        let removed = code.commit("old.rs", None);
+        let lost = code.look(facts, &nothing).unwrap();
         assert_eq!(
             told(&lost),
             format!(
-                "- The icons are [►] and `keep_this`\n  Not in the code any more: `[►]` {changed}.\n\
-                 - Look at old.rs, run `just x`\n  Not in the code any more: `old.rs` {removed}.\n\
+                "- The icons are [►] and `keep_this`\n{GONE} `[►]` {changed}.\n\
+                 - Look at old.rs, run `just x`\n{GONE} `old.rs` {removed}.\n\
                  - It is so"
             )
         );
+        // The file is there, even if nothing speaks of it any more.
+        code.commit("read.me", Some("see icons.rs"));
+        code.commit("read.me", Some("see"));
+        let fact = "- Draw in icons.rs";
+        let known = code.look(fact, &lost).unwrap();
+        assert_eq!(Facts::new(fact, &known).to_string(), fact);
         // Somebody changed it back.
-        commit("icons.rs", "[►] [×] keep_this");
-        assert!(!told(&look(&lost).unwrap()).contains("[►]` since"));
+        code.commit("icons.rs", Some("[►] [×] keep_this"));
+        assert!(!told(&code.look(facts, &lost).unwrap()).contains("`[►]` since"));
+    }
+
+    #[test]
+    fn a_quote_that_git_can_not_look_up_leaves_the_others_alone() {
+        let code = Repository::new();
+        code.commit("icons.rs", Some("[►] here"));
+        let removed = code.commit("icons.rs", Some("[>] here"));
+        let facts = "- Delete /tmp/checkout.db and ../other/x.db, not -x or [►]";
+        let lost = code.look(facts, &TakenOut::none()).unwrap();
+        let told = Facts::new(facts, &lost).to_string();
+        assert_eq!(told, format!("{facts}\n{GONE} `[►]` {removed}."));
+        // A new fact alone is looked up, and the rest is known.
+        let more = format!("{facts}\n- It draws [>]");
+        let known = code.look(&more, &lost).unwrap();
+        assert_eq!(known.quotes.len(), lost.quotes.len() + 1);
+    }
+
+    #[test]
+    fn what_a_merge_leaves_out_is_gone_since_the_merge() {
+        let code = Repository::new();
+        code.commit("icons.rs", Some("old_icon"));
+        code.git(&["switch", "-q", "-c", "side"]);
+        code.commit("side.rs", Some("only_on_the_side"));
+        code.git(&["switch", "-q", "main"]);
+        code.commit("other.rs", Some("other"));
+        code.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        std::fs::write(code.0.path().join("side.rs"), "changed").unwrap();
+        std::fs::write(code.0.path().join("icons.rs"), "changed").unwrap();
+        code.git(&["commit", "-q", "-a", "-m", "merge"]);
+        let merged = code.newest();
+        code.commit("other.rs", Some("again"));
+
+        let facts = "- Use old_icon\n- Use only_on_the_side";
+        let lost = code.look(facts, &TakenOut::none()).unwrap();
+        assert_eq!(
+            Facts::new(facts, &lost).to_string(),
+            format!("- Use old_icon\n{GONE} `old_icon` {merged}.\n- Use only_on_the_side")
+        );
     }
 }

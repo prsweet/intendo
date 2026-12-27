@@ -270,8 +270,11 @@ impl Hub {
                 Ok(Answer::Later)
             }
             AnswerLater::METHOD => {
-                let AnswerLater { id } = read(params)?;
-                now::<AnswerLater>(self.core.answer_later(&caller, id)?)
+                let AnswerLater { id: request } = read(params)?;
+                // Who has stopped waiting would otherwise count as told.
+                self.waits
+                    .retain(|wait| wait.client != id || wait.request != request);
+                now::<AnswerLater>(self.core.answer_later(&caller, request)?)
             }
             ExitHub::METHOD => {
                 if !self.is_all_saved() {

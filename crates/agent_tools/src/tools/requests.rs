@@ -118,7 +118,12 @@ impl Tools {
             });
             let progress = match block_on(select(Box::pin(wait), &mut call.cancelled)) {
                 Either::Left((progress, _)) => progress,
-                Either::Right(_) => bail!("cancelled"),
+                Either::Right(_) => {
+                    // The other agent goes on with it, and the caller may not even have
+                    // heard the number to ask for the answer.
+                    self.hub.call(AnswerLater { id })?;
+                    bail!("cancelled")
+                }
             };
             match progress {
                 Ok(progress) if progress.request.outcome.is_open() => {

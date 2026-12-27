@@ -366,6 +366,22 @@ fn an_answer_that_takes_too_long_comes_as_a_message() {
 
 #[test]
 #[ignore = "needs hc"]
+fn an_answer_that_nobody_waits_for_any_more_comes_as_a_message() {
+    let core = IsolatedCore::start();
+    let (_, mut orc) = agent(&core, "orc", &core.folder("proj-a"));
+    let (_, mut worker) = agent(&core, "worker", &core.folder("proj-a"));
+    let ask = orc.send_tool("ask_agent", json!({ "agent": "worker", "task": "do wait" }));
+    core.wait_received("worker", "(Request 1");
+    orc.notify("notifications/cancelled", json!({ "requestId": ask }));
+    // The tools take one message after the other, so this one comes after it.
+    let (_, is_error) = orc.call_tool("list_agents", json!({}));
+    assert!(!is_error);
+    worker.call_tool("reply", json!({ "id": 1, "text": "Done by now" }));
+    core.wait_received("orc", "worker answered request 1:\n\nDone by now");
+}
+
+#[test]
+#[ignore = "needs hc"]
 fn a_new_hub_goes_on_where_the_last_one_was() {
     let core = IsolatedCore::start();
     let (_, mut orc) = agent(&core, "orc", &core.folder("proj-a"));
