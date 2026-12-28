@@ -125,7 +125,10 @@ fn chats_of_different_projects_are_offered_no_team_of_one_of_them() {
     assert!(offered(&Choices::of(&project)).contains("careful"));
     let everywhere = offered(&Choices::everywhere(&project));
     assert!(!everywhere.contains("careful"));
-    assert!(everywhere.contains("codex"), "what is installed is the same");
+    assert!(
+        everywhere.contains("codex"),
+        "what is installed is the same"
+    );
 }
 
 fn propose(value: Value) -> Result<Vec<BranchDraft>, String> {

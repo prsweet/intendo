@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use agent_hub_client::{Chat, ProjectState, SESSION_VARIABLE, TOOL_SERVER, now_ms};
+use agent_hub_client::{Chat, ClientKind, ProjectState, SESSION_VARIABLE, TOOL_SERVER, now_ms};
 use agent_launch::note_conversation;
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -202,8 +202,14 @@ impl Server {
     }
 
     fn introduce(&self, client_name: &str) -> Result<&Arc<Tools>> {
+        if let Some(tools) = self.tools.get() {
+            return Ok(tools);
+        }
         let caller = hub_link::caller(client_name)?;
-        let role = tools::role()?;
+        let role = match &caller {
+            ClientKind::AgentTools { .. } => tools::role()?,
+            _ => None,
+        };
         self.client_name.get_or_init(|| client_name.to_owned());
         let tools = self
             .tools
@@ -307,6 +313,13 @@ impl Server {
     /// Codex says with each call which conversation makes it. That is how it is known
     /// later what the agent used.
     fn note_conversation(&self, conversation: Option<&str>) {
+        if !self
+            .tools
+            .get()
+            .is_some_and(|tools| tools.hub().has_terminal())
+        {
+            return;
+        }
         let (Some(conversation), Some(session)) = (conversation, variable(SESSION_VARIABLE)) else {
             return;
         };

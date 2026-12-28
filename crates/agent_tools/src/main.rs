@@ -13,6 +13,8 @@ mod input;
 mod list;
 mod look;
 mod mcp;
+#[cfg(unix)]
+mod terminal_owner;
 mod tools;
 
 use std::io::Write;

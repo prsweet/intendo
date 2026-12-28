@@ -4,16 +4,18 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::mcp_client::{McpClient, PROGRAM, program, program_at};
 use agent_hub_client::{
-    Agent, Asked, Branch, Call, ChangeBranch, ChangePlan, HearUser, Hello, HubLocation, MyWork,
-    PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId, ProjectChange, ProjectState,
+    Agent, Asked, Branch, Call, ChangeBranch, ChangePlan, ClientKind, HearUser, Hello, HubLocation,
+    MyWork, PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId, ProjectChange, ProjectState,
     ProposePlan, ROLE_VARIABLE, Role, Seat, Step, WatchProject, Welcome, Work,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use smol::io::BlockOn;
 
 /// The terminal that every caller is in.
 pub const TERMINAL: &str = "t1";
@@ -291,10 +293,84 @@ impl Shared {
     }
 }
 
+fn connect(hub: &FakeHub, command: Command, role: Option<Role>) -> McpClient {
+    let mut tools = McpClient::start(hub.set_up(command, role));
+    tools.call_tool("list_agents", json!({}));
+    tools
+}
+
+fn terminal() -> ClientKind {
+    ClientKind::AgentTools {
+        terminal: TERMINAL.into(),
+    }
+}
+
+#[test]
+fn overlapping_connections_from_one_chat_share_the_terminal() {
+    let hub = FakeHub::start(ProjectState::default(), None);
+    let first = connect(&hub, program(), None);
+    let second = connect(&hub, program(), None);
+    assert_eq!(hub.calls::<Hello>()[0].client, terminal());
+    assert_eq!(hub.calls::<Hello>()[1].client, terminal());
+    drop(first);
+    let mut wrapped = program_at("/bin/sh".as_ref());
+    // The command after the tools keeps sh from replacing itself with them.
+    wrapped.args(["-c", r#""$1"; exit $?"#, "sh", PROGRAM]);
+    let _third = connect(&hub, wrapped, None);
+    assert_eq!(hub.calls::<Hello>()[2].client, terminal());
+    drop(second);
+}
+
+fn another_chat(hub: &FakeHub, role: Option<Role>) -> ClientKind {
+    let script = hub.folder.path().join("chat.sh");
+    std::fs::write(&script, "\"$1\"\nexit $?\n").unwrap();
+    let command = hub.set_up(program_at("/bin/sh".as_ref()), role);
+    let mut chat = smol::process::Command::from(command)
+        .arg(script)
+        .arg(PROGRAM)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut tools = McpClient::connected(
+        None,
+        BlockOn::new(chat.stdin.take().unwrap()),
+        BlockOn::new(chat.stdout.take().unwrap()),
+        "test",
+    );
+    tools.call_tool("list_agents", json!({}));
+    drop(tools);
+    assert!(smol::block_on(chat.status()).unwrap().success());
+    hub.calls::<Hello>().pop().unwrap().client
+}
+
+#[test]
+fn a_helper_is_an_assistant_even_while_the_chat_has_no_tools() {
+    for role in [None, Some(Role::ProjectManager)] {
+        let hub = FakeHub::start(ProjectState::default(), None);
+        let assistant = ClientKind::Assistant {
+            name: "test".into(),
+            directory: hub.folder.path().canonicalize().unwrap(),
+        };
+        let chat = connect(&hub, program(), role);
+        assert_eq!(another_chat(&hub, role), assistant);
+        drop(chat);
+        assert_eq!(another_chat(&hub, role), assistant);
+        let _restarted = connect(&hub, program(), role);
+        assert_eq!(hub.calls::<Hello>()[3].client, terminal());
+    }
+}
+
+#[test]
+fn the_next_chat_owns_the_terminal_after_the_owner_exits() {
+    let hub = FakeHub::start(ProjectState::default(), None);
+    assert_eq!(another_chat(&hub, None), terminal());
+    let _next = connect(&hub, program(), None);
+    assert_eq!(hub.calls::<Hello>()[1].client, terminal());
+}
+
 #[test]
 fn a_chat_is_only_in_the_live_terminal_that_it_runs_in() {
-    use crate::mcp_client::{McpClient, program};
-    use agent_hub_client::ClientKind;
     for address in [TERMINAL, "finished", "other", "no-pid"] {
         let hub = FakeHub::start(ProjectState::default(), None);
         let mut command = hub.set_up(program(), None);

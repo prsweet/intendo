@@ -29,9 +29,11 @@ pub fn caller(client_name: &str) -> Result<ClientKind> {
     let is_started_by_us = [ROLE_VARIABLE, OWN_TOOLS_VARIABLE]
         .iter()
         .any(|name| variable(name).is_some());
-    if let Some(terminal) = variable("HC_TERMINAL_ID")
-        && (is_started_by_us || was_in_terminal() || is_in(&terminal))
-    {
+    let terminal = variable("HC_TERMINAL_ID")
+        .filter(|terminal| is_started_by_us || was_in_terminal() || is_in(terminal));
+    #[cfg(unix)]
+    let terminal = terminal.filter(|terminal| crate::terminal_owner::owns_terminal(terminal));
+    if let Some(terminal) = terminal {
         return Ok(ClientKind::AgentTools { terminal });
     }
     Ok(ClientKind::Assistant {

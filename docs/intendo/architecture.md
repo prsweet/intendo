@@ -68,6 +68,11 @@ chat in the terminal itself starts anew. What Intendo starts itself is believed,
 The seat itself belongs to the terminal: whichever chat the user starts there later leads too, as the window shows that
 terminal as the project manager.
 
+**A terminal belongs to the program that started its tools first** (`agent_tools/src/terminal_owner.rs`), until that program
+ends. A second AI that a chat runs in its own shell has the same variables and the same session, but another program started
+its tools, so it is an assistant and can't answer or lead for the chat. All tools of the same program are the chat, as a CLI
+starts new ones before it closes the old ones. If the owner can't be found out, everything goes on as if there were none.
+
 **The name and the part of a chat of the user's own** (`core/names.rs`) are labels of its terminal in Herdr, so they stay
 when the window is closed or the hub starts again. `Terminal::party()` prefers that name, and so does the sidebar, where
 renaming a chat is the same call (`agent.name`). Only the user and whoever leads may give one, as it decides who gets a task

@@ -83,6 +83,8 @@ As of 27 December 2026.
   lines, and every step to open, with its answer, your comments and its commit. The buttons stay in view below it. The project
   manager can stay beside the branch that you look at. A plan that waits for you is in the sidebar with its branches.
 - **Newest:** What you sent as comments is still listed after Intendo was closed, until the branch is.
+- **Newest:** A helper that a chat starts in its own shell, such as `claude -p`, no longer counts as that chat. Fetching a pull
+  request doesn't hold up other branches any more.
 
 ## What a real job takes
 
