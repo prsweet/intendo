@@ -523,6 +523,7 @@ enum EntryShape {
     Herdr {
         opens: herdr_agents::Opens,
         starts_section: bool,
+        starts_branches: bool,
         ends_team: bool,
         has_detail: bool,
     },
@@ -8552,6 +8553,7 @@ impl Render for Sidebar {
                     this.child(self.render_cross_channel_import_onboarding(verbose, cx))
                 })
             })
+            .children(self.render_agent_shortcuts(cx))
             .children(self.render_outdated_banner(cx)) // INTENDO
             .child(self.render_sidebar_bottom_bar(cx))
     }

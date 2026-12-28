@@ -103,7 +103,11 @@ impl BranchFolder {
 
     /// A project in which the first branch is this one.
     pub(super) fn project(&self, root: &Path) -> Result<ProjectState> {
-        let mut state = example_project(Example::Ready);
+        self.project_for(root, Example::Ready)
+    }
+
+    pub(super) fn project_for(&self, root: &Path, example: Example) -> Result<ProjectState> {
+        let mut state = example_project(example);
         state.root = root.to_owned();
         let plan = state.plans.first_mut().context("there is no plan")?;
         let branch = plan.branches.first_mut().context("there is no branch")?;
@@ -114,11 +118,18 @@ impl BranchFolder {
         let writers = steps.filter(|step| matches!(step.draft.kind, StepKind::Write { .. }));
         for (number, step) in writers.enumerate() {
             step.attempts = vec![Attempt {
-                commit: self.commits.get(number).cloned(),
+                commit: match step.draft.id.0.as_str() {
+                    "visit" => self.commits.first().cloned(),
+                    "docs" => self.commits.last().cloned(),
+                    _ => None,
+                },
                 start: Some(number as u64 + 10),
                 done_ms: number as u64 + 1,
                 ..Attempt::default()
             }];
+        }
+        if branch.state.is_over() {
+            branch.place = None;
         }
         Ok(state)
     }
@@ -130,7 +141,7 @@ fn commit_all(folder: &Path, message: &str) -> Result<String> {
     git(folder, &["rev-parse", "HEAD"])
 }
 
-fn git(folder: &Path, arguments: &[&str]) -> Result<String> {
+pub(super) fn git(folder: &Path, arguments: &[&str]) -> Result<String> {
     #[allow(clippy::disallowed_methods, reason = "nothing else runs meanwhile")]
     let output = std::process::Command::new("git")
         .current_dir(folder)

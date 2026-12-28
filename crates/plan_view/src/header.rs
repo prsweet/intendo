@@ -72,7 +72,8 @@ impl PlanView {
             .flex_shrink_0()
             .w_full()
             .px_3()
-            .py_1p5()
+            .min_h_10()
+            .bg(cx.theme().colors().panel_background)
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().colors().border)
@@ -83,14 +84,11 @@ impl PlanView {
                     .child(self.render_title_or_choice(plan, cx)),
             )
             .children(waiting)
-            .when(self.shows == Layouts::Chart, |this| {
-                this.child(self.render_zoom(cx))
-            })
             .child(self.render_layouts(cx))
     }
 
     /// What goes on right now, for somebody who has not looked at the chart yet.
-    pub(crate) fn render_now(&self, tree: &Tree, cx: &App) -> impl IntoElement {
+    pub(crate) fn render_now(&self, tree: &Tree, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Now::of(tree);
         h_flex()
             .debug_selector(|| "plan-now".into())
@@ -99,14 +97,30 @@ impl PlanView {
             .px_3()
             .py_1p5()
             .gap_1p5()
-            .items_start()
+            .bg(cx.theme().colors().panel_background)
             .border_b_1()
             .border_color(cx.theme().colors().border)
+            .when(tree.plan.state == PlanState::Proposed, |this| {
+                this.child(
+                    Icon::new(IconName::Clock)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+            })
             .children(now.standing.map(|standing| {
                 let icon = StandingIcon::new(standing);
                 div().flex_shrink_0().pt_0p5().child(icon)
             }))
-            .child(div().min_w_0().flex_1().child(Label::new(now.text)))
+            .child(
+                div().min_w_0().flex_1().child(
+                    Label::new(now.text)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .when(self.shows == Layouts::Chart, |this| {
+                this.child(self.render_zoom(cx))
+            })
     }
 
     fn render_title_or_choice(&self, plan: &Plan, cx: &mut Context<Self>) -> impl IntoElement {
@@ -115,7 +129,11 @@ impl PlanView {
             return div()
                 .id("plan-title")
                 .min_w_0()
-                .child(Label::new(title.clone()).truncate())
+                .child(
+                    Label::new(title.clone())
+                        .weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
                 .tooltip(Tooltip::text(title))
                 .into_any_element();
         }
@@ -170,6 +188,11 @@ impl PlanView {
         h_flex()
             .flex_shrink_0()
             .gap_0p5()
+            .p_0p5()
+            .border_1()
+            .border_color(cx.theme().colors().border)
+            .rounded_md()
+            .bg(cx.theme().colors().editor_background)
             .child(button("show-chart", "Chart", Layouts::Chart))
             .child(button("show-board", "Board", Layouts::Board))
     }

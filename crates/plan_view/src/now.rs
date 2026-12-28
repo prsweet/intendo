@@ -21,9 +21,7 @@ impl Now {
             standing: None,
         };
         match &tree.plan.state {
-            PlanState::Proposed => {
-                plain("The project manager proposes this. Nothing starts before you approve it.")
-            }
+            PlanState::Proposed => plain("Nothing starts until you approve the plan."),
             PlanState::ChangesWanted { .. } => {
                 plain("The project manager is changing the plan as you asked.")
             }
@@ -306,7 +304,7 @@ mod tests {
     fn it_says_what_the_user_can_do_next() {
         assert_eq!(
             now(&example_project(Example::Proposed)),
-            "The project manager proposes this. Nothing starts before you approve it."
+            "Nothing starts until you approve the plan."
         );
         assert_eq!(
             now(&example_project(Example::Ready)),

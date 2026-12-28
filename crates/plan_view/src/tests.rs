@@ -274,6 +274,8 @@ fn who_does_what_can_be_changed_in_a_running_plan(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_says_what_goes_on_and_what_it_will_use(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Proposed, cx);
+    assert!(!test.is_shown("expected"));
+    test.click("usage-details");
     for shown in ["plan-now", "why", "expected", "budget"] {
         assert!(test.is_shown(shown), "{shown}");
     }
@@ -311,6 +313,46 @@ fn each_step_shows_only_its_own_changes(cx: &mut TestAppContext) {
     );
     test.open("sessions/review-visit");
     assert!(!test.is_shown("step-changes"), "it only reads");
+}
+
+#[gpui::test]
+fn navigating_between_answers_changes_which_commit_is_reviewed(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::Ready, cx);
+    let events = test.events();
+    test.open("sessions/visit");
+    assert!(!test.is_shown("step-feedback"));
+    test.change(|state| {
+        if let Some(step) = state
+            .plans
+            .first_mut()
+            .and_then(|plan| plan.branches.first_mut())
+            .and_then(|branch| branch.steps.first_mut())
+        {
+            step.sent_comments
+                .push("Keep the old sessions valid.".into());
+        }
+    });
+    assert!(test.is_shown("step-feedback"));
+    test.click("step-changes");
+    test.click("next-step");
+    assert!(!test.is_shown("step-feedback"));
+    assert!(!test.is_shown("step-changes"));
+    test.click("next-step");
+    test.click("step-changes");
+    test.click("previous-step");
+    assert!(!test.is_shown("step-changes"));
+    assert_eq!(
+        *events.borrow(),
+        [
+            PlanViewEvent::ShowCommit {
+                commit: "a1b2c30".into()
+            },
+            PlanViewEvent::ShowCommit {
+                commit: "a1b2c32".into()
+            },
+        ]
+    );
+    assert!(test.decisions().is_empty());
 }
 
 #[gpui::test]
@@ -559,8 +601,7 @@ fn everything_can_be_reached_with_the_keyboard(cx: &mut TestAppContext) {
     test.press("escape");
     assert!(!test.is_shown("plan-detail"));
 
-    // The decision comes last: Approve, Ask for changes, Cancel.
-    test.press("shift-tab shift-tab shift-tab");
+    test.press("shift-tab");
     test.press_enter_on_button();
     let calls = test.hub.take_calls();
     assert_eq!(calls[0].1["decision"]["decision"], "approve");

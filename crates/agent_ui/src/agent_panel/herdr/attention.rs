@@ -110,8 +110,10 @@ impl AgentPanel {
                 .max_h_1_2()
                 .overflow_y_scroll()
                 .border_t_1()
-                .border_color(colors.border)
-                .bg(colors.panel_background)
+                .border_color(cx.theme().status().warning.opacity(0.35))
+                .bg(colors
+                    .panel_background
+                    .blend(cx.theme().status().warning.opacity(0.06)))
                 .children(rows)
                 .when(more > 0, |this| {
                     this.child(
@@ -151,7 +153,8 @@ impl AgentPanel {
         let go = Button::new(("go", index), go_label)
             .tab_index(0_isize)
             .label_size(LabelSize::Small)
-            .style(ButtonStyle::Outlined)
+            .style(ButtonStyle::Tinted(ui::TintColor::Warning))
+            .end_icon(Icon::new(IconName::ArrowRight).size(IconSize::XSmall))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.show_agent(&address, window, cx);
             }));

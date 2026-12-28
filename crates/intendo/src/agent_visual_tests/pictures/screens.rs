@@ -28,6 +28,12 @@ impl Shown {
             .first_mut()
             .and_then(|plan| plan.branches.first_mut())
             .context("there is no branch")?;
+        let worktree = branch
+            .place
+            .as_ref()
+            .context("the branch has no folder")?
+            .folder
+            .clone();
         let step = branch.steps.first_mut().context("there is no writer")?;
         let commit = step
             .commit()
@@ -83,7 +89,7 @@ impl Shown {
             .steps
             .iter_mut()
             .skip(1)
-            .find(|step| step.can_be_corrected())
+            .find(|step| step.can_be_corrected() && step.commit().is_some())
             .context("there is no second writer")?;
         other.draft.who = AgentChoice::saved("Theo");
         latest.step = other.draft.id.clone();
@@ -220,10 +226,20 @@ impl Shown {
         ] {
             anyhow::ensure!(letter.contains(part), "missing {part} in {letter}");
         }
-        let review = gpui::point(area.right() - px(55.), area.bottom() + px(16.));
+        let review = gpui::point(area.right() - px(55.), area.top() - px(20.));
         cx.simulate_click(window, review, modifiers);
         settle(cx);
-        self.picture("screen_review", cx)
+        self.picture("screen_review", cx)?;
+        let in_branch = self.app.window.read_with(cx, |root, cx| {
+            let workspace = root.workspace().read(cx);
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .any(|tree| tree.read(cx).abs_path().as_ref() == worktree.as_path())
+        })?;
+        anyhow::ensure!(in_branch, "the screen comment did not open for review");
+        Ok(())
     }
 }
 

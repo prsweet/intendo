@@ -16,7 +16,6 @@ use crate::words::{
 };
 use crate::{PlanView, PlanViewEvent, StandingIcon, standing_label_color};
 
-/// Of a title, which may take two lines.
 const TITLE_LINE: f32 = 18.;
 
 /// What the cards of one frame have in common.
@@ -176,7 +175,21 @@ impl PlanView {
                         .when(tree.by_needs_you, |this| {
                             this.child(StandingIcon::new(Standing::NeedsYou))
                         })
-                        .child(div().flex_1().child(Label::new("Project manager")))
+                        .when(!tree.by_needs_you, |this| {
+                            this.child(
+                                Icon::new(IconName::ListTree)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        })
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new("Project manager")
+                                    .size(LabelSize::Small)
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            ),
+                        )
                         .children(tokens.map(tokens_label)),
                 )
                 .when_some(address, |this, address| {
@@ -236,6 +249,51 @@ impl PlanView {
             why_later: None,
             tokens: self.tokens_of(&spot),
         };
+        if self.layout.stacked {
+            let title = SharedString::from(branch.branch.title.clone());
+            return self
+                .card(spot, branch.mark, cx)
+                .justify_center()
+                .bg(cx.theme().colors().panel_background)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(top.icon.unwrap_or_else(|| {
+                            Icon::new(IconName::GitBranch)
+                                .size(IconSize::Small)
+                                .color(Color::Muted)
+                                .into_any_element()
+                        }))
+                        .child(small(top.name))
+                        .children(mark_label(top.mark))
+                        .child(
+                            div()
+                                .id("branch-title")
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    Label::new(title.clone())
+                                        .weight(gpui::FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                )
+                                .tooltip(Tooltip::text(title)),
+                        )
+                        .when(!line.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .id("branch-status")
+                                    .min_w_0()
+                                    .max_w_1_3()
+                                    .child(render_line(line.clone(), branch.standing))
+                                    .tooltip(Tooltip::text(line)),
+                            )
+                        })
+                        .children(manager)
+                        .children(top.tokens.map(tokens_label)),
+                )
+                .on_click(self.opens(place, cx))
+                .into_any_element();
+        }
         self.card(spot, branch.mark, cx)
             .child(render_top(top))
             .child(render_title(&branch.branch.title, branch.mark))
@@ -289,16 +347,24 @@ impl PlanView {
             why_later: step.step.why_later.as_deref(),
             tokens: self.tokens_of(&spot),
         };
-        self.card(spot, step.mark, cx)
-            .child(render_top(top))
-            .child(render_title(&draft.title, step.mark))
-            .child(
-                at_the_bottom()
-                    .child(h_flex().h_5().min_w_0().child(agent))
-                    .child(render_line(step_line(step, branch), step.standing)),
-            )
-            .on_click(self.opens(place, cx))
-            .into_any_element()
+        let card = self.card(spot, step.mark, cx);
+        let colors = cx.theme().status();
+        card.when(step.standing == Standing::NeedsYou, |this| {
+            this.border_color(colors.warning)
+                .bg(colors.warning_background)
+        })
+        .when(step.standing == Standing::Failed, |this| {
+            this.border_color(colors.error).bg(colors.error_background)
+        })
+        .child(render_top(top))
+        .child(render_title(&draft.title, step.mark))
+        .child(
+            at_the_bottom()
+                .child(h_flex().h_5().min_w_0().child(agent))
+                .child(render_line(step_line(step, branch), step.standing)),
+        )
+        .on_click(self.opens(place, cx))
+        .into_any_element()
     }
 
     fn render_to_be_planned(&self, place: &Place, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -310,6 +376,9 @@ impl PlanView {
         let tokens = self.tokens_of(&Spot::ToBePlanned(place.clone()));
         Some(
             placeholder(cx)
+                .when(self.layout.stacked, |this| {
+                    this.flex_row().justify_center().items_center()
+                })
                 .gap_1()
                 .child(small(text))
                 .children(tokens.map(tokens_label))
@@ -332,10 +401,10 @@ impl PlanView {
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
             .size_full()
-            .px_2()
+            .px_2p5()
             .py_1p5()
-            .gap_1()
-            .rounded_md()
+            .gap_0p5()
+            .rounded_lg()
             .border_1()
             .border_color(border)
             .font_family(theme::theme_settings(cx).ui_font(cx).family.clone())
@@ -373,6 +442,14 @@ impl PlanView {
             }
         };
         let id = SharedString::from(format!("agent of {place}"));
+        let program = style
+            .options
+            .cli_of(&chosen)
+            .and_then(|cli| match cli.id.as_str() {
+                "codex" => Some(IconName::AiOpenAi),
+                "claude" => Some(IconName::AiClaude),
+                _ => None,
+            });
         let picker = AgentPicker::new(id.clone(), role, chosen, style.options.clone(), on_choose)
             .with_unsaved(style.unsaved.clone())
             .disabled(!can_choose)
@@ -384,6 +461,9 @@ impl PlanView {
         h_flex()
             .min_w_0()
             .gap_1()
+            .children(
+                program.map(|icon| Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -497,9 +577,14 @@ fn render_title(title: &str, mark: Mark) -> impl IntoElement + use<> {
         .id("title")
         .w_full()
         .line_height(rems_from_px(TITLE_LINE))
-        .line_clamp(2)
+        .line_clamp(1)
         .text_ellipsis()
-        .child(Label::new(title.clone()).when(mark == Mark::Gone, |this| this.strikethrough()))
+        .child(
+            Label::new(title.clone())
+                .weight(gpui::FontWeight::SEMIBOLD)
+                .truncate()
+                .when(mark == Mark::Gone, |this| this.strikethrough()),
+        )
         .tooltip(Tooltip::text(title))
 }
 

@@ -47,6 +47,9 @@ impl Row {
         } = self.text;
         let shown_name = self.name_editor.unwrap_or_else(|| {
             HighlightedLabel::new(name, name_highlights)
+                .when(self.is_selected, |label| {
+                    label.weight(gpui::FontWeight::SEMIBOLD)
+                })
                 .truncate()
                 .into_any_element()
         });
@@ -65,7 +68,7 @@ impl Row {
             .py_1()
             .px_1p5()
             .border_1()
-            .border_r_2()
+            .rounded_md()
             .border_color(gpui::transparent_black())
             .when(self.is_selected, |this| this.bg(colors.element_selected))
             .when(self.is_focused, |this| {
@@ -207,10 +210,39 @@ impl Sidebar {
                 this.border_t_1().border_color(cx.theme().colors().border)
             })
             .children(row.starts_section.then(|| heading("Other agents")))
+            .when(row.branch_count > 0, |this| {
+                this.child(
+                    h_flex()
+                        .px_3()
+                        .pt_3()
+                        .pb_1()
+                        .gap_1p5()
+                        .child(
+                            Icon::new(IconName::GitBranch)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new("Branches")
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Label::new(row.branch_count.to_string())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+            })
             .child(
                 div()
                     .w_full()
-                    .pl(INDENT * row.depth.min(MAX_INDENTED) as f32)
+                    .pr_2()
+                    .pl_2()
+                    .when(!matches!(row.opens, Opens::Branch(..)), |this| {
+                        this.pl(px(8.) + INDENT * row.depth.min(MAX_INDENTED) as f32)
+                    })
                     .child(shown),
             )
             .children(row.ends_team.then(|| heading("Your agents")))
@@ -337,6 +369,67 @@ impl Sidebar {
             }
             cx.notify();
         })
+    }
+
+    pub(crate) fn render_agent_shortcuts(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let workspace = self.active_workspace(cx)?;
+        let panel = workspace.read(cx).panel::<AgentPanel>(cx)?;
+        if !self.is_threads_list_view_active()
+            || !AgentPanel::is_visible(&workspace, cx)
+            || !panel.read(cx).offers_agents(cx)
+        {
+            return None;
+        }
+        let shortcut = |id: &'static str, icon, title: &'static str| {
+            ui::ButtonLike::new(id)
+                .full_width()
+                .tab_index(0_isize)
+                .aria_label(title)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        .child(Label::new(title).size(LabelSize::Small)),
+                )
+        };
+        let saved = panel.downgrade();
+        let own = matches!(self.shown_agents(cx), Some(ShownAgents::Own));
+        Some(
+            v_flex()
+                .flex_none()
+                .mx_2()
+                .py_2()
+                .gap_1()
+                .border_t_1()
+                .border_color(cx.theme().colors().border)
+                .child(
+                    shortcut("own-agents", IconName::Terminal, "Your agents")
+                        .toggle_state(own)
+                        .on_click(move |_, window, cx| {
+                            panel.update(cx, |panel, cx| panel.show_own_agents(window, cx));
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.focus_panel::<AgentPanel>(window, cx)
+                            });
+                        }),
+                )
+                .child(
+                    PopoverMenu::new("saved-agents")
+                        .trigger(shortcut(
+                            "open-saved-agents",
+                            IconName::Bookmark,
+                            "Saved agents",
+                        ))
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .menu(move |window, cx| {
+                            Some(
+                                saved
+                                    .upgrade()?
+                                    .update(cx, |panel, cx| panel.saved_agents_menu(window, cx)),
+                            )
+                        }),
+                ),
+        )
     }
 
     /// Switches between the project manager and the pages of the branches.

@@ -65,6 +65,9 @@ fn pictures() -> Vec<Picture> {
         picture("step", Example::Running, |view, cx| {
             open(view, "sessions", Some("docs"), cx)
         }),
+        picture("step_done", Example::Ready, |view, cx| {
+            open(view, "sessions", Some("visit"), cx)
+        }),
         picture("failed", Example::Failed, |view, cx| {
             open(view, "cart", Some("cart"), cx)
         }),

@@ -387,7 +387,18 @@ fn typical() -> Vec<Typical> {
 fn ready(agents: &mut Vec<Agent>) -> Plan {
     let mut plan = running(agents);
     for (number, step) in plan.branches[0].steps.iter_mut().enumerate() {
-        step.state = done("Added, with a test for each of the four cases.");
+        step.state = done(match step.draft.id.0.as_str() {
+            "visit" => {
+                "Stored the last visit in `Session`. Each visit renews the session for **30 days**. Older sessions still use the original start date until the next visit."
+            }
+            "review-visit" => {
+                "Checked the expiry boundary and the fallback for existing sessions. Both match the requested behavior."
+            }
+            "tests" => {
+                "All 12 session tests passed, including the exact 30-day boundary and a visit just before expiry."
+            }
+            _ => "Documented the renewal rule in `docs/sessions.md`.",
+        });
         step.agent = None;
         if matches!(step.draft.kind, StepKind::Write { .. }) {
             step.attempts = vec![Attempt {

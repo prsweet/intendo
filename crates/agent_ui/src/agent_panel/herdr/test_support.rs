@@ -3,6 +3,11 @@
 use super::*;
 
 impl AgentPanel {
+    pub fn set_test_manager_below(&mut self, below: bool, cx: &mut Context<Self>) {
+        self.herdr.swarm.manager_below = below;
+        cx.notify();
+    }
+
     /// Has the agent at `address` show `output` in a terminal, as if it ran. Call
     /// it after the hub said who there is.
     pub fn show_test_agent(
@@ -29,6 +34,9 @@ impl AgentPanel {
             .herdr
             .project_agents(cx)
             .and_then(|project| project.agent(address));
+        let directory = agent
+            .map(|agent| agent.directory.clone())
+            .filter(|directory| !directory.as_os_str().is_empty());
         let name = agent.map(|agent| SharedString::from(agent.name.clone()));
         // Its record must not be opened before the terminal is there.
         self.herdr
@@ -36,7 +44,7 @@ impl AgentPanel {
             .insert(address.to_owned(), opening::Opening::Stopped);
         self.insert_display_only_terminal(
             terminal_id,
-            None,
+            directory,
             name,
             None,
             None,

@@ -211,56 +211,29 @@ impl Screens {
             .as_ref()
             .and_then(|it| it.as_ref().ok())
             .map(|frame| frame.command.clone());
-        h_flex()
-            .gap_2()
-            .w_full()
-            .min_w_0()
-            .child(
-                div()
-                    .min_w_0()
-                    .child(Label::new(caption(branch, saved)).truncate()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(command, |this, command| {
-                        this.child(
-                            Label::new(command)
-                                .buffer_font(cx)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        )
-                    }),
-            )
+        let caption = SharedString::from(caption(branch, saved));
+        let controls = h_flex()
+            .gap_1()
+            .flex_none()
             .when(count > 1 && !choosing, |this| {
                 this.child(
-                    h_flex()
-                        .gap_1()
-                        .flex_shrink_0()
-                        .child(
-                            IconButton::new("earlier", IconName::ChevronLeft)
-                                .disabled(index == 0)
-                                .tooltip(Tooltip::text("Earlier screen"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.move_by(-1, window, cx)),
-                                ),
-                        )
-                        .child(
-                            Label::new(format!("{} of {count}", index + 1)).size(LabelSize::Small),
-                        )
-                        .child(
-                            IconButton::new("later", IconName::ChevronRight)
-                                .disabled(index + 1 == count)
-                                .tooltip(Tooltip::text("Later screen"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.move_by(1, window, cx)),
-                                ),
-                        ),
+                    IconButton::new("earlier", IconName::ChevronLeft)
+                        .tab_index(0_isize)
+                        .disabled(index == 0)
+                        .aria_label("Earlier screen")
+                        .tooltip(Tooltip::text("Earlier screen (←)"))
+                        .on_click(cx.listener(|this, _, window, cx| this.move_by(-1, window, cx))),
+                )
+                .child(Label::new(format!("{} of {count}", index + 1)).size(LabelSize::Small))
+                .child(
+                    IconButton::new("later", IconName::ChevronRight)
+                        .tab_index(0_isize)
+                        .disabled(index + 1 == count)
+                        .aria_label("Later screen")
+                        .tooltip(Tooltip::text("Later screen (→)"))
+                        .on_click(cx.listener(|this, _, window, cx| this.move_by(1, window, cx))),
                 )
             })
-            .when(choosing, |this| this.child(self.prompt()))
             .when(!choosing && self.can_comment(cx), |this| {
                 this.child(
                     Button::new("comment-on-saved-screen", "Comment on this")
@@ -270,13 +243,79 @@ impl Screens {
                         .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
                 )
             })
-            .when(self.large, |this| {
+            .when(choosing || self.large, |this| {
+                let label = if choosing {
+                    "Cancel selection"
+                } else {
+                    "Close screen"
+                };
                 this.child(
                     IconButton::new("close-screen", IconName::Close)
-                        .tooltip(Tooltip::text("Close screen"))
+                        .tab_index(0_isize)
+                        .aria_label(label)
+                        .tooltip(Tooltip::text(format!("{label} (Esc)")))
                         .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                 )
             })
+            .when(!choosing && !self.large, |this| {
+                this.child(
+                    IconButton::new("expand-screen", IconName::Maximize)
+                        .tab_index(0_isize)
+                        .aria_label("Expand screen")
+                        .tooltip(Tooltip::text("Expand screen (Enter)"))
+                        .on_click(cx.listener(|this, _, window, cx| this.expand(window, cx))),
+                )
+            });
+        v_flex()
+            .w_full()
+            .gap_0p5()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h_7()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .id("screen-caption")
+                            .tooltip(Tooltip::text(caption.clone()))
+                            .child(
+                                Label::new(caption)
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(controls),
+            )
+            .child(
+                h_flex()
+                    .min_h_7()
+                    .gap_1p5()
+                    .when(choosing, |this| this.child(self.prompt()))
+                    .when_some(command.filter(|_| !choosing), |this, command| {
+                        this.child(
+                            Icon::new(IconName::Terminal)
+                                .color(Color::Muted)
+                                .size(IconSize::XSmall),
+                        )
+                        .child(
+                            div()
+                                .id("screen-command")
+                                .flex_1()
+                                .min_w_0()
+                                .tooltip(Tooltip::text(command.clone()))
+                                .child(
+                                    Label::new(command)
+                                        .buffer_font(cx)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                        )
+                    })
+                    .children(self.comment_review(cx)),
+            )
     }
 
     fn picture(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -403,11 +442,10 @@ impl Render for Screens {
                         .color(Color::Muted),
                 )
             });
-        let inline = v_flex().w_full().my_2().gap_1().flex_shrink_0();
+        let inline = v_flex().w_full().gap_1().flex_shrink_0();
         if self.large {
             let size = window.viewport_size();
             let overlay = show
-                .children(self.after(cx))
                 .occlude()
                 .bg(cx.theme().colors().editor_background)
                 .w(size.width)
@@ -418,7 +456,7 @@ impl Render for Screens {
                     .with_priority(2),
             )
         } else {
-            inline.child(show.flex_none()).children(self.after(cx))
+            inline.child(show.flex_none())
         }
     }
 }

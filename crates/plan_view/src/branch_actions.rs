@@ -1,4 +1,5 @@
 mod render;
+mod results;
 
 use agent_hub_client::{
     AgentStatus, Branch, BranchDecision, BranchId, BranchPlace, BranchState, DecideBranch, Merging,
@@ -14,6 +15,7 @@ use ui::prelude::*;
 use util::ResultExt as _;
 
 use crate::PlanViewEvent;
+use crate::detail::Detail;
 use crate::note::{Note, SendNote};
 use crate::sending::{Sending, send, send_after};
 use crate::text::set_text;
@@ -31,6 +33,9 @@ pub struct BranchActions {
     asks: Option<Asks>,
     sending: Sending<Decides>,
     page_content: Option<AnyView>,
+    expanded_step: Option<Detail>,
+    report_scroll: gpui::ScrollHandle,
+    more_actions: bool,
     toolbar: Option<ToolbarOf>,
     unfinished: Entity<UnfinishedWork>,
     /// What the project has checked out, once it can be merged.
@@ -108,6 +113,9 @@ impl BranchActions {
             asks: None,
             sending: Sending::Idle,
             page_content: None,
+            expanded_step: None,
+            report_scroll: gpui::ScrollHandle::new(),
+            more_actions: false,
             toolbar: None,
             unfinished,
             project_is_on: None,
@@ -123,6 +131,11 @@ impl BranchActions {
     /// For where this fills a page: the manager's answer is shown whole, in a column
     /// that is good to read, with `content` between it and what can be done.
     pub fn set_page_content(&mut self, content: Option<AnyView>, cx: &mut Context<Self>) {
+        if content.is_none() {
+            self.expanded_step = None;
+            self.report_scroll = gpui::ScrollHandle::new();
+            self.more_actions = false;
+        }
         self.page_content = content;
         cx.notify();
     }
@@ -158,6 +171,18 @@ impl BranchActions {
         let can_be_merged = branch.is_some_and(|branch| {
             matches!(branch.state, BranchState::Ready { .. }) && !branch.only_looks()
         });
+        if let Some(detail) = &self.expanded_step {
+            let step = detail
+                .place
+                .step
+                .as_ref()
+                .and_then(|id| branch?.step(id))
+                .cloned();
+            match step {
+                Some(step) => detail.set_step(&step, cx),
+                None => self.expanded_step = None,
+            }
+        }
         if can_be_merged {
             self.look_what_project_is_on(cx);
         }

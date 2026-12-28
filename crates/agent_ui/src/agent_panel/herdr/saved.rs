@@ -132,6 +132,30 @@ impl AgentPanel {
             })
     }
 
+    pub fn saved_agents_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ContextMenu> {
+        let agents = self
+            .herdr
+            .project_state(cx)
+            .into_iter()
+            .flat_map(|state| &state.saved)
+            .map(|agent| Kept::Agent(agent.name.clone()))
+            .collect::<Vec<_>>();
+        let panel = cx.weak_entity();
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            let menu = kept_entries(menu, &agents, &panel);
+            menu.when(!agents.is_empty(), |menu| menu.separator())
+                .entry("New agent…", None, move |window, cx| {
+                    panel
+                        .update(cx, |panel, cx| panel.describe_new_agent(window, cx))
+                        .log_err();
+                })
+        })
+    }
+
     fn build_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
         let project = self.herdr.project_state(cx);
         let has_manager = project.is_some_and(|project| project.project_manager().is_some());
@@ -242,23 +266,24 @@ fn add_kept(
         return menu;
     }
     let panel = panel.clone();
-    menu.submenu(title, move |menu, _, _| {
-        all.iter().fold(menu, |menu, kept| {
-            let kept = kept.clone();
-            let panel = panel.clone();
-            menu.submenu(kept.name().to_owned(), move |menu, _, _| {
-                let does =
-                    |act: fn(&mut AgentPanel, Kept, &mut Window, &mut Context<AgentPanel>)| {
-                        let (kept, panel) = (kept.clone(), panel.clone());
-                        move |window: &mut Window, cx: &mut App| {
-                            panel
-                                .update(cx, |panel, cx| act(panel, kept.clone(), window, cx))
-                                .log_err();
-                        }
-                    };
-                menu.entry("Open file", None, does(AgentPanel::open_kept))
-                    .entry("Remove…", None, does(AgentPanel::remove_kept))
-            })
+    menu.submenu(title, move |menu, _, _| kept_entries(menu, &all, &panel))
+}
+
+fn kept_entries(menu: ContextMenu, all: &[Kept], panel: &WeakEntity<AgentPanel>) -> ContextMenu {
+    all.iter().fold(menu, |menu, kept| {
+        let kept = kept.clone();
+        let panel = panel.clone();
+        menu.submenu(kept.name().to_owned(), move |menu, _, _| {
+            let does = |act: fn(&mut AgentPanel, Kept, &mut Window, &mut Context<AgentPanel>)| {
+                let (kept, panel) = (kept.clone(), panel.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    panel
+                        .update(cx, |panel, cx| act(panel, kept.clone(), window, cx))
+                        .log_err();
+                }
+            };
+            menu.entry("Open file", None, does(AgentPanel::open_kept))
+                .entry("Remove…", None, does(AgentPanel::remove_kept))
         })
     })
 }

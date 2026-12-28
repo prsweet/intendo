@@ -165,6 +165,21 @@ impl PlanView {
         self.project_changed(None, cx);
     }
 
+    pub fn show_branch_details(
+        &mut self,
+        branch: &BranchId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tree) = &self.tree
+            && let Some(branch) = tree.branch(branch)
+        {
+            let place = branch.place();
+            self.select(Spot::At(place.clone()), window, cx);
+            self.open_detail(place, cx);
+        }
+    }
+
     /// Whether the project has changes that a branch would not start with.
     pub fn set_has_uncommitted_changes(&mut self, has: bool, cx: &mut Context<Self>) {
         if self.has_uncommitted_changes != has {
@@ -230,7 +245,7 @@ impl PlanView {
     }
 
     fn set_tree(&mut self, tree: Tree, window: Option<&Window>, cx: &mut Context<Self>) {
-        let layout = Layout::of(&tree);
+        let layout = Layout::of(&tree, self.layout.stacked);
         let is_other_plan = self
             .tree
             .as_ref()

@@ -3,7 +3,7 @@
 use agent_hub_client::{
     Branch, BranchDecision, BranchPlace, BranchState, Merging, PlanState, Standing,
 };
-use ui::{Tooltip, prelude::*};
+use ui::{Tooltip, WithScrollbar, prelude::*};
 
 use super::{Asks, BranchActions, Decides, ToolbarOf};
 use crate::buttons::{decides, failure, findable, primary};
@@ -37,6 +37,11 @@ impl Render for BranchActions {
             |place| place.folder.clone(),
         );
         let ask = match &self.asks {
+            Some(Asks::Note { note, .. }) if self.page_content.is_some() => v_flex()
+                .gap_1p5()
+                .child(Label::new("What should the agents change?").size(LabelSize::Small))
+                .child(note.clone())
+                .into_any_element(),
             Some(Asks::Note { note, .. }) => note.clone().into_any_element(),
             Some(Asks::Command { note, .. }) => v_flex()
                 .gap_1p5()
@@ -84,20 +89,89 @@ impl Render for BranchActions {
                 .children(failure)
                 .child(ask);
         }
-        let is_page = self.page_content.is_some();
-        // Where there is little room, it is for what is to be decided now.
-        let has_outcome = !self.outcome.read(cx).source().is_empty() && (is_page || !is_refused);
-        // Below it, its manager keeps room to be talked to.
-        let is_above_manager = !is_page && branch.branch.manager.is_some();
+        let pull_request = link.map(|link| {
+            h_flex().child(
+                Button::new("pushed-link", "Open pull request")
+                    .tab_index(0_isize)
+                    .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                    .tooltip(Tooltip::text(link.clone()))
+                    .on_click(move |_, _, cx| cx.open_url(&link)),
+            )
+        });
+        let has_outcome = !self.outcome.read(cx).source().is_empty();
+        if let Some(content) = &self.page_content {
+            let status = if is_refused {
+                "Merge blocked".into()
+            } else {
+                line
+            };
+            let header = self.result_header(branch, &tree.plan, status, cx);
+            let column = || v_flex().w_full().max_w(rems(46.)).px_4().flex_none();
+            let body = v_flex()
+                .id("branch-report-body")
+                .track_scroll(&self.report_scroll)
+                .debug_selector(|| "branch-report-body".into())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .items_center()
+                .child(
+                    column()
+                        .pt_4()
+                        .gap_3()
+                        .children(refusal)
+                        .when(has_outcome, |this| {
+                            this.child(rendered(&self.outcome, report_links, window, cx))
+                        })
+                        .children(pull_request)
+                        .child(content.clone())
+                        .children(self.steps_heading(branch)),
+                )
+                .children(branch.steps.iter().enumerate().map(|(index, step)| {
+                    column().child(self.result_step(index, step, branch, &tree.plan, window, cx))
+                }))
+                .child(div().h_4().flex_none())
+                .vertical_scrollbar_for(&self.report_scroll, window, cx);
+            let has_footer = !branch.branch.state.is_over()
+                || matches!(
+                    branch.branch.state,
+                    BranchState::Merged {
+                        commit: Some(_),
+                        ..
+                    }
+                )
+                || failure.is_some()
+                || self.asks.is_some();
+            let colors = cx.theme().colors();
+            return v_flex()
+                .size_full()
+                .key_context("BranchActions")
+                .child(header)
+                .child(body)
+                .when(has_footer, |this| {
+                    this.child(
+                        v_flex()
+                            .id("branch-review-actions")
+                            .debug_selector(|| "branch-review-actions".into())
+                            .flex_none()
+                            .max_h_1_2()
+                            .overflow_y_scroll()
+                            .border_t_1()
+                            .border_color(colors.border)
+                            .bg(colors.panel_background)
+                            .px_3()
+                            .py_2()
+                            .gap_1p5()
+                            .children(failure)
+                            .child(ask),
+                    )
+                });
+        }
+        let is_above_manager = branch.branch.manager.is_some();
         v_flex()
             .key_context("BranchActions")
             .w_full()
-            // The buttons stay in view, however long the report is.
-            .when(!is_page && !is_above_manager, |this| this.max_h_full())
-            // About seventy characters.
-            .when(is_page && branch.branch.screens.is_empty(), |this| {
-                this.max_w(rems(35.))
-            })
+            .when(!is_above_manager, |this| this.max_h_full())
             .gap_2()
             .when(!is_refused, |this| {
                 this.child(
@@ -107,27 +181,17 @@ impl Render for BranchActions {
                         .child(Label::new(line).size(LabelSize::Small).truncate()),
                 )
             })
-            .when(has_outcome, |this| {
+            .when(has_outcome && !is_refused, |this| {
                 this.child(
                     div()
                         .id("branch-outcome")
-                        .when(!is_page, |this| this.min_h_0().overflow_y_scroll())
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .when(is_above_manager, |this| this.max_h_64())
                         .child(rendered(&self.outcome, report_links, window, cx)),
                 )
             })
-            .when_some(link, |this, link| {
-                this.child(
-                    h_flex().child(
-                        Button::new("pushed-link", "Open pull request")
-                            .tab_index(0_isize)
-                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                            .tooltip(Tooltip::text(link.clone()))
-                            .on_click(move |_, _, cx| cx.open_url(&link)),
-                    ),
-                )
-            })
-            .children(self.page_content.clone())
+            .children(pull_request)
             .children(refusal)
             .children(failure)
             .child(ask)
@@ -212,6 +276,7 @@ impl BranchActions {
                 .tooltip(Tooltip::text("Ends the checks and merges nothing"));
             h_flex()
                 .gap_1()
+                .flex_wrap()
                 .child(findable("stop-merge", stop))
                 .child(self.render_merge_unchecked("Merge without waiting", cx))
                 .into_any_element()
@@ -281,6 +346,47 @@ impl BranchActions {
             // Apart from the others, as it throws work away.
             findable("discard-branch", discard.color(Color::Muted)).ml_auto()
         });
+        if self.page_content.is_some() {
+            let more = (work.is_some() || tries.is_some() || discard.is_some()).then(|| {
+                let button = IconButton::new("more-actions", IconName::Ellipsis)
+                    .tab_index(0_isize)
+                    .toggle_state(self.more_actions)
+                    .aria_label("More branch actions")
+                    .tooltip(Tooltip::text("More branch actions"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.more_actions = !this.more_actions;
+                        cx.notify();
+                    }));
+                findable("more-actions", button)
+            });
+            return v_flex()
+                .gap_1p5()
+                .children(self.render_goes_elsewhere(branch))
+                .when(self.more_actions, |this| {
+                    this.child(
+                        h_flex()
+                            .gap_1()
+                            .flex_wrap()
+                            .pb_1p5()
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .children(files.map(|button| findable("open-files", button)))
+                            .children(tries)
+                            .children(push.map(|button| findable("push-branch", button)))
+                            .children(discard),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(more)
+                        .children(send_back.map(|button| findable("send-branch-back", button)))
+                        .child(div().flex_1())
+                        .children(review)
+                        .children(self.render_ways_to_end(branch, cx)),
+                );
+        }
         let has_tries = tries.is_some();
         let fits_one_row = !has_tries || is_to_read || (push.is_none() && send_back.is_none());
         let row = || h_flex().flex_wrap().gap_1();
@@ -325,12 +431,14 @@ impl BranchActions {
             .on_click(cx.listener(|this, _, _, cx| this.open_terminal(None, cx)));
         h_flex()
             .gap_1()
-            .child(self.render_run(cx))
+            .when(self.page_content.is_none(), |this| {
+                this.child(self.render_run(cx))
+            })
             .children(change.map(|button| findable("change-command", button)))
             .child(findable("open-terminal", terminal))
     }
 
-    fn render_run(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_run(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let saved = self.run_command(cx).saved;
         let is_running = self.terminals.iter().any(|it| it.runs.is_some());
         let tip: SharedString = match (&saved, is_running) {
@@ -340,6 +448,9 @@ impl BranchActions {
         };
         let run = Button::new("run-branch", if is_running { "Run again" } else { "Run" })
             .tab_index(0_isize)
+            .disabled(
+                self.page_content.is_some() && (self.asks.is_some() || self.sending.is_busy()),
+            )
             .start_icon(Icon::new(IconName::PlayOutlined).size(IconSize::Small))
             .tooltip(Tooltip::text(tip))
             .on_click(cx.listener(|this, _, window, cx| this.run(false, window, cx)));
@@ -374,7 +485,13 @@ impl BranchActions {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(findable("confirm", confirm.style(ButtonStyle::Outlined)))
+                    .child(findable(
+                        "confirm",
+                        confirm.style(ButtonStyle::Outlined).when(
+                            self.page_content.is_some() && button == Decides::Discard,
+                            |this| this.color(Color::Error),
+                        ),
+                    ))
                     .child(
                         Button::new("keep", "Back")
                             .tab_index(0_isize)
@@ -433,6 +550,7 @@ impl BranchActions {
         let has_printed = !self.printed.read(cx).source().is_empty();
         h_flex()
             .gap_1()
+            .flex_wrap()
             .child(findable("send-refusal-back", send_back))
             .child(findable("merge-branch", again))
             .when(has_printed, |this| {

@@ -25,6 +25,20 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
     let folder = tempfile::tempdir()?.keep().canonicalize()?.join("shop");
     std::fs::create_dir_all(&folder)?;
     let branch = BranchFolder::make(&folder)?;
+    for name in ["sessions-visit", "sessions-docs"] {
+        let worktree = folder.with_file_name(name);
+        super::branch::git(
+            &folder,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                &format!("intendo/{name}"),
+                &worktree.to_string_lossy(),
+            ],
+        )?;
+    }
     let agents = cx.update(|cx| {
         theme_settings::load_user_theme(
             &ThemeRegistry::global(cx),
@@ -52,6 +66,9 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
         own_terminal: None,
         suffix: format!("{width}_{suffix}"),
     };
+    if std::env::var_os("AGENT_PICTURES_RESULTS").is_some() {
+        return shown.results(&branch, &folder, cx);
+    }
     if std::env::var_os("AGENT_PICTURES_SCREENS").is_some() {
         return shown.screens(&branch, &folder, cx);
     }
@@ -59,7 +76,7 @@ pub fn take_pictures(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) ->
         return shown.connect(cx);
     }
     if std::env::var_os("AGENT_PICTURES_BRANCH").is_none() {
-        shown.take_all(is_narrow, cx)?;
+        shown.take_all(is_narrow, &branch, &folder, cx)?;
     }
     let suffix = shown.suffix.clone();
     shown
@@ -89,7 +106,75 @@ struct Shown {
 }
 
 impl Shown {
-    fn take_all(&mut self, is_narrow: bool, cx: &mut VisualTestAppContext) -> Result<()> {
+    fn results(
+        &mut self,
+        folder: &BranchFolder,
+        root: &Path,
+        cx: &mut VisualTestAppContext,
+    ) -> Result<()> {
+        let mut ready = folder.project(root)?;
+        let step = ready
+            .plans
+            .first_mut()
+            .and_then(|plan| plan.branches.first_mut())
+            .and_then(|branch| branch.steps.first_mut())
+            .context("the fixture has no writer")?;
+        step.sent_comments
+            .push("Keep existing sessions valid when this ships.".into());
+        self.set(ready.clone(), cx)?;
+        self.show_branch_of(Example::Ready, cx)?;
+        self.picture("finished", cx)?;
+        let mut failed = folder.project(root)?;
+        let branch = failed
+            .plans
+            .first_mut()
+            .and_then(|plan| plan.branches.first_mut())
+            .context("the fixture has no branch")?;
+        branch.state = agent_hub_client::BranchState::Failed {
+            reason: "The session expiry check failed. The branch is still available for review."
+                .into(),
+        };
+        let step = branch
+            .steps
+            .iter_mut()
+            .find(|step| step.draft.id.0 == "tests")
+            .context("the fixture has no test step")?;
+        step.state = agent_hub_client::StepState::Failed {
+            reason: "A visit at exactly **30 days** renewed an expired session.".into(),
+        };
+        self.set(failed, cx)?;
+        self.picture("failed_result", cx)?;
+        for (example, name) in [
+            (Example::NotMerged, "blocked"),
+            (Example::Merged, "merged"),
+            (Example::ToRead, "read"),
+        ] {
+            self.set(folder.project_for(root, example)?, cx)?;
+            self.show_branch_of(example, cx)?;
+            self.picture(name, cx)?;
+        }
+        self.set(ready, cx)?;
+        self.show_branch_of(Example::Ready, cx)?;
+        let window = self.app.window.into();
+        let width = cx.update_window(window, |_, window, _| window.viewport_size().width)?;
+        // The first step in this fixture is visible at both window sizes.
+        cx.simulate_click(
+            window,
+            gpui::point(width - px(120.), px(433.)),
+            gpui::Modifiers::none(),
+        );
+        settle(cx);
+        self.picture("answer", cx)?;
+        Ok(())
+    }
+
+    fn take_all(
+        &mut self,
+        is_narrow: bool,
+        branch: &BranchFolder,
+        root: &Path,
+        cx: &mut VisualTestAppContext,
+    ) -> Result<()> {
         // A terminal stays once it was shown, so each example has all the agents of
         // the ones before it.
         let examples: &[Example] = if is_narrow {
@@ -112,8 +197,22 @@ impl Shown {
             ]
         };
         for example in examples {
-            self.set(example_project(*example), cx)?;
+            let state = if *example == Example::Ready {
+                branch.project(root)?
+            } else {
+                example_project(*example)
+            };
+            self.set(state, cx)?;
             self.picture(&format!("{example:?}").to_lowercase(), cx)?;
+            if *example == Example::Proposed && !is_narrow {
+                self.app
+                    .on_panel(cx, |panel, _, cx| panel.set_test_manager_below(true, cx))?;
+                settle(cx);
+                self.picture("manager_below", cx)?;
+                self.app
+                    .on_panel(cx, |panel, _, cx| panel.set_test_manager_below(false, cx))?;
+                settle(cx);
+            }
             if *example == Example::Ready {
                 self.show_branch_of(Example::Ready, cx)?;
                 self.picture("finished", cx)?;
@@ -125,6 +224,13 @@ impl Shown {
         self.set(example_project(Example::Running), cx)?;
         self.show_branch_of(Example::Running, cx)?;
         self.picture("swarm", cx)?;
+        let state = example_project(Example::Running);
+        let plan = state.plans.first().context("the example has no plan")?.id;
+        self.app.on_panel(cx, |panel, window, cx| {
+            panel.show_branch(plan, &BranchId("search".into()), window, cx)
+        })?;
+        settle(cx);
+        self.picture("branch_manager", cx)?;
 
         self.add_own_agents(cx)?;
         self.app.on_panel(cx, |panel, window, cx| {
@@ -196,7 +302,21 @@ impl Shown {
     }
 
     /// Has the hub say this about the project, and shows its agents as if they ran.
-    fn set(&mut self, state: ProjectState, cx: &mut VisualTestAppContext) -> Result<()> {
+    fn set(&mut self, mut state: ProjectState, cx: &mut VisualTestAppContext) -> Result<()> {
+        let folder = self
+            .agents
+            .read_with(cx, |agents, _| agents.directory().to_path_buf());
+        for agent in &mut state.agents {
+            match agent.address.as_str() {
+                "t1" => {
+                    agent.cli = Some("claude".into());
+                    agent.saved_as = Some("lead".into());
+                }
+                "t3" => agent.directory = folder.with_file_name("sessions-visit"),
+                "t4" => agent.directory = folder.with_file_name("sessions-docs"),
+                _ => {}
+            }
+        }
         let addresses = state
             .agents
             .iter()
@@ -296,10 +416,40 @@ impl OpenApp {
 fn output_of(address: &str) -> &'static str {
     match address {
         "t1" => {
-            "> Keep people signed in for 30 days, and let them pay without an account.\n\n\
-             I have looked at how sessions and the cart work. Here is what I propose:\n\
-             three branches, and the payment one waits for the sessions one.\n\n\
-             The plan is in the chart beside this. Nothing starts before you approve it.\n> "
+            "\x1b[1m> Keep sessions for 30 days.\x1b[0m\n\
+             Add guest checkout and live search.\n\n\
+             I split this into three branches.\n\n\
+             \x1b[1m1. Sessions\x1b[0m\n\
+             Renew the session on each visit.\n\
+             Test the 30-day boundary.\n\n\
+             \x1b[1m2. Guest checkout\x1b[0m\n\
+             Wait for the session changes, then\n\
+             let guests pay with an address.\n\n\
+             \x1b[1m3. Live search\x1b[0m\n\
+             Start from PR #12. This can run\n\
+             alongside the other work.\n\n\
+             > "
+        }
+        "t2" => {
+            "● Read src/session.rs\n\n\
+             The renewal change is in review.\n\
+             I asked for expiry tests before\n\
+             we move on to checkout.\n\n> "
+        }
+        "t3" => {
+            "● Read src/session.rs\n  ⎿ Read 214 lines\n\n\
+             The renewal check looks good.\n\
+             I'm checking the boundary at\n\
+             30 days.\n"
+        }
+        "t4" => {
+            "● Read docs/accounts.md\n\n\
+             I'm updating the session policy.\n\n\
+             Should old sessions end at once?\n> "
+        }
+        "t6" => {
+            "● Read src/search.rs\n\n\
+             I'm checking how the search field talks to the server in PR #12.\n"
         }
         _ => {
             "● Reading src/session.rs\n  ⎿ 214 lines\n● Update(src/session.rs)\n  \

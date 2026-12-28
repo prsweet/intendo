@@ -10,7 +10,11 @@ impl AgentPanel {
             None => Vec::from_iter(self.manager_terminal(cx)),
             Some(page) => {
                 let tiles = self.herdr.swarm.tiles(&page);
-                tiles.map(Tiles::terminal_ids).unwrap_or_default()
+                let mut shown = tiles.map(Tiles::terminal_ids).unwrap_or_default();
+                if self.shows_pinned_manager() {
+                    shown.extend(self.manager_terminal(cx));
+                }
+                shown
             }
         };
         let wanted = shown

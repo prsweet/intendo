@@ -214,24 +214,36 @@ impl PlanView {
             },
         );
         let colors = cx.theme().colors();
-        let line_color = colors.text_muted.opacity(0.45);
-        let selected_line_color = colors.text;
+        let line_color = colors.text_muted.opacity(0.68);
+        let dot = colors.text_muted.opacity(0.23);
+        let selected_line_color = colors.text_accent;
         let selected = self.selected.clone();
         let lines = layout.clone();
-        let view = (!self.chart.is_zoomed_by_user).then(|| cx.entity());
+        let view = cx.entity();
+        let auto_fit = !self.chart.is_zoomed_by_user;
         let fitted_to = self.chart.fitted_to;
         let plan_width = self.layout.size.width;
         let is_hovered = self.chart.is_hovered;
         let cards = canvas(
             move |bounds, window, cx| {
                 let seen = window.content_mask().bounds;
-                if let Some(view) = view
-                    && fitted_to != Some((seen.size.width, plan_width))
-                    && (!is_hovered || fitted_to.is_none_or(|(width, _)| width != seen.size.width))
+                let stacked = seen.size.width < rem_size * 62.;
+                if stacked != layout.stacked
+                    || (auto_fit
+                        && fitted_to != Some((seen.size.width, plan_width))
+                        && (!is_hovered
+                            || fitted_to.is_none_or(|(width, _)| width != seen.size.width)))
                 {
                     view.update(cx, |view, cx| {
-                        let layout = view.layout.clone();
-                        view.chart.fit_width(seen.size.width, &layout, rem_size);
+                        if view.layout.stacked != stacked
+                            && let Some(tree) = &view.tree
+                        {
+                            view.layout = Layout::of(tree, stacked).into();
+                        }
+                        if auto_fit {
+                            view.chart
+                                .fit_width(seen.size.width, &view.layout, rem_size);
+                        }
                         cx.notify();
                     });
                     window.request_animation_frame();
@@ -251,6 +263,20 @@ impl PlanView {
                 })
             },
             move |bounds, mut cards: Vec<AnyElement>, window, cx| {
+                let seen = window.content_mask().bounds;
+                let spacing = px(18.);
+                let mut y = seen.top() + spacing / 2.;
+                while y < seen.bottom() {
+                    let mut x = seen.left() + spacing / 2.;
+                    while x < seen.right() {
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(point(x, y), size(px(1.5), px(1.5))),
+                            dot,
+                        ));
+                        x += spacing;
+                    }
+                    y += spacing;
+                }
                 let is_selected = |line: &Line| {
                     let selected = selected.as_ref();
                     selected == Some(&line.from) || selected == Some(&line.to)
@@ -337,7 +363,7 @@ fn paint_line(line: &Line, start: Point<Pixels>, scale: f32, color: Hsla, window
     {
         return;
     }
-    let mut path = PathBuilder::stroke(px(1.));
+    let mut path = PathBuilder::stroke(px(1.4));
     path.move_to(*first);
     for (from, to) in points.iter().zip(points.iter().skip(1)) {
         if from.x == to.x || from.y == to.y {

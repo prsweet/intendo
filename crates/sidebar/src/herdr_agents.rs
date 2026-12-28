@@ -29,6 +29,7 @@ pub(super) struct HerdrRow {
     workspace: Option<Entity<Workspace>>,
     /// The first of those that belong to no project here.
     starts_section: bool,
+    branch_count: usize,
     /// The last of the team, with the user's own agents below it.
     ends_team: bool,
 }
@@ -90,6 +91,7 @@ impl HerdrRow {
         EntryShape::Herdr {
             opens: self.opens.clone(),
             starts_section: self.starts_section,
+            starts_branches: self.branch_count > 0,
             ends_team: self.ends_team,
             has_detail: self.text.detail.is_some(),
         }
@@ -400,6 +402,7 @@ pub(super) fn add_herdr_rows(
             depth,
             workspace: workspace.cloned(),
             starts_section: false,
+            branch_count: 0,
             ends_team: false,
         })
     };
@@ -441,10 +444,17 @@ pub(super) fn add_herdr_rows(
                 depth: row.depth,
                 workspace: workspace.cloned(),
                 starts_section: false,
+                branch_count: 0,
                 ends_team: false,
             })
         });
         let mut tree = tree.collect::<Vec<_>>();
+        let mut branches = tree
+            .iter_mut()
+            .filter(|row| matches!(row.opens, Opens::Branch(..)));
+        if let Some(first) = branches.next() {
+            first.branch_count = 1 + branches.count();
+        }
         let own = by_project.remove(key).unwrap_or_default();
         let (waiting, others): (Vec<_>, Vec<_>) =
             own.into_iter().partition(|record| needs_user(record));

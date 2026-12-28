@@ -1,11 +1,15 @@
-use std::borrow::Cow;
-
-use agent_hub_client::{AgentChoice, Branch, Plan, StepKind, StepState, tokens_in_words};
-use gpui::{AnyView, Entity, Subscription};
+use agent_hub_client::{
+    AgentChoice, Branch, BranchId, Plan, PlanId, Seat, Step, StepId, StepKind, StepState,
+    tokens_in_words,
+};
+use agent_hub_store::ProjectAgents;
+use agent_picker::AgentOptions;
+use gpui::{AnyView, Entity, EventEmitter, Subscription};
 use markdown::Markdown;
 use ui::{Tooltip, prelude::*};
 
 use crate::buttons::{findable, step_button};
+use crate::layout::Spot;
 use crate::step_actions::StepActions;
 use crate::text::{TextLinks, rendered, set_text};
 use crate::tree::{Place, TreeBranch, TreeStep};
@@ -42,63 +46,238 @@ fn about(branch: &Branch) -> String {
     about
 }
 
-impl PlanView {
-    pub(crate) fn open_detail(&mut self, place: Place, cx: &mut Context<Self>) {
-        let is_open = self.detail.as_ref().is_some_and(|it| it.place == place);
-        let Some(plan) = self.tree.as_ref().map(|tree| tree.plan.id) else {
-            return;
-        };
-        if is_open {
-            return;
-        }
-        let project = self.project.clone();
-        let branch = place.branch.clone();
-        let (actions, subscription) = match place.step.clone() {
-            Some(step) => {
-                let actions = cx.new(|cx| StepActions::new(project, plan, branch, step, cx));
-                (actions.into(), None)
-            }
-            None => {
-                let actions = cx.new(|cx| BranchActions::new(project, plan, branch, cx));
-                let subscription = cx.subscribe(&actions, |_, _, event: &PlanViewEvent, cx| {
-                    cx.emit(event.clone())
-                });
-                (actions.into(), Some(subscription))
-            }
-        };
-        self.detail = Some(Detail {
+impl Detail {
+    fn new(
+        place: Place,
+        actions: AnyView,
+        subscription: Option<Subscription>,
+        cx: &mut App,
+    ) -> Self {
+        Self {
             place,
             task: cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx)),
             outcome: cx.new(|cx| Markdown::new(SharedString::default(), None, None, cx)),
             actions,
             _subscription: subscription,
+        }
+    }
+
+    pub(crate) fn for_step(
+        project: Entity<ProjectAgents>,
+        plan: PlanId,
+        branch: BranchId,
+        step: StepId,
+        cx: &mut App,
+    ) -> Self {
+        let place = Place {
+            branch: branch.clone(),
+            step: Some(step.clone()),
+        };
+        let actions = cx.new(|cx| StepActions::new(project, plan, branch, step, cx));
+        Self::new(place, actions.into(), None, cx)
+    }
+
+    pub(crate) fn set_step(&self, step: &Step, cx: &mut App) {
+        let outcome = match &step.state {
+            StepState::Failed { reason } => reason.as_str(),
+            state => state.answer().unwrap_or_default(),
+        };
+        set_text(&self.task, &step.draft.task, cx);
+        set_text(&self.outcome, outcome, cx);
+    }
+
+    pub(crate) fn render_step<V: EventEmitter<PlanViewEvent>>(
+        &self,
+        step: &TreeStep,
+        branch: &TreeBranch,
+        plan: &Plan,
+        choice: &AgentChoice,
+        project: &Entity<ProjectAgents>,
+        window: &Window,
+        cx: &mut Context<V>,
+    ) -> Div {
+        let folder = step
+            .step
+            .folder
+            .clone()
+            .or_else(|| {
+                branch
+                    .branch
+                    .place
+                    .as_ref()
+                    .map(|place| place.folder.clone())
+            })
+            .unwrap_or_else(|| project.read(cx).directory().to_owned());
+        let links = || TextLinks::new(folder.clone(), cx.weak_entity());
+        let has_outcome = !self.outcome.read(cx).source().is_empty();
+        let title = match &step.step.state {
+            StepState::Failed { .. } => "Why it failed",
+            state if state.found().is_some() => "Changes requested",
+            _ => "Answer",
+        };
+        let seat = Seat::Employee {
+            plan: plan.id,
+            branch: branch.branch.id.clone(),
+            step: step.step.draft.id.clone(),
+        };
+        let tokens = plan
+            .used_by(|used| used.seat == seat)
+            .map(|spent| format!("{} tokens", tokens_in_words(spent.tokens())));
+        let model = project
+            .read(cx)
+            .state()
+            .map(|state| AgentOptions::of(state).runs_on_in_short(choice))
+            .filter(|name| !name.is_empty());
+        let mut facts = vec![choice.name().to_owned()];
+        facts.extend(model.map(|model| model.to_string()));
+        facts.extend(tokens);
+        let changes = changes_of(step, branch).map(|event| {
+            let label = match &event {
+                PlanViewEvent::ShowCommit { commit } => format!(
+                    "Show changes · {}",
+                    commit.chars().take(8).collect::<String>()
+                ),
+                _ => "Show changes".to_owned(),
+            };
+            let button = Button::new("step-changes", label)
+                .tab_index(0_isize)
+                .tooltip(Tooltip::text("Changes from this step"))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())));
+            findable("step-changes", button)
+        });
+        let feedback = &step.step.sent_comments;
+        let border = cx.theme().colors().border;
+        let earlier = step
+            .step
+            .attempts
+            .iter()
+            .rev()
+            .filter_map(|attempt| attempt.commit.as_ref())
+            .skip(1);
+        v_flex()
+            .w_full()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        Label::new(facts.join(" · "))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(div().flex_1())
+                    .children(changes)
+                    .children(earlier.enumerate().map(|(index, commit)| {
+                        let event = PlanViewEvent::ShowCommit {
+                            commit: commit.clone(),
+                        };
+                        Button::new(
+                            ("previous-commit", index),
+                            commit.chars().take(8).collect::<String>(),
+                        )
+                        .tab_index(0_isize)
+                        .tooltip(Tooltip::text(format!("Earlier commit · {commit}")))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+                    })),
+            )
+            .when(has_outcome, |this| {
+                this.child(section(title))
+                    .child(rendered(&self.outcome, links(), window, cx))
+            })
+            .child(self.actions.clone())
+            .when(!feedback.is_empty(), |this| {
+                this.child(section("Your feedback")).child(
+                    v_flex()
+                        .debug_selector(|| "step-feedback".into())
+                        .gap_1p5()
+                        .border_l_2()
+                        .border_color(border)
+                        .pl_2()
+                        .children(
+                            feedback
+                                .iter()
+                                .map(|comment| Label::new(comment.clone()).size(LabelSize::Small)),
+                        ),
+                )
+            })
+            .when(has_outcome || !feedback.is_empty(), |this| {
+                this.child(section("Original task"))
+            })
+            .child(rendered(&self.task, links(), window, cx))
+            .child(
+                Label::new(step_facts(step, branch).join(" · "))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .when_some(step.step.why_later.clone(), |this, why| {
+                this.child(section("Added by the branch manager later"))
+                    .children(paragraph(why))
+            })
+            .children(agent_context(choice))
+    }
+}
+
+fn agent_context(choice: &AgentChoice) -> Option<Div> {
+    let context = v_flex().gap_1();
+    match choice {
+        AgentChoice::New(agent) => Some(
+            context
+                .child(section(format!("New agent: {}", agent.name)))
+                .children(paragraph(agent.why.clone()))
+                .children(paragraph(agent.instructions.clone())),
+        ),
+        AgentChoice::Saved { why: Some(why), .. } => Some(
+            context
+                .child(section(NOT_ITS_OWN))
+                .children(paragraph(why.clone())),
+        ),
+        _ => None,
+    }
+}
+
+impl PlanView {
+    pub(crate) fn open_detail(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.detail.as_ref().is_some_and(|it| it.place == place) {
+            return;
+        }
+        let Some(plan) = self.tree.as_ref().map(|tree| tree.plan.id) else {
+            return;
+        };
+        let project = self.project.clone();
+        let branch = place.branch.clone();
+        self.detail = Some(match place.step.clone() {
+            Some(step) => Detail::for_step(project, plan, branch, step, cx),
+            None => {
+                let actions = cx.new(|cx| BranchActions::new(project, plan, branch, cx));
+                let subscription = cx.subscribe(&actions, |_, _, event: &PlanViewEvent, cx| {
+                    cx.emit(event.clone())
+                });
+                Detail::new(place, actions.into(), Some(subscription), cx)
+            }
         });
         self.update_detail(cx);
         cx.notify();
     }
 
-    /// Closes it if what it is about does not exist any more.
     pub(crate) fn update_detail(&mut self, cx: &mut Context<Self>) {
-        let texts = self.detail.as_ref().zip(self.tree.as_ref());
-        let texts = texts.and_then(|(detail, tree)| {
-            let place = &detail.place;
-            let branch = tree.branch(&place.branch)?;
-            let Some(step) = &place.step else {
-                return Some((detail, Cow::Owned(about(&branch.branch)), ""));
-            };
-            let step = &branch.step(step)?.step;
-            let outcome = match &step.state {
-                StepState::Failed { reason } => reason,
-                state => state.answer().unwrap_or_default(),
-            };
-            Some((detail, Cow::Borrowed(step.draft.task.as_str()), outcome))
-        });
-        match texts {
-            Some((detail, task, outcome)) => {
-                set_text(&detail.task, &task, cx);
-                set_text(&detail.outcome, outcome, cx);
-            }
-            None => self.detail = None,
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let Some(branch) = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.branch(&detail.place.branch))
+        else {
+            self.detail = None;
+            return;
+        };
+        match &detail.place.step {
+            None => set_text(&detail.task, &about(&branch.branch), cx),
+            Some(id) => match branch.step(id) {
+                Some(step) => detail.set_step(&step.step, cx),
+                None => self.detail = None,
+            },
         }
     }
 
@@ -121,32 +300,46 @@ impl PlanView {
         };
         let title = step.map_or(&branch.branch.title, |step| &step.step.draft.title);
         let standing = step.map_or(branch.standing, |step| step.standing);
-        let facts = match step {
-            Some(step) => step_facts(step, branch),
-            None => branch_facts(branch, &tree.plan),
-        };
         let name = match step {
             Some(step) => format!("{} · {}", branch_name(branch), step_name(step)),
             None => branch_name(branch),
         };
-        let why_later = step.and_then(|step| step.step.why_later.clone());
-        let limit = step.is_none().then(|| self.render_limit(branch, cx));
-        let changes = step.and_then(|step| changes_of(step, branch)).map(|event| {
-            Button::new("step-changes", "Show changes")
-                .tab_index(0_isize)
-                .tooltip(Tooltip::text("Only what this step changed"))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+        let navigation = step.and_then(|step| {
+            let index = branch
+                .steps
+                .iter()
+                .position(|item| item.step.draft.id == step.step.draft.id)?;
+            let go = |id: &'static str, icon, label, neighbor: Option<&TreeStep>| {
+                let place = neighbor.map(|next| branch.place_of(next));
+                step_button(
+                    id,
+                    id.into(),
+                    icon,
+                    label,
+                    place.is_some(),
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(place) = &place {
+                            this.select(Spot::At(place.clone()), window, cx);
+                            this.open_detail(place.clone(), cx);
+                        }
+                    }),
+                )
+            };
+            let previous = index
+                .checked_sub(1)
+                .and_then(|index| branch.steps.get(index));
+            let next = branch.steps.get(index + 1);
+            (branch.steps.len() > 1).then(|| {
+                h_flex()
+                    .child(go(
+                        "previous-step",
+                        IconName::ChevronLeft,
+                        "Previous step",
+                        previous,
+                    ))
+                    .child(go("next-step", IconName::ChevronRight, "Next step", next))
+            })
         });
-        let choice = match step {
-            Some(step) => Some(&step.step.draft.who),
-            None => branch.branch.manager.as_ref().map(|it| &it.choice),
-        };
-        let choice = choice.map(|proposed| self.edits().agent(&detail.place, proposed).clone());
-        let (new_agent, changed_because) = match choice {
-            Some(AgentChoice::New(agent)) => (Some(agent), None),
-            Some(AgentChoice::Saved { why, .. }) => (None, why),
-            None => (None, None),
-        };
         let party = match step {
             Some(step) => step.step.agent.as_ref(),
             None => {
@@ -156,23 +349,56 @@ impl PlanView {
         };
         let address = party.and_then(|party| party.address.clone());
         let place = branch.branch.place.as_ref();
-        let folder = step
-            .and_then(|step| step.step.folder.clone())
-            .or_else(|| place.map(|place| place.folder.clone()))
-            .unwrap_or_else(|| self.project.read(cx).directory().to_owned());
-        let outcome_title = match step.map(|step| &step.step.state) {
-            Some(StepState::Failed { .. }) => "Why it failed",
-            _ => "Answer",
+        let result = matches!(
+            branch.branch.state,
+            agent_hub_client::BranchState::Ready { .. }
+                | agent_hub_client::BranchState::Failed { .. }
+        ) || branch.branch.state.is_over();
+        let body = if let Some(step) = step {
+            let choice = self.edits().agent(&detail.place, &step.step.draft.who);
+            detail.render_step(step, branch, &tree.plan, choice, &self.project, window, cx)
+        } else {
+            let folder = place
+                .map(|place| place.folder.clone())
+                .unwrap_or_else(|| self.project.read(cx).directory().to_owned());
+            let links = TextLinks::new(folder, cx.weak_entity());
+            let facts = branch_facts(branch, &tree.plan);
+            let context = branch.branch.manager.as_ref().and_then(|manager| {
+                agent_context(self.edits().agent(&detail.place, &manager.choice))
+            });
+            v_flex()
+                .gap_2()
+                .when(result, |this| {
+                    this.child(detail.actions.clone())
+                        .child(section("Original goal"))
+                })
+                .child(rendered(&detail.task, links, window, cx))
+                .when(!facts.is_empty(), |this| {
+                    this.child(
+                        Label::new(facts.join(" · "))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .child(self.render_limit(branch, cx))
+                .children(context)
+                .when(!result, |this| this.child(detail.actions.clone()))
         };
-        let has_outcome = !detail.outcome.read(cx).source().is_empty();
-        let view = cx.entity().downgrade();
-        let links = || TextLinks::new(folder.clone(), view.clone());
-        let open_branch = (step.is_none() && place.is_some()).then(|| {
-            let event = PlanViewEvent::OpenBranch(tree.plan.id, branch.branch.id.clone());
-            Button::new("open-branch", "Go to branch")
+        let open_branch = (tree.plan.state.is_open()
+            && ((step.is_none() && place.is_some()) || result))
+            .then(|| {
+                let event = PlanViewEvent::OpenBranch(tree.plan.id, branch.branch.id.clone());
+                Button::new(
+                    "open-branch",
+                    if result {
+                        "Branch result"
+                    } else {
+                        "Go to branch"
+                    },
+                )
                 .tab_index(0_isize)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
-        });
+            });
         let open_agent = address.map(|address| {
             let event = PlanViewEvent::OpenAgent { address };
             Button::new("open-agent", "Go to agent")
@@ -192,8 +418,10 @@ impl PlanView {
                     h_flex()
                         .flex_shrink_0()
                         .px_3()
-                        .pt_2()
-                        .gap_2()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(colors.border_variant)
+                        .gap_1p5()
                         .when(tree.proposal.is_none() && step.is_some(), |this| {
                             this.child(StandingIcon::new(standing))
                         })
@@ -204,61 +432,32 @@ impl PlanView {
                                 .flex_shrink_0(),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Label::new(title.clone()).truncate()),
+                            div().flex_1().min_w_0().child(
+                                Label::new(title.clone())
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            ),
                         )
-                        .children(changes.map(|button| findable("step-changes", button)))
+                        .children(navigation)
                         .children(open_branch)
                         .children(open_agent.map(|button| findable("open-agent", button)))
                         .child(
                             IconButton::new("close-detail", IconName::Close)
                                 .icon_size(IconSize::Small)
                                 .tab_index(0_isize)
-                                .aria_label("Close")
+                                .aria_label("Close details")
+                                .tooltip(Tooltip::text("Close details"))
                                 .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
                         ),
                 )
                 .child(
                     v_flex()
-                        .id("plan-detail-text")
+                        .id(("plan-detail-text", detail.task.entity_id()))
                         .min_h_0()
                         .overflow_y_scroll()
                         .px_3()
-                        .pt_1()
-                        .pb_3()
-                        .gap_2()
-                        .when(!facts.is_empty(), |this| {
-                            this.child(
-                                Label::new(facts.join(" · "))
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                        })
-                        .children(limit)
-                        .child(rendered(&detail.task, links(), window, cx))
-                        .when_some(why_later, |this, why| {
-                            this.child(section("Added by the branch manager later"))
-                                .children(paragraph(why))
-                        })
-                        .when(has_outcome, |this| {
-                            this.child(section(outcome_title)).child(rendered(
-                                &detail.outcome,
-                                links(),
-                                window,
-                                cx,
-                            ))
-                        })
-                        .when_some(changed_because, |this, why| {
-                            this.child(section(NOT_ITS_OWN)).children(paragraph(why))
-                        })
-                        .when_some(new_agent, |this, agent| {
-                            this.child(section(format!("New agent: {}", agent.name)))
-                                .children(paragraph(agent.why))
-                                .children(paragraph(agent.instructions))
-                        })
-                        .child(detail.actions.clone()),
+                        .py_2()
+                        .child(body),
                 ),
         )
     }
@@ -330,7 +529,7 @@ fn branch_facts(branch: &TreeBranch, plan: &Plan) -> Vec<String> {
 fn section(title: impl Into<SharedString>) -> impl IntoElement {
     Label::new(title)
         .size(LabelSize::Small)
-        .color(Color::Muted)
+        .weight(gpui::FontWeight::SEMIBOLD)
         .mt_1()
 }
 

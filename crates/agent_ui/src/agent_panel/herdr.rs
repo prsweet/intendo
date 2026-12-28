@@ -238,7 +238,20 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_page(Page::Branch(plan, branch.clone()), window, cx);
+        if self
+            .plan(plan, cx)
+            .is_some_and(|plan| plan.state == agent_hub_client::PlanState::Proposed)
+        {
+            self.show_manager(window, cx);
+            self.reveal_plan(plan, cx);
+            if let Some(project) = &self.herdr.project {
+                project
+                    .plan_view
+                    .update(cx, |view, cx| view.show_branch_details(branch, window, cx));
+            }
+        } else {
+            self.show_page(Page::Branch(plan, branch.clone()), window, cx);
+        }
     }
 
     /// Shows the agent at this address where it belongs, whoever started it.
@@ -268,6 +281,10 @@ impl AgentPanel {
         })
     }
 
+    pub fn show_own_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_page(Page::Own, window, cx);
+    }
+
     fn show_swarm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.herdr.swarm.shown_page(self.herdr.project_state(cx));
         self.show_page(page, window, cx);
@@ -281,6 +298,7 @@ impl AgentPanel {
         if !self.offers_agents(cx) {
             return;
         }
+        self.restore_manager_layout();
         self.set_place(place);
         if matches!(self.base_view, BaseView::AgentThread { .. }) {
             self.set_base_view(BaseView::Uninitialized, false, window, cx);
@@ -288,12 +306,16 @@ impl AgentPanel {
         // From here focus moves on to the agent that is shown, once it is there.
         self.focus_handle.focus(window, cx);
         self.show_what_runs(window, cx);
+        if self.focus_handle.is_focused(window) && self.active_terminal_id().is_some() {
+            self.activation_focus_handle(cx).focus(window, cx);
+        }
         self.serialize(cx);
         cx.emit(AgentPanelEvent::ActiveViewChanged);
         cx.notify();
     }
 
     fn set_place(&mut self, place: Place) {
+        self.herdr.manager.focused_in_swarm = false;
         match place {
             Place::Manager => self.herdr.view = View::Manager,
             Place::Page(page) => {
@@ -328,9 +350,16 @@ impl AgentPanel {
     /// Makes sure that a terminal is where the user will look for it.
     pub(super) fn reveal_terminal(&mut self, terminal_id: TerminalId, window: &Window, cx: &App) {
         let place = self.place_of_terminal(terminal_id, cx);
+        if place == Place::Manager && self.shows_pinned_manager() {
+            self.herdr.manager.focused_in_swarm = true;
+            return;
+        }
         if let Place::Page(page) = &place {
             let leads = self.branch_manager_terminal(page, cx) == Some(terminal_id);
-            let tiles = self.herdr.swarm.tiles_mut(page.clone());
+            if !leads {
+                self.restore_branch_tiles(page);
+            }
+            let tiles = self.page_tiles_mut(page.clone(), window, cx);
             if !leads {
                 tiles.reveal(terminal_id, window);
             }
@@ -424,8 +453,11 @@ impl AgentPanel {
             self.wake_agents(window, cx);
         }
         if opening::is_known_what_runs(cx) {
+            if self.herdr.view == View::Manager || !self.herdr.swarm.manager_unpinned {
+                self.open_manager(window, cx);
+            }
             match self.place(cx) {
-                Place::Manager => self.open_manager(window, cx),
+                Place::Manager => {}
                 Place::Page(Page::Own) => self.open_own_agents(window, cx),
                 Place::Page(Page::Branch(plan, branch)) => {
                     self.open_branch(plan, branch, window, cx)
@@ -455,6 +487,12 @@ impl AgentPanel {
 
     /// The terminal that is typed into where the user looks now.
     fn wanted_terminal(&self, cx: &App) -> Option<TerminalId> {
+        if self.shows_pinned_manager()
+            && self.herdr.manager.focused_in_swarm
+            && let Some(manager) = self.manager_terminal(cx)
+        {
+            return Some(manager);
+        }
         match self.place(cx) {
             Place::Manager => self.manager_terminal(cx),
             Place::Page(page) => {
@@ -493,11 +531,12 @@ impl AgentPanel {
 
     /// Everything of AI mode, for the space that Zed's panel has for a chat.
     pub(super) fn render_agents(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.place(cx) {
-            Place::Manager => self.render_manager(cx),
-            Place::Page(Page::Own) => self.render_own_agents(cx),
-            Place::Page(Page::Branch(plan, branch)) => self.render_branch(plan, &branch, cx),
-        }
+        let page = match self.place(cx) {
+            Place::Manager => None,
+            Place::Page(Page::Own) => Some(self.render_own_agents(cx)),
+            Place::Page(Page::Branch(plan, branch)) => Some(self.render_branch(plan, &branch, cx)),
+        };
+        self.render_manager(page, cx)
     }
 
     /// Puts the switch above whatever the panel shows, and what needs the user
@@ -518,8 +557,17 @@ impl AgentPanel {
             .gap_1()
             .border_b_1()
             .border_color(cx.theme().colors().border)
-            .child(self.render_switch("Manager", View::Manager, shown, cx))
-            .child(self.render_switch("Swarm", View::Swarm, shown, cx))
+            .child(
+                h_flex()
+                    .gap_0p5()
+                    .p_0p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors().border)
+                    .bg(cx.theme().colors().editor_background)
+                    .child(self.render_switch("Manager", View::Manager, shown, cx))
+                    .child(self.render_switch("Swarm", View::Swarm, shown, cx)),
+            )
             .map(|header| match shown {
                 Some(View::Swarm) => header
                     .child(ui::Divider::vertical())

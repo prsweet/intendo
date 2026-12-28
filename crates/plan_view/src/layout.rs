@@ -4,9 +4,9 @@ use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 use crate::tree::{Place, Tree, TreeBranch};
 
 pub(crate) const MANAGER_SIZE: Size<Pixels> = size(px(200.), px(32.));
-/// With room for a title of two lines.
-pub(crate) const BRANCH_SIZE: Size<Pixels> = size(px(264.), px(118.));
-pub(crate) const STEP_SIZE: Size<Pixels> = size(px(256.), px(118.));
+const BRANCH_HEADING: Size<Pixels> = size(px(650.), px(40.));
+pub(crate) const BRANCH_SIZE: Size<Pixels> = size(px(230.), px(98.));
+pub(crate) const STEP_SIZE: Size<Pixels> = size(px(226.), px(98.));
 
 const MARGIN: Pixels = px(16.);
 const COLUMN_GAP: Pixels = px(32.);
@@ -15,7 +15,7 @@ const COLUMN_GAP: Pixels = px(32.);
 const TRUNK: Pixels = px(12.);
 const BESIDE_TRUNK: Pixels = px(24.);
 const STEP_GAP: Pixels = px(12.);
-const BRANCH_GAP: Pixels = px(28.);
+const BRANCH_GAP: Pixels = px(18.);
 /// How far a branch is moved in below the one it builds on.
 const INDENT: Pixels = px(40.);
 /// The height that a line takes which passes a column of steps.
@@ -42,6 +42,7 @@ pub(crate) enum Direction {
 /// the plan and not from how it stands, so nothing moves while agents work.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Layout {
+    pub(crate) stacked: bool,
     pub(crate) size: Size<Pixels>,
     pub(crate) cards: Vec<(Spot, Bounds<Pixels>)>,
     pub(crate) lines: Vec<Line>,
@@ -65,8 +66,11 @@ pub(crate) enum LineKind {
 }
 
 impl Layout {
-    pub(crate) fn of(tree: &Tree) -> Self {
-        let mut layout = Self::default();
+    pub(crate) fn of(tree: &Tree, stacked: bool) -> Self {
+        let mut layout = Self {
+            stacked,
+            ..Self::default()
+        };
         // It heads the branches instead of taking a column of its own, as width is
         // what a chart beside a terminal lacks.
         let manager = Bounds::new(point(MARGIN, MARGIN), MANAGER_SIZE);
@@ -75,7 +79,10 @@ impl Layout {
         let mut top = manager.bottom() + STEP_GAP;
         for (branch, depth) in tree.in_order() {
             let left = MARGIN + BESIDE_TRUNK + INDENT * depth as f32;
-            let bounds = Bounds::new(point(left, top), BRANCH_SIZE);
+            let bounds = Bounds::new(
+                point(left, top),
+                if stacked { BRANCH_HEADING } else { BRANCH_SIZE },
+            );
             layout.add_lines_to_branch(tree, branch, bounds, manager);
             let spot = Spot::At(branch.place());
             layout.cards.push((spot, bounds));
@@ -116,7 +123,10 @@ impl Layout {
                 lines
                     .filter(|line| line.from == *from)
                     .map(|line| &line.to)
-                    .filter(|to| self.bounds(to).is_some_and(|card| card.left() >= edge))
+                    .filter(|to| {
+                        matches!(to, Spot::At(place) if place.step.is_some())
+                            || self.bounds(to).is_some_and(|card| card.left() >= edge)
+                    })
                     .collect()
             }
             Direction::Up => cards
@@ -178,22 +188,43 @@ impl Layout {
 
     /// Returns where the branch ends at the bottom.
     fn add_steps(&mut self, branch: &TreeBranch, bounds: Bounds<Pixels>) -> Pixels {
-        let left_of = |column: usize| {
-            bounds.right() + COLUMN_GAP + (STEP_SIZE.width + COLUMN_GAP) * column as f32
+        let start = if self.stacked {
+            point(bounds.left() + INDENT / 2., bounds.bottom())
+        } else {
+            right_middle(bounds)
         };
-        let start = right_middle(bounds);
+        let first_row = if self.stacked {
+            bounds.bottom() + STEP_GAP
+        } else {
+            bounds.top()
+        };
+        let middle = first_row + STEP_SIZE.height / 2.;
+        let left_of =
+            |column: usize| start.x + COLUMN_GAP + (STEP_SIZE.width + COLUMN_GAP) * column as f32;
+        let leads_to = |card| {
+            let end = left_middle(card);
+            if self.stacked {
+                vec![start, point(start.x, end.y), end]
+            } else {
+                vec![start, end]
+            }
+        };
         if branch.is_to_be_planned() {
-            let origin = point(left_of(0), start.y - STEP_SIZE.height / 2.);
-            let card = Bounds::new(origin, STEP_SIZE);
+            let size = if self.stacked {
+                size(px(320.), px(44.))
+            } else {
+                STEP_SIZE
+            };
+            let card = Bounds::new(point(left_of(0), first_row), size);
             let spot = Spot::ToBePlanned(branch.place());
             self.lines.push(Line {
                 from: Spot::At(branch.place()),
                 to: spot.clone(),
                 kind: LineKind::Leads,
-                points: vec![start, left_middle(card)],
+                points: leads_to(card),
             });
             self.cards.push((spot, card));
-            return bounds.bottom();
+            return card.bottom();
         }
 
         let before = steps_before(branch);
@@ -220,7 +251,7 @@ impl Layout {
                     });
                     let heights = heights.collect::<Vec<_>>();
                     let middle = match heights.len() {
-                        0 => start.y,
+                        0 => middle,
                         count => heights.into_iter().sum::<Pixels>() / count as f32,
                     };
                     entries.push((middle, STEP_SIZE.height, Entry::Card(step)));
@@ -237,7 +268,7 @@ impl Layout {
             entries.sort_by_key(|(middle, ..)| *middle);
 
             let left = left_of(column);
-            let mut free_from = bounds.center().y - STEP_SIZE.height / 2.;
+            let mut free_from = first_row;
             for (middle, height, entry) in entries {
                 let top = (middle - height / 2.).max(free_from);
                 free_from = top + height + STEP_GAP;
@@ -274,7 +305,7 @@ impl Layout {
                     from: Spot::At(branch.place()),
                     to: spot.clone(),
                     kind: LineKind::Leads,
-                    points: vec![start, left_middle(card)],
+                    points: leads_to(card),
                 });
             }
             for earlier in before {
@@ -388,7 +419,7 @@ mod tests {
     }
 
     fn layout(branches: Vec<BranchDraft>) -> Layout {
-        Layout::of(&Tree::of(&plan(branches), &[]))
+        Layout::of(&Tree::of(&plan(branches), &[]), false)
     }
 
     fn assert_nothing_overlaps(layout: &Layout) {
@@ -398,6 +429,25 @@ mod tests {
             }
             assert!(Bounds::new(Point::default(), layout.size).contains(&card.bottom_right()));
         }
+    }
+
+    #[test]
+    fn branch_headings_leave_room_for_steps_and_keyboard_navigation() {
+        let plan = plan(vec![
+            steps("api", &["add", "docs<add", "test<add,docs", "alone"]),
+            after(steps("web", &["page"]), "api"),
+            steps("other", &[]),
+        ]);
+        let layout = Layout::of(&Tree::of(&plan, &[]), true);
+        assert_nothing_overlaps(&layout);
+        assert_eq!(
+            layout.next(&spot("api"), Direction::Right),
+            Some(&spot("api/add"))
+        );
+        assert_eq!(
+            layout.next(&spot("web/page"), Direction::Left),
+            Some(&spot("web"))
+        );
     }
 
     #[test]
@@ -463,11 +513,11 @@ mod tests {
             steps("api", &["add", "test<add"]),
             steps("web", &["a"]),
         ]);
-        let before = Layout::of(&Tree::of(&plan, &[]));
+        let before = Layout::of(&Tree::of(&plan, &[]), false);
         plan.branches[0].state = BranchState::Working;
         plan.branches[0].steps[0].state = StepState::done("Added");
         plan.branches[1].steps[0].returned = 2;
-        assert_eq!(Layout::of(&Tree::of(&plan, &[])), before);
+        assert_eq!(Layout::of(&Tree::of(&plan, &[]), false), before);
     }
 
     #[test]

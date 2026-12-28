@@ -36,23 +36,27 @@ impl PlanView {
         let number = |number: String| Label::new(number).size(LabelSize::Small);
         let agents = h_flex()
             .gap_1p5()
-            .child(muted("All branches: up to"))
+            .child(
+                Icon::new(IconName::Settings)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
             .child(button(
                 "fewer-agents",
                 IconName::Dash,
-                "Fewer agents at once",
+                "Reduce the maximum number of agents",
                 at_once(budget.at_once.saturating_sub(1)),
             ))
             .child(number(budget.at_once.to_string()))
             .child(button(
                 "more-agents",
                 IconName::Plus,
-                "More agents at once",
+                "Increase the maximum number of agents",
                 at_once(budget.at_once.saturating_add(1)),
             ))
             .child(muted(match budget.at_once {
-                1 => "agent at once",
-                _ => "agents at once",
+                1 => "agent max",
+                _ => "agents max",
             }));
         let tokens = budget.tokens.map(|tokens| {
             let chosen = |tokens| {
@@ -63,7 +67,6 @@ impl PlanView {
             };
             h_flex()
                 .gap_1p5()
-                .child(muted("No new step after"))
                 .child(button(
                     "fewer-tokens",
                     IconName::Dash,
@@ -77,7 +80,7 @@ impl PlanView {
                     "More tokens",
                     round_above(tokens).and_then(chosen),
                 ))
-                .child(muted("tokens"))
+                .child(muted("token limit"))
         });
         v_flex()
             .debug_selector(|| "budget".into())

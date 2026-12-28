@@ -20,6 +20,7 @@ pub(crate) struct Draft {
     note: Option<(Entity<Note>, [Subscription; 2])>,
     sending: Sending<Decides>,
     asks_whether_to_stop: bool,
+    shows_usage: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,14 +149,27 @@ impl PlanView {
         };
         // Of a change, whoever proposed it says why.
         let why = change.map_or(&tree.plan.why_team, |change| &change.why);
-        let expected = self.expected_of(proposal);
-        let expected = match used_so_far(tree) {
-            Some(used) => format!("{expected} Used so far: {}.", tokens_in_words(used)),
-            None => expected,
-        };
+        let expanded = self.draft.shows_usage;
+        let estimate = tokens_in_words(self.tokens_expected_of(proposal));
+        let limits = self.limits_left(proposal, now_ms());
+        let usage = Button::new("usage-details", format!("~{estimate} tokens"))
+            .label_size(LabelSize::Small)
+            .tab_index(0_isize)
+            .end_icon(
+                Icon::new(if expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(IconSize::XSmall),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.draft.shows_usage = !this.draft.shows_usage;
+                cx.notify();
+            }));
         v_flex()
-            .gap_2()
-            .when(!why.is_empty(), |this| {
+            .gap_1p5()
+            .when(!why.is_empty() && (expanded || change.is_some()), |this| {
                 this.child(
                     div()
                         .id("why")
@@ -165,14 +179,33 @@ impl PlanView {
                         .child(Label::new(why.clone()).size(LabelSize::Small)),
                 )
             })
+            .when(expanded, |this| {
+                let mut expected = self.expected_of(proposal);
+                if let Some(used) = used_so_far(tree) {
+                    expected.push_str(&format!(" Used so far: {}.", tokens_in_words(used)));
+                }
+                this.child(
+                    v_flex()
+                        .debug_selector(|| "expected".into())
+                        .child(muted(expected))
+                        .children(self.heavy_rules().map(muted)),
+                )
+            })
+            .children(render_limits(
+                limits
+                    .into_iter()
+                    .filter(|limit| expanded || limit.is_tight)
+                    .collect(),
+            ))
             .child(
-                v_flex()
-                    .debug_selector(|| "expected".into())
-                    .child(muted(expected))
-                    .children(render_limits(self.limits_left(proposal, now_ms())))
-                    .children(self.heavy_rules().map(muted)),
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .justify_between()
+                    .child(self.render_budget(tree, cx))
+                    .child(findable("usage-details", usage)),
             )
-            .child(self.render_budget(tree, cx))
             .when(self.leaves_changes_out(tree), |this| {
                 this.child(
                     h_flex()
@@ -198,8 +231,8 @@ impl PlanView {
                     .flex_wrap()
                     .gap_x_3()
                     .gap_y_1()
-                    .child(self.render_buttons(change.is_some(), cx))
                     .children(edits.map(muted))
+                    .child(self.render_buttons(change.is_some(), cx))
                     .into_any_element(),
             })
     }
@@ -232,10 +265,16 @@ impl PlanView {
             .disabled(sending.is_busy())
             .on_click(cx.listener(|this, _, window, cx| this.ask_for_note(window, cx)));
         h_flex()
-            .gap_1()
-            .child(findable("approve", approve))
-            .child(findable("ask-for-changes", ask))
+            .w_full()
+            .flex_wrap()
+            .gap_2()
             .child(findable("cancel", cancel))
+            .child(div().flex_1())
+            .child(findable(
+                "ask-for-changes",
+                ask.style(ButtonStyle::Outlined),
+            ))
+            .child(findable("approve", approve))
     }
 
     fn approve(&mut self, cx: &mut Context<Self>) {

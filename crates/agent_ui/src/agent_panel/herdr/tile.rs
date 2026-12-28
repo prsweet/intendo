@@ -2,11 +2,77 @@
 //! and one below about what it changed.
 
 use agent_grid::Side;
+use agent_hub_client::{AgentChoice, Seat};
+use agent_picker::AgentOptions;
 use gpui::{DragMoveEvent, Global, MouseButton};
 use ui::{AgentThreadStatus, CommonAnimationExt as _, DiffStat};
 use workspace::pane;
 
 use super::{notices::names, tiles::drop_side, *};
+
+pub(super) fn program_icon(cli: Option<&str>) -> Icon {
+    let icon = match cli {
+        Some("claude") => IconName::AiClaude,
+        Some("codex") => IconName::AiOpenAi,
+        _ => IconName::Terminal,
+    };
+    Icon::new(icon).size(IconSize::Small)
+}
+
+pub(super) fn agent_program(
+    project: &ProjectState,
+    agent: &agent_hub_client::Agent,
+    choice: Option<&AgentChoice>,
+) -> (Icon, Option<SharedString>) {
+    let saved = agent.saved_as.as_ref().map(AgentChoice::saved);
+    let choice = choice.or(saved.as_ref());
+    let options = choice.map(|_| AgentOptions::of(project));
+    let configured = options.as_ref().zip(choice);
+    let program = configured.and_then(|(options, choice)| options.cli_of(choice));
+    let cli = agent
+        .cli
+        .as_deref()
+        .or_else(|| program.map(|program| program.id.as_str()));
+    let label = configured
+        .filter(|_| program.map(|program| program.id.as_str()) == cli)
+        .map(|(options, choice)| options.runs_on_in_short(choice))
+        .filter(|label| !label.is_empty())
+        .or_else(|| {
+            cli.map(|id| {
+                project
+                    .clis
+                    .iter()
+                    .find(|program| program.id == id)
+                    .map_or_else(
+                        || SharedString::from(id),
+                        |program| program.name.clone().into(),
+                    )
+            })
+        });
+    (program_icon(cli), label)
+}
+
+pub(super) fn branch_label(branch: SharedString) -> impl IntoElement {
+    h_flex()
+        .id("terminal-git-branch")
+        .debug_selector(|| "terminal-git-branch".into())
+        .min_w_0()
+        .gap_1()
+        .child(
+            Icon::new(IconName::GitBranch)
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
+        .child(
+            div().min_w_0().child(
+                Label::new(branch.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            ),
+        )
+        .tooltip(Tooltip::text(branch))
+}
 
 const MAX_LISTED_FILES: usize = 8;
 
@@ -141,6 +207,7 @@ impl AgentPanel {
         &self,
         page: &Page,
         terminal_id: TerminalId,
+        width: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(terminal) = self.terminals.get(&terminal_id) else {
@@ -161,7 +228,7 @@ impl AgentPanel {
             .relative()
             .size_full()
             .overflow_hidden()
-            .child(self.render_tile_header(page, terminal_id, terminal, cx))
+            .child(self.render_tile_header(page, terminal_id, terminal, width, cx))
             .child(self.render_terminal(terminal_id, cx).flex_1().min_h_0())
             .children(self.render_tile_footer(terminal_id, cx))
             .when_some(shown_drop_side, |this, side| {
@@ -211,10 +278,9 @@ impl AgentPanel {
             },
         };
         let shared_files = self.shared_files(terminal_id, cx);
-        let branch = summary
-            .branch
-            .clone()
-            .unwrap_or_else(|| SharedString::from("No commits yet"));
+        if file_count == 0 && shared_files.is_none() {
+            return None;
+        }
         Some(
             h_flex()
                 .flex_none()
@@ -225,19 +291,6 @@ impl AgentPanel {
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .bg(cx.theme().colors().panel_background)
-                .child(
-                    Icon::new(IconName::GitBranch)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(branch)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
-                )
                 .when_some(shared_files, |this, (label, files)| {
                     this.child(
                         h_flex()
@@ -263,6 +316,7 @@ impl AgentPanel {
                             }),
                     )
                 })
+                .child(div().flex_1())
                 .when(file_count > 0, |this| {
                     this.child(
                         Label::new(if file_count == 1 {
@@ -327,11 +381,47 @@ impl AgentPanel {
         Some((label, listed.chain(more).join("\n")))
     }
 
+    fn tile_branch(&self, terminal: TerminalId, cx: &App) -> Option<SharedString> {
+        if let Some(directory) = self.herdr.tracked.get(&terminal) {
+            let summary = self.herdr.changes.read(cx).summary(directory)?;
+            return Some(
+                summary
+                    .branch
+                    .clone()
+                    .unwrap_or_else(|| "No commits yet".into()),
+            );
+        }
+        let (plan, branch) = self.branch_of_user_terminal(terminal, cx)?;
+        Some(
+            self.branch(plan, &branch, cx)?
+                .place
+                .as_ref()?
+                .git_branch
+                .clone()
+                .into(),
+        )
+    }
+
+    fn tile_program(&self, terminal: TerminalId, cx: &App) -> Option<(Icon, SharedString)> {
+        let project = self.herdr.project_state(cx)?;
+        let agent = project.agent(&self.agent_address(terminal, cx)?)?;
+        let choice = match &agent.seat {
+            Some(Seat::Employee { plan, branch, step }) => self
+                .branch(*plan, branch, cx)?
+                .step(step)
+                .map(|step| &step.draft.who),
+            _ => None,
+        };
+        let (icon, label) = agent_program(project, agent, choice);
+        Some((icon, label?))
+    }
+
     fn render_tile_header(
         &self,
         page: &Page,
         terminal_id: TerminalId,
         terminal: &AgentTerminal,
+        width: Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let is_active = self.active_terminal_id() == Some(terminal_id);
@@ -341,6 +431,8 @@ impl AgentPanel {
         let is_only_tile = tiles.is_none_or(|tiles| tiles.terminal_ids().len() <= 1);
         let is_maximized = tiles.is_some_and(|tiles| tiles.is_maximized(terminal_id));
         let status = terminal_agent_status(terminal_id, cx);
+        let branch = self.tile_branch(terminal_id, cx);
+        let program = self.tile_program(terminal_id, cx);
         let title = terminal.title(cx);
         let title = if title.is_empty() {
             SharedString::from("Terminal")
@@ -382,6 +474,7 @@ impl AgentPanel {
                 .size(IconSize::Small)
                 .color(Color::Accent)
                 .into_any_element(),
+            _ if let Some((icon, _)) = &program => icon.clone().into_any_element(),
             _ => Icon::new(IconName::Terminal)
                 .size(IconSize::Small)
                 .color(if is_active {
@@ -405,26 +498,36 @@ impl AgentPanel {
                 )
                 .child(title_editor)
                 .into_any_element(),
-            None => div()
+            None => h_flex()
                 .flex_1()
+                .gap_1p5()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
-                    Label::new(title.clone())
-                        .size(LabelSize::Small)
-                        .color(if is_active {
-                            Color::Default
-                        } else {
-                            Color::Muted
-                        })
-                        .truncate(),
+                    div().min_w_0().child(
+                        Label::new(title.clone())
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
                 )
+                .children(program.map(|(_, model)| {
+                    div().min_w_0().child(
+                        Label::new(model)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                }))
                 .into_any_element(),
         };
 
         let buttons = h_flex()
             .flex_none()
             .gap_0p5()
-            .when(!is_active, |this| this.visible_on_hover("agent-tile"))
+            .when(is_own && !is_active, |this| {
+                this.visible_on_hover("agent-tile")
+            })
             .when(status == AgentThreadStatus::Running, |this| {
                 this.child(
                     IconButton::new("stop", IconName::Stop)
@@ -502,13 +605,13 @@ impl AgentPanel {
                 )
             });
 
-        h_flex()
+        let narrow = width < px(380.);
+        v_flex()
             .id("agent-tile-header")
             .flex_none()
-            .h(Tab::container_height(cx))
-            .pl_2()
-            .pr_1()
-            .gap_1p5()
+            .px_2()
+            .py_1()
+            .overflow_hidden()
             .border_b_1()
             .border_color(colors.border)
             .bg(if is_active {
@@ -516,29 +619,47 @@ impl AgentPanel {
             } else {
                 colors.tab_bar_background
             })
-            .child(status_icon)
-            .child(title_element)
-            .when(!details.is_empty(), |this| {
-                this.child(
-                    div().flex_none().max_w(px(260.)).overflow_hidden().child(
-                        Label::new(details)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    ),
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h_8()
+                    .gap_1p5()
+                    .child(status_icon)
+                    .child(title_element)
+                    .when(!details.is_empty(), |this| {
+                        this.child(
+                            div().flex_none().max_w(px(260.)).overflow_hidden().child(
+                                Label::new(details)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                    })
+                    .when(
+                        status == AgentThreadStatus::WaitingForConfirmation,
+                        |this| {
+                            this.child(
+                                Label::new("Needs you")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Warning),
+                            )
+                        },
+                    )
+                    .when(!narrow, |this| {
+                        this.children(
+                            branch.clone().map(|branch| {
+                                div().max_w_1_2().min_w_0().child(branch_label(branch))
+                            }),
+                        )
+                    })
+                    .child(buttons),
+            )
+            .when(narrow, |this| {
+                this.children(
+                    branch.map(|branch| div().pl_5().w_full().child(branch_label(branch))),
                 )
             })
-            .when(
-                status == AgentThreadStatus::WaitingForConfirmation,
-                |this| {
-                    this.child(
-                        Label::new("Needs you")
-                            .size(LabelSize::Small)
-                            .color(Color::Warning),
-                    )
-                },
-            )
-            .child(buttons)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {

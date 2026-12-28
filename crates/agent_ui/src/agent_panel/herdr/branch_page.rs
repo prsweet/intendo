@@ -7,7 +7,6 @@ use std::rc::Rc;
 
 use agent_hub_client::{Branch, Plan};
 use agent_hub_store::branch_terminals;
-use agent_picker::AgentOptions;
 use gpui::{AnyView, DragMoveEvent};
 use plan_view::BranchActions;
 
@@ -29,6 +28,7 @@ struct BranchPanel {
     files: Entity<ChangedFiles>,
     is_page: bool,
     width: Rc<Cell<Pixels>>,
+    leader_expanded: bool,
     _subscription: Subscription,
 }
 
@@ -79,6 +79,7 @@ impl AgentPanel {
         let leader = project.branch_manager(plan, &branch).map(address);
         let employees = project.employees(plan, &branch).map(address);
         let employees = employees.collect::<Vec<_>>();
+        let has_employees = !employees.is_empty();
         if let Some(leader) = leader {
             self.open_agent(&leader, window, cx);
         }
@@ -92,9 +93,9 @@ impl AgentPanel {
             .filter_map(|address| self.open_agent(address, window, cx))
             .collect::<Vec<_>>();
         self.add_branch_panel(plan, branch.clone(), window, cx);
-        self.fill_page(plan, &branch, !shown.is_empty(), cx);
+        self.fill_page(plan, &branch, has_employees || !shown.is_empty(), cx);
 
-        let tiles = self.herdr.swarm.tiles_mut(Page::Branch(plan, branch));
+        let tiles = self.page_tiles_mut(Page::Branch(plan, branch), window, cx);
         let before = tiles.terminal_ids();
         for terminal_id in &before {
             if !shown.contains(terminal_id) {
@@ -130,8 +131,13 @@ impl AgentPanel {
             return;
         };
         let is_page = is_finished(&branch, has_tiles);
+        if is_page != panel.is_page || (!has_tiles && !is_page) {
+            panel.leader_expanded = false;
+        }
         if is_page {
             panel.files.update(cx, |files, cx| files.read(&branch, cx));
+        } else if panel.is_page {
+            panel.files.update(cx, |files, _| files.invalidate());
         }
         if panel.is_page != is_page {
             panel.is_page = is_page;
@@ -171,6 +177,7 @@ impl AgentPanel {
                 files: cx.new(|_| ChangedFiles::new(screens)),
                 is_page: false,
                 width: Default::default(),
+                leader_expanded: false,
             }
         });
     }
@@ -194,55 +201,34 @@ impl AgentPanel {
             .as_ref()
             .and_then(|project| project.branch_panels.0.get(&(plan, branch.clone())));
         let actions = panel.map(|panel| panel.actions.clone());
-        let finished = self.branch(plan, branch, cx).filter(|it| {
+        let finished = self.branch(plan, branch, cx).is_some_and(|it| {
             let project = self.herdr.project_state(cx);
             let has_employees =
                 project.is_some_and(|it| it.employees(plan, branch).next().is_some());
             is_finished(it, has_employees || has_tiles)
         });
-        let has_screen = finished.is_some_and(|branch| !branch.screens.is_empty());
+        let leader_terminal = self.branch_manager_terminal(&page, cx);
         let width = panel
-            .filter(|_| has_screen)
+            .filter(|_| finished && leader_terminal.is_some())
             .map(|panel| panel.width.clone());
-        // GPUI has no container queries. The previous frame's width tells us if the terminal and a readable picture fit side by side.
+        // GPUI has no container queries. Use the previous frame's width to keep the report readable beside the manager.
         let together = px(890.);
         let stacked = width.as_ref().is_some_and(|width| width.get() < together);
-        let finished_title = finished.map(|it| SharedString::from(it.title.clone()));
-        let leader_terminal = self.branch_manager_terminal(&page, cx);
-        let mut header =
-            leader_terminal.and_then(|id| self.render_leader_header(plan, branch, id, cx));
-        let mut leader = leader_terminal.map(|terminal_id| self.render_terminal(terminal_id, cx));
+        let leader_only = leader_terminal.is_some()
+            && ((!finished && !has_tiles) || panel.is_some_and(|panel| panel.leader_expanded));
+        let header = leader_terminal
+            .and_then(|id| self.render_leader_header(plan, branch, id, has_tiles, cx));
+        let leader = leader_terminal.map(|terminal_id| self.render_terminal(terminal_id, cx));
         let border = cx.theme().colors().border;
-        let (main, side_actions) = match finished_title {
-            Some(title) => {
-                let result = v_flex()
-                    .id("finished-branch")
-                    .debug_selector(|| "finished-branch".into())
-                    .size_full()
-                    .p_6()
-                    .items_center()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(if has_screen { rems(42.) } else { rems(35.) })
-                            .gap_3()
-                            .child(Headline::new(title).size(HeadlineSize::Medium))
-                            .children(actions)
-                            .when(stacked && leader.is_some(), |this| {
-                                this.child(
-                                    v_flex()
-                                        .h(px(340.))
-                                        .flex_none()
-                                        .w_full()
-                                        .children(header.take())
-                                        .child(div().flex_1().min_h_0().children(leader.take())),
-                                )
-                            }),
-                    );
-                (result.into_any_element(), None)
-            }
-            None => (employees, Some(actions)),
+        let (main, side_actions) = if finished {
+            let result = div()
+                .id("finished-branch")
+                .debug_selector(|| "finished-branch".into())
+                .size_full()
+                .children(actions);
+            (result.into_any_element(), None)
+        } else {
+            (employees, Some(actions))
         };
         // A finished branch has a side only for its manager.
         let side = (side_actions.is_some() || leader.is_some()).then(|| {
@@ -250,10 +236,22 @@ impl AgentPanel {
                 .relative()
                 .flex_none()
                 .h_full()
-                .w(self.herdr.swarm.side_width)
-                .max_w_1_2()
-                .border_l_1()
-                .border_color(border)
+                .map(|side| {
+                    if leader_only {
+                        side.w_full()
+                    } else if stacked {
+                        side.w_full()
+                            .h(gpui::relative(0.25))
+                            .max_h(px(260.))
+                            .border_t_1()
+                            .border_color(border)
+                    } else {
+                        side.w(self.herdr.swarm.side_width)
+                            .max_w_1_2()
+                            .border_l_1()
+                            .border_color(border)
+                    }
+                })
                 .children(header)
                 .children(side_actions.map(|actions| {
                     div()
@@ -261,6 +259,12 @@ impl AgentPanel {
                         .px_3()
                         .py_2()
                         .when(leader.is_some(), |this| {
+                            let title = self.branch(plan, branch, cx).map(|branch| {
+                                Label::new(branch.title.clone())
+                                    .weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
+                            });
+                            let this = this.children(title);
                             // The manager keeps room to be talked to.
                             this.flex_none()
                                 .max_h_1_2()
@@ -278,16 +282,20 @@ impl AgentPanel {
                         .min_h_0()
                         .child(leader)
                 }))
-                .child(
-                    resize_edge("branch-side-edge", cx).on_drag(DraggedSide, |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| DraggedSide)
-                    }),
-                )
+                .when(!leader_only && !stacked, |this| {
+                    this.child(resize_edge("branch-side-edge", cx).on_drag(
+                        DraggedSide,
+                        |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.new(|_| DraggedSide)
+                        },
+                    ))
+                })
         });
         let content = h_flex()
             .relative()
             .size_full()
+            .when(stacked, |this| this.flex_col())
             .when_some(width, |this, width| {
                 this.child(
                     gpui::canvas(
@@ -303,7 +311,9 @@ impl AgentPanel {
                     .size_full(),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().child(main))
+            .when(!leader_only, |this| {
+                this.child(div().flex_1().min_w_0().min_h_0().size_full().child(main))
+            })
             .children(side)
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedSide>, _, cx| {
@@ -317,52 +327,132 @@ impl AgentPanel {
         Self::with_tile_actions(content, cx).into_any_element()
     }
 
-    /// Who leads the branch and what that runs on, like the header of a tile.
+    pub(super) fn branch_manager_expanded(&self, page: &Page) -> bool {
+        let Page::Branch(plan, branch) = page else {
+            return false;
+        };
+        self.herdr
+            .project
+            .as_ref()
+            .and_then(|project| project.branch_panels.0.get(&(*plan, branch.clone())))
+            .is_some_and(|panel| panel.leader_expanded)
+    }
+
+    pub(super) fn restore_branch_tiles(&mut self, page: &Page) {
+        if let Page::Branch(plan, branch) = page
+            && let Some(project) = &mut self.herdr.project
+            && let Some(panel) = project.branch_panels.0.get_mut(&(*plan, branch.clone()))
+        {
+            panel.leader_expanded = false;
+        }
+    }
+
     fn render_leader_header(
         &self,
         plan: PlanId,
         branch: &BranchId,
         terminal_id: TerminalId,
+        has_tiles: bool,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let project = self.herdr.project_state(cx)?;
-        let name = SharedString::from(project.branch_manager(plan, branch)?.name.clone());
-        let mut plans = project.plans.iter();
-        let record = plans.find(|it| it.id == plan).and_then(|plan| {
-            let mut branches = plan.branches.iter();
-            branches.find(|it| it.id == *branch)?.manager.as_ref()
-        });
-        let runs_on = record.map(|manager| AgentOptions::of(project).runs_on(&manager.choice));
-        let is_active = self.active_terminal_id() == Some(terminal_id);
+        let manager = project.branch_manager(plan, branch)?;
+        let record = self.branch(plan, branch, cx)?;
+        let choice = record.manager.as_ref().map(|manager| &manager.choice);
+        let (icon, runs_on) = tile::agent_program(project, manager, choice);
+        let git_branch = record
+            .place
+            .as_ref()
+            .map(|place| SharedString::from(place.git_branch.clone()));
+        let key = (plan, branch.clone());
+        let panel = self.herdr.project.as_ref()?.branch_panels.0.get(&key)?;
+        let expanded = panel.leader_expanded;
+        let narrow = !expanded
+            && has_tiles
+            && self.herdr.swarm.side_width.min(self.swarm_width(cx) / 2.) < px(355.);
         let colors = cx.theme().colors();
         Some(
-            h_flex()
+            v_flex()
                 .id("branch-manager-header")
                 .debug_selector(|| "branch-manager-header".into())
                 .flex_none()
-                .h(Tab::container_height(cx))
                 .px_2()
-                .gap_1p5()
+                .py_1()
                 .border_b_1()
                 .border_color(colors.border)
-                .bg(if is_active {
+                .bg(if self.active_terminal_id() == Some(terminal_id) {
                     colors.tab_active_background
                 } else {
                     colors.tab_bar_background
                 })
-                .child(Label::new(name).size(LabelSize::Small).color(if is_active {
-                    Color::Default
-                } else {
-                    Color::Muted
-                }))
-                .children(runs_on.map(|runs_on| {
-                    div().min_w_0().child(
-                        Label::new(runs_on)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
+                .tooltip(Tooltip::text(manager.name.clone()))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_h_8()
+                        .gap_1p5()
+                        .child(icon)
+                        .child(
+                            Label::new("Branch manager")
+                                .size(LabelSize::Small)
+                                .weight(gpui::FontWeight::SEMIBOLD),
+                        )
+                        .child(div().flex_1().min_w_0().children(runs_on.map(|label| {
+                            Label::new(label)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate()
+                        })))
+                        .when(!narrow, |this| {
+                            this.children(git_branch.clone().map(|branch| {
+                                div()
+                                    .max_w_1_2()
+                                    .min_w_0()
+                                    .child(tile::branch_label(branch))
+                            }))
+                        })
+                        .when(has_tiles || panel.is_page, |this| {
+                            this.child(
+                                IconButton::new(
+                                    "expand-branch-manager",
+                                    if expanded {
+                                        IconName::Minimize
+                                    } else {
+                                        IconName::Maximize
+                                    },
+                                )
+                                .icon_size(IconSize::Small)
+                                .tab_index(0_isize)
+                                .tooltip(Tooltip::text(if expanded && panel.is_page {
+                                    "Show branch result"
+                                } else if expanded {
+                                    "Show all agents"
+                                } else {
+                                    "Expand branch manager"
+                                }))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.activate_terminal(terminal_id, true, window, cx);
+                                        if let Some(project) = &mut this.herdr.project
+                                            && let Some(panel) =
+                                                project.branch_panels.0.get_mut(&key)
+                                        {
+                                            panel.leader_expanded = !expanded;
+                                        }
+                                        this.track_changes(cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .when(narrow, |this| {
+                    this.children(
+                        git_branch
+                            .map(|branch| div().pl_5().w_full().child(tile::branch_label(branch))),
                     )
-                }))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activate_terminal(terminal_id, true, window, cx);
                 })),
@@ -529,6 +619,111 @@ mod tests {
         assert!(cx.debug_bounds("nobody-works").is_none());
     }
 
+    #[gpui::test]
+    async fn a_result_keeps_review_actions_visible_while_inspecting_steps(cx: &mut TestAppContext) {
+        let (test, mut cx) = TestPanel::open(cx).await;
+        cx.simulate_resize(gpui::size(px(760.), px(740.)));
+        let mut state = project_with_branches(&["api"]);
+        let [plan] = state.plans.as_mut_slice() else {
+            panic!("expected one plan")
+        };
+        plan.state = PlanState::Running;
+        let [branch] = plan.branches.as_mut_slice() else {
+            panic!("expected one branch")
+        };
+        let page = Page::Branch(plan.id, branch.id.clone());
+        state.agents.push(Agent {
+            seat: Some(Seat::BranchManager {
+                plan: plan.id,
+                branch: branch.id.clone(),
+            }),
+            ..test.run_agent("lead", &mut cx)
+        });
+        branch.state = BranchState::ready("Updated the API.");
+        let mut step = Step::new(StepDraft {
+            id: StepId("write".into()),
+            title: "Update the API".into(),
+            task: "Keep existing callers working.".into(),
+            who: AgentChoice::saved("developer"),
+            kind: StepKind::Write { check: None },
+            after: Vec::new(),
+        });
+        for index in 1..=8 {
+            let mut earlier = Step::new(StepDraft {
+                id: StepId(format!("inspect-{index}")),
+                title: format!("Inspect caller {index}"),
+                kind: StepKind::Read,
+                ..step.draft.clone()
+            });
+            earlier.state = agent_hub_client::StepState::done("Checked.");
+            branch.steps.push(earlier);
+        }
+        step.sent_comments
+            .push("Keep the public names stable.".into());
+        step.state =
+            agent_hub_client::StepState::done("Kept existing callers working.\n\n".repeat(64));
+        step.attempts.push(agent_hub_client::Attempt {
+            commit: Some("abcd1234".into()),
+            ..Default::default()
+        });
+        branch.steps.push(step);
+        test.set(state, &mut cx);
+        let workspace = test
+            .panel
+            .read_with(&cx, |panel, _| panel.workspace.clone());
+        assert!(
+            workspace
+                .update_in(&mut cx, |workspace, window, cx| {
+                    intendo_modes::set_mode(workspace, intendo_modes::Mode::Ai, window, cx)
+                })
+                .is_ok()
+        );
+        cx.run_until_parked();
+        test.show(page, &mut cx);
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let click = |selector, cx: &mut gpui::VisualTestContext| {
+            let Some(bounds) = cx.debug_bounds(selector) else {
+                panic!("missing {selector}")
+            };
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let footer = cx.debug_bounds("branch-review-actions");
+        let manager = cx.debug_bounds("branch-manager-header");
+        assert!(
+            footer
+                .zip(manager)
+                .is_some_and(|(footer, manager)| footer.bottom() <= manager.top()),
+            "review actions {footer:?} should fit above the manager {manager:?}"
+        );
+        assert!(cx.debug_bounds("step-changes").is_none());
+        assert!(cx.debug_bounds("discard-branch").is_none());
+        let original = cx.debug_bounds("result-step-write");
+        click("result-step-write", &mut cx);
+        let report = cx.debug_bounds("branch-report-body");
+        let changes = cx.debug_bounds("step-changes");
+        let expanded = cx.debug_bounds("result-step-write");
+        assert!(
+            changes.zip(report).is_some_and(|(changes, body)| {
+                changes.top() >= body.top() && changes.bottom() + px(48.) <= body.bottom()
+            }),
+            "the commit and start of the answer should be visible: {changes:?} in {report:?}"
+        );
+        assert!(
+            expanded
+                .zip(original)
+                .is_some_and(|(row, before)| row.top() < before.top()),
+            "the expanded row should scroll up: {original:?} to {expanded:?} in {report:?}, commit {changes:?}"
+        );
+        assert_eq!(cx.debug_bounds("branch-review-actions"), footer);
+        click("result-step-write", &mut cx);
+        assert!(cx.debug_bounds("step-changes").is_none());
+        click("more-actions", &mut cx);
+        click("discard-branch", &mut cx);
+        assert!(cx.debug_bounds("confirm").is_some());
+    }
+
     /// Whoever works in a branch is on its page and nowhere else.
     #[gpui::test]
     async fn whoever_works_in_a_branch_is_on_its_page_and_nowhere_else(cx: &mut TestAppContext) {
@@ -555,11 +750,14 @@ mod tests {
             ..test.run_agent("t2", &mut cx)
         };
         let tests = employee(test.run_agent("t3", &mut cx), "tests");
-        state.agents = vec![own, leader, tests];
+        state.agents = vec![own, leader];
         test.set(state.clone(), &mut cx);
-
         let page = Page::Branch(plan, api.clone());
         test.show(page.clone(), &mut cx);
+        assert!(cx.debug_bounds("branch-manager").is_some());
+        assert!(cx.debug_bounds("nobody-works").is_none());
+        state.agents.push(tests);
+        test.set(state.clone(), &mut cx);
         let [own, leader, tests] = ["t1", "t2", "t3"].map(|address| test.terminal(address, &cx));
         assert_eq!(test.tiles(&page, &cx), [tests]);
         assert!(cx.debug_bounds("branch-manager").is_some());

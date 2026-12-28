@@ -14,7 +14,29 @@ pub(super) const DIVIDER_HITBOX: Pixels = px(7.);
 
 impl AgentPanel {
     fn shown_tiles(&self, cx: &App) -> Option<&Tiles> {
-        self.herdr.swarm.tiles(&self.page(cx)?)
+        let page = self.page(cx)?;
+        if self.branch_manager_expanded(&page) && self.branch_manager_terminal(&page, cx).is_some()
+        {
+            return None;
+        }
+        self.herdr.swarm.tiles(&page)
+    }
+
+    pub(super) fn page_tiles_mut(&mut self, page: Page, window: &Window, cx: &App) -> &mut Tiles {
+        let mut size = window.viewport_size();
+        let width = self.swarm_width(cx);
+        if width > px(0.) {
+            size.width = width;
+        }
+        if matches!(page, Page::Branch(..)) {
+            size.width -= self.herdr.swarm.side_width.min(size.width / 2.);
+        }
+        let tiles = self.herdr.swarm.tiles_mut(page);
+        // Several agents can arrive before the first frame measures the grid.
+        if tiles.size.get().width <= px(0.) {
+            tiles.size.set(size);
+        }
+        tiles
     }
 
     fn shown_tiles_mut(&mut self, cx: &App) -> Option<&mut Tiles> {
@@ -27,7 +49,8 @@ impl AgentPanel {
         if matches!(self.base_view, BaseView::AgentThread { .. }) {
             return false;
         }
-        self.wanted_terminal(cx) == Some(terminal_id)
+        (self.shows_pinned_manager() && self.manager_terminal(cx) == Some(terminal_id))
+            || self.wanted_terminal(cx) == Some(terminal_id)
             || self
                 .shown_tiles(cx)
                 .is_some_and(|tiles| tiles.shows(terminal_id))
@@ -118,12 +141,30 @@ impl AgentPanel {
         let Some(tiles) = self.herdr.swarm.tiles(&page) else {
             return;
         };
-        let next = if leader == Some(active) {
-            let mut ids = tiles.terminal_ids();
-            (side == Side::Left).then(|| ids.pop()).flatten()
+        let manager = self
+            .manager_terminal(cx)
+            .filter(|_| self.shows_pinned_manager());
+        let (toward_manager, toward_work) = if self.herdr.swarm.manager_below {
+            (Side::Below, Side::Above)
         } else {
-            let leader = leader.filter(|_| side == Side::Right);
-            tiles.grid.neighbor(&active, side).or(leader)
+            (Side::Left, Side::Right)
+        };
+        let next = if manager == Some(active) {
+            (side == toward_work)
+                .then(|| tiles.focused(leader).or(leader))
+                .flatten()
+        } else {
+            let neighbor = if leader == Some(active) {
+                (side == Side::Left)
+                    .then(|| tiles.terminal_ids().pop())
+                    .flatten()
+            } else {
+                tiles
+                    .grid
+                    .neighbor(&active, side)
+                    .or(leader.filter(|_| side == Side::Right))
+            };
+            neighbor.or(manager.filter(|_| side == toward_manager))
         };
         if let Some(next) = next {
             self.activate_terminal(next, true, window, cx);
@@ -186,7 +227,12 @@ impl AgentPanel {
                     .top(relative(rect.y))
                     .w(relative(rect.width))
                     .h(relative(rect.height))
-                    .child(self.render_tile(page, terminal_id, cx))
+                    .child(self.render_tile(
+                        page,
+                        terminal_id,
+                        shown.size.get().width * rect.width,
+                        cx,
+                    ))
             })
             .collect::<Vec<_>>();
         let dividers = layout
@@ -202,9 +248,16 @@ impl AgentPanel {
             .size_full()
             .overflow_hidden()
             .child(
-                canvas(move |bounds, _, _| size.set(bounds.size), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |bounds, window, _| {
+                        if size.replace(bounds.size).width != bounds.size.width {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             )
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| {

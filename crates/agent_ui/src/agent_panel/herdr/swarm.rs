@@ -25,6 +25,8 @@ pub(super) enum Place {
 pub(in crate::agent_panel) struct Swarm {
     /// The page last shown.
     page: Option<Page>,
+    tabs: gpui::ScrollHandle,
+    reveal_tab: std::cell::Cell<bool>,
     tiles: HashMap<Page, Tiles>,
     /// Whether the user's own agents that ran before were given their tiles. From
     /// then on the user decides which are there.
@@ -34,6 +36,9 @@ pub(in crate::agent_panel) struct Swarm {
     /// How much of the window the chart has beside the project manager, once the user
     /// dragged it.
     pub(super) chart_share: Option<f32>,
+    pub(super) bottom_share: Option<f32>,
+    pub(super) manager_below: bool,
+    pub(super) manager_unpinned: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -44,6 +49,12 @@ pub(super) struct SavedSwarm {
     side_width: Option<f32>,
     #[serde(default)]
     chart_share: Option<f32>,
+    #[serde(default)]
+    bottom_share: Option<f32>,
+    #[serde(default)]
+    manager_below: bool,
+    #[serde(default)]
+    manager_unpinned: bool,
 }
 
 impl Default for Swarm {
@@ -111,12 +122,17 @@ impl Swarm {
         let tiles = saved.pages.iter();
         Self {
             page: saved.page,
+            tabs: gpui::ScrollHandle::new(),
+            reveal_tab: std::cell::Cell::new(true),
             tiles: tiles
                 .map(|(page, tiles)| (page.clone(), Tiles::restore(tiles)))
                 .collect(),
             own_is_filled: saved.own_is_filled,
             side_width: px(saved.side_width.unwrap_or(SIDE_WIDTH)),
             chart_share: saved.chart_share,
+            bottom_share: saved.bottom_share,
+            manager_below: saved.manager_below,
+            manager_unpinned: saved.manager_unpinned,
         }
     }
 
@@ -130,6 +146,9 @@ impl Swarm {
             own_is_filled: self.own_is_filled,
             side_width: Some(self.side_width.into()),
             chart_share: self.chart_share,
+            bottom_share: self.bottom_share,
+            manager_below: self.manager_below,
+            manager_unpinned: self.manager_unpinned,
         }
     }
 
@@ -144,6 +163,7 @@ impl Swarm {
     }
 
     pub(super) fn choose(&mut self, page: Page) {
+        self.reveal_tab.set(true);
         self.page = Some(page);
     }
 
@@ -191,8 +211,8 @@ impl AgentPanel {
             if self.herdr.swarm.begin_filling_own() {
                 for address in own {
                     if let Some(terminal_id) = self.open_agent(&address, window, cx) {
-                        let tiles = self.herdr.swarm.tiles_mut(Page::Own);
-                        tiles.add(terminal_id, window);
+                        self.page_tiles_mut(Page::Own, window, cx)
+                            .add(terminal_id, window);
                     }
                 }
             }
@@ -292,6 +312,15 @@ impl AgentPanel {
         let project = self.herdr.project_state(cx);
         let shown = self.herdr.swarm.shown_page(project);
         let branches = project.map(branch_tabs).unwrap_or_default();
+        let swarm = &self.herdr.swarm;
+        if swarm.reveal_tab.replace(false)
+            && let Page::Branch(plan, branch) = &shown
+            && let Some(index) = branches
+                .iter()
+                .position(|tab| tab.plan == *plan && tab.branch == *branch)
+        {
+            swarm.tabs.scroll_to_item(index);
+        }
         let branches = branches
             .into_iter()
             .map(|tab| self.render_branch_tab(tab, &shown, cx))
@@ -309,6 +338,7 @@ impl AgentPanel {
                     .min_w_0()
                     .gap_1()
                     .overflow_x_scroll()
+                    .track_scroll(&swarm.tabs)
                     .children(branches),
             )
             .child(own)

@@ -18,7 +18,11 @@ pub(super) fn rows(state: &ProjectState) -> Vec<TreeRow> {
     let branches = branches(state).map(|(plan, branch)| TreeRow {
         opens: Opens::Branch(plan.id, branch.id.clone()),
         text: RowText::new(branch.title.clone(), detail(plan, branch, state)),
-        standing: Some(branch.standing(plan.id, &state.agents)),
+        standing: Some(if plan.state == PlanState::Proposed {
+            Standing::Waiting
+        } else {
+            branch.standing(plan.id, &state.agents)
+        }),
         depth: 1,
     });
     let try_outs = state.try_outs.iter().map(|it| try_out(it, state));
@@ -52,7 +56,7 @@ pub(super) fn branches(state: &ProjectState) -> impl Iterator<Item = (&Plan, &Br
     state
         .plans
         .iter()
-        .filter(|plan| plan.state == PlanState::Running)
+        .filter(|plan| matches!(plan.state, PlanState::Running | PlanState::Proposed))
         .flat_map(|plan| plan.branches.iter().map(move |branch| (plan, branch)))
         .filter(|(_, branch)| !branch.state.is_over())
 }
@@ -67,7 +71,7 @@ fn manager(state: &ProjectState) -> TreeRow {
     let left_for_user = plan_view::left_for_user(&state.plans);
     let (detail, standing) = match state.project_manager() {
         _ if is_proposed => (
-            Some("A plan waits for you".into()),
+            Some("Plan ready for review".into()),
             Some(Standing::NeedsYou),
         ),
         _ if is_change_proposed => (
@@ -90,7 +94,12 @@ fn manager(state: &ProjectState) -> TreeRow {
         None => (Some("Not started".into()), None),
         Some(agent) => {
             let is_working = agent.status == agent_hub_client::AgentStatus::Working;
-            (None, is_working.then_some(Standing::Working))
+            let detail = match branches(state).count() {
+                0 => None,
+                1 => Some("Following 1 branch".into()),
+                count => Some(format!("Following {count} branches")),
+            };
+            (detail, is_working.then_some(Standing::Working))
         }
     };
     TreeRow {
@@ -102,6 +111,13 @@ fn manager(state: &ProjectState) -> TreeRow {
 }
 
 fn detail(plan: &Plan, branch: &Branch, state: &ProjectState) -> Option<String> {
+    if plan.state == PlanState::Proposed {
+        return Some(match branch.steps.len() {
+            0 => "Proposed · Steps to be planned".into(),
+            1 => "Proposed · 1 step".into(),
+            count => format!("Proposed · {count} steps"),
+        });
+    }
     let need = |agent: &Agent| Some(format!("{} {}", agent.name, need_in_words(agent)?));
     let agents = state
         .branch_manager(plan.id, &branch.id)
@@ -229,11 +245,16 @@ mod tests {
         assert_eq!(shown(&ProjectState::default()), [row("Not started", None)]);
 
         let mut state = state(PlanState::Proposed, vec![branch("a", 1, &[])]);
-        let waits = row("A plan waits for you", Some(Standing::NeedsYou));
         assert_eq!(
             shown(&state),
-            std::slice::from_ref(&waits),
-            "nothing of it runs yet"
+            [
+                row("Plan ready for review", Some(Standing::NeedsYou)),
+                (
+                    "Branch a".into(),
+                    "Proposed · 1 step".into(),
+                    Some(Standing::Waiting)
+                ),
+            ]
         );
 
         let plan = &mut state.plans[0];

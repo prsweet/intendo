@@ -31,6 +31,7 @@ impl Screens {
         self.frames.shown.as_ref().is_some_and(Result::is_ok)
             && self.branch(cx).is_some_and(|branch| {
                 branch.place.is_some()
+                    && !branch.state.is_over()
                     && !branch.is_merging()
                     && branch.steps.iter().any(|step| step.can_be_corrected())
             })
@@ -164,7 +165,8 @@ impl Screens {
         let text = match self.marking {
             Some(Marking::Choosing(_)) => "Drag or click a line. Enter takes it all.",
             Some(Marking::Opening { .. }) => "Opening comments…",
-            _ => "",
+            Some(Marking::Writing { .. }) => "Enter saves the comment. Esc cancels.",
+            None => "",
         };
         Label::new(text)
             .size(LabelSize::Small)
@@ -208,7 +210,7 @@ impl Screens {
         })
     }
 
-    pub(super) fn after(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn comment_review(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if let Some(error) = &self.error {
             return Some(
                 Label::new(error.clone())
