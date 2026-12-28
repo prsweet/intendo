@@ -25,6 +25,21 @@ impl Advice {
             Self::Ask { .. } => asked,
         }
     }
+
+    /// The name is only what the user sees, and the chat can get another one.
+    pub fn asks_the_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Ask { chat, question, .. },
+                Self::Ask {
+                    chat: other_chat,
+                    question: other_question,
+                    ..
+                },
+            ) => chat == other_chat && question == other_question,
+            (one, other) => one == other,
+        }
+    }
 }
 
 /// Only in the editor's view. The answer itself is kept with the request.

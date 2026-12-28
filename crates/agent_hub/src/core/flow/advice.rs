@@ -121,7 +121,6 @@ fn a_busy_chat_answers_once_before_the_worker_starts_even_across_restarts() {
     for part in [
         "Where?",
         "Do api",
-        "worker",
         "words only",
         "files unchanged",
         "from plan",
@@ -395,6 +394,27 @@ fn having_to_review_different_work_keeps_the_same_question() {
             .message_of("pr-1-look")
             .contains("Check for empty input")
     );
+}
+
+#[test]
+fn renaming_the_chat_or_the_step_asks_nothing_again() {
+    let mut world = with_chat();
+    let plan = propose(&mut world);
+    world.approve(plan);
+    take_question(&mut world);
+    world.core.terminal_updated("t9", world.now_ms, |record| {
+        record.name = Some("Noor".into())
+    });
+    let mut step = advised("api", "Where?");
+    step.title = "Another title".into();
+    if let Some(Advice::Ask { name, .. }) = &mut step.advice {
+        *name = "Noor".into();
+    }
+    world.change(plan, vec![branch("pr-1", false, vec![step])]);
+    world.approve(plan);
+    assert_eq!(world.core.requests.len(), 1);
+    reply(&mut world, 1, "In the parser").unwrap();
+    assert!(world.message_of("pr-1-api").contains("In the parser"));
 }
 
 #[test]

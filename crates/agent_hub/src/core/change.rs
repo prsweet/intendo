@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchId, BranchManager, BranchState, ChangeBranch, ChangePlan,
-    ChooseAgent, ChosenAgent, Decision, Outcome, Plan, PlanChange, PlanId, PlanState, Seat, Step,
-    StepId, StepState,
+    ChooseAgent, ChosenAgent, Decision, Plan, PlanChange, PlanId, PlanState, Seat, Step, StepId,
+    StepState,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -370,10 +370,11 @@ impl Core {
             // A review starts over when the work changes, even if its question hasn't.
             if let Some(asked) = left.as_ref().and_then(|record| record.asked)
                 && let Some(new) = new
-                && (old.draft == new.draft
-                    || (old.draft.task == new.draft.task
-                        && old.draft.advice == new.draft.advice
-                        && self.advice(&saved.plan.project, asked).is_ok()))
+                && old.draft.task == new.draft.task
+                && let (Some(before), Some(now)) = (&old.draft.advice, &new.draft.advice)
+                && before.asks_the_same(now)
+                && (self.request(asked).is_some_and(|it| it.outcome.is_open())
+                    || self.advice(&saved.plan.project, asked).is_ok())
             {
                 record.steps.entry(step_id.clone()).or_default().asked = Some(asked);
             }
@@ -420,14 +421,6 @@ impl Core {
             };
             if changed.contains(step_id) || step.draft.who == old.draft.who {
                 continue;
-            }
-            // A queued question still names the previous employee.
-            if record
-                .asked
-                .and_then(|id| self.request(id))
-                .is_some_and(|request| request.outcome == Outcome::Waiting)
-            {
-                record.asked = None;
             }
             if let StepState::Failed { reason } = &old.state {
                 let letter = format!("The step has failed before: {reason}");

@@ -155,8 +155,7 @@ impl Core {
                 return false;
             }
             let task = format!(
-                "{} will do the step “{}”. Answer in words only and leave the files unchanged.\n\n{question}",
-                step.draft.who.name(),
+                "Somebody else will do the step “{}”. Answer in words only and leave the files unchanged.\n\n{question}",
                 step.draft.title
             );
             self.check_chat(&saved.plan.project, chat, name)
