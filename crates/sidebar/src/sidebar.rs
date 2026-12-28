@@ -955,6 +955,7 @@ pub struct Sidebar {
     /// Starting a rename must seed the current title into the title editor,
     /// so this prevents that BufferEdited event from being interpreted as user input.
     suppress_next_rename_edit: bool,
+    rename_began_with: SharedString, // INTENDO
 
     /// Updated only in response to explicit user actions (clicking a
     /// thread, confirming in the thread switcher, etc.) — never from
@@ -1147,6 +1148,7 @@ impl Sidebar {
             rename_target: None,
             regenerating_titles: HashMap::default(),
             suppress_next_rename_edit: false,
+            rename_began_with: SharedString::default(), // INTENDO
 
             thread_last_accessed: HashMap::new(),
             terminal_last_accessed: HashMap::new(),
@@ -3749,6 +3751,7 @@ impl Sidebar {
             RenameTarget::Thread(_) => None,
         }
         .unwrap_or(title);
+        self.rename_began_with = title.clone();
 
         self.selection = Some(ix);
         self.rename_target = Some(target);

@@ -4979,7 +4979,7 @@ async fn test_renaming_a_chat_tells_the_agents(cx: &mut TestAppContext) {
 
     shows(None, cx);
     assert_eq!(rename(None, cx), "Claude");
-    assert!(hub.take_calls().is_empty(), "it is called that anyway");
+    assert!(hub.take_calls().is_empty(), "nothing was changed");
     rename(Some("designer"), cx);
     let calls = hub.take_calls();
     let [("agent.name", call)] = calls.as_slice() else {

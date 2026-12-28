@@ -182,11 +182,9 @@ impl Sidebar {
             return;
         };
         let name = self.rename_editor.read(cx).text(cx).trim().to_owned();
-        let is_known = match given_name(&record) {
-            Some(known) => name == known,
-            None => name.is_empty() || name == text_of(&record).name.as_ref(),
-        };
-        let Some(workspace) = self.active_workspace(cx).filter(|_| !is_known) else {
+        // It begins with the title of the terminal if nobody has named the chat, which is no name.
+        let is_new = name != self.rename_began_with.trim();
+        let Some(workspace) = self.active_workspace(cx).filter(|_| is_new) else {
             return;
         };
         let call = NameAgent {
