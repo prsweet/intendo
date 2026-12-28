@@ -240,6 +240,10 @@ pub(super) fn definition(tool: Tool, audience: Audience) -> Definition {
              To get an answer, start it without a task and then use ask_agent.",
         ),
         Tool::StopAgent => takes::<input::StopAgent>("Ends an agent that you started."),
+        Tool::NameAgent => takes::<input::NameAgent>(
+            "Gives a chat of the user's own a name and a part in the project, once the user has \
+             said who does what. Everybody can then ask it by that name.",
+        ),
         Tool::Look => takes::<crate::look::Input>(
             "Run a program and see its terminal screen and colours. Try all you want to try in one \
              call, with `then`.",

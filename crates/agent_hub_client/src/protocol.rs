@@ -52,6 +52,8 @@ calls! {
     "hello" => Hello, Welcome, Anybody;
     "agent.start" => StartAgent, StartedAgent, Has(Tool::StartAgent);
     "agent.stop" => StopAgent, Party, Has(Tool::StopAgent);
+    "agent.list" => ListRunning, Vec<RunningIn>, Anybody;
+    "agent.name" => NameAgent, Party, Has(Tool::NameAgent);
     "request.ask" => Ask, Request, Has(Tool::AskAgent);
     "request.wait" => WaitForRequest, RequestProgress, Has(Tool::CheckRequest);
     "request.reply" => Reply, Request, Has(Tool::Reply);
@@ -270,6 +272,27 @@ pub struct AnswerPermission {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopAgent {
     pub agent: String,
+}
+
+/// Who runs in all projects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRunning {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningIn {
+    pub root: PathBuf,
+    pub agents: Vec<Agent>,
+}
+
+/// Says what a chat of the user's own is called, and what it does for the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameAgent {
+    /// Its name or address. The editor gives the address.
+    pub agent: String,
+    /// Empty to take the name and the part away.
+    pub name: String,
+    #[serde(default)]
+    pub part: Option<String>,
 }
 
 /// Makes room for a newer hub. Nothing is lost: requests are saved.

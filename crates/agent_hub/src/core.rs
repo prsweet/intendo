@@ -25,6 +25,7 @@ mod handover;
 pub(crate) mod history;
 mod judging;
 mod merging;
+mod names;
 mod news;
 mod past;
 mod permissions;

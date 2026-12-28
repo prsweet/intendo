@@ -4,12 +4,13 @@
 //! program in the background that knows all agents, which the first of these
 //! servers starts. `take-over` goes on as such a server after an update, with a CLI
 //! that has introduced itself already. `hook` answers a CLI that asks whether it may do something.
-//! Everything else is for connecting the CLIs for good.
+//! `list` tells the user who runs where. Everything else is for connecting the CLIs for good.
 
 mod connect;
 mod hook;
 mod hub_link;
 mod input;
+mod list;
 mod look;
 mod mcp;
 mod tools;
@@ -40,6 +41,10 @@ fn main() {
                 Some(cli) => hook::run(cli),
                 None => Err(anyhow!("usage: intendo-agents hook <cli>")),
             }
+        }
+        Some("list" | "ls") => {
+            log_to(Box::new(std::io::stderr()), log::LevelFilter::Warn);
+            list::run(arguments.get(1..).unwrap_or_default())
         }
         Some(_) => {
             log_to(Box::new(std::io::stderr()), log::LevelFilter::Warn);

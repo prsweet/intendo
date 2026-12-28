@@ -246,7 +246,7 @@ fn request(request: &Request) -> String {
     format!("{id}: {from} asked {to}{state}: {}", request.in_short())
 }
 
-fn running(agent: &Agent, is_caller: bool) -> String {
+pub fn running(agent: &Agent, is_caller: bool) -> String {
     let mut facts = vec![
         agent.address.clone(),
         agent.cli.as_deref().unwrap_or("other program").to_owned(),

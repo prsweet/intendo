@@ -93,6 +93,12 @@ impl Hub {
                     }
                     None
                 }),
+                Effect::Label { address, labels } => self.in_herdr(async move |herdr| {
+                    if let Some(herdr) = &herdr {
+                        herdr::label(herdr, &address, &labels).await;
+                    }
+                    None
+                }),
                 Effect::Stop(ticket) => {
                     self.stops.remove(&ticket);
                 }

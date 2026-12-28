@@ -182,6 +182,7 @@ impl World {
     }
 }
 
+mod names;
 mod starting;
 
 fn claude(address: &str, name: &str) -> TerminalRecord {

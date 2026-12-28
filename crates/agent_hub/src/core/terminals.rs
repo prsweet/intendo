@@ -104,7 +104,8 @@ impl Terminal {
     }
 
     pub(super) fn party(&self) -> Party {
-        let name = self.record.name.as_ref().filter(|name| !name.is_empty());
+        let name = self.given_name().or(self.record.name.as_ref());
+        let name = name.filter(|name| !name.is_empty());
         Party {
             address: Some(self.record.address.clone()),
             name: name.unwrap_or(&self.record.address).clone(),

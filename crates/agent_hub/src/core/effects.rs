@@ -1,6 +1,6 @@
 //! What the rules ask to be done outside, and how it went.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
@@ -203,6 +203,11 @@ pub enum Effect {
         since_ms: u64,
     },
     End(String),
+    /// An empty one is taken away.
+    Label {
+        address: String,
+        labels: BTreeMap<String, String>,
+    },
     /// Stop the job with this ticket, which still reports that it is over.
     Stop(Ticket),
     /// Remove the folders of starts that no agent or start uses.

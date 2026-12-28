@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use agent_hub_client::{
-    AgentChoice, AgentProgram, AnswerLater, Ask, Outcome, ProjectState, Reply, Request, RequestId,
-    StartAgent, StopAgent, WaitForRequest,
+    AgentChoice, AgentProgram, AnswerLater, Ask, NameAgent, Outcome, ProjectState, Reply, Request,
+    RequestId, StartAgent, StopAgent, WaitForRequest,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
@@ -96,6 +96,15 @@ impl Input for input::StopAgent {
         let agent = self.agent;
         let stopped = context.tools.hub.call(StopAgent { agent })?;
         Ok(format!("{} was stopped.", stopped.name).into())
+    }
+}
+
+impl Input for input::NameAgent {
+    fn run(self, context: Context) -> Result<ToolOutput> {
+        let Self { agent, name, part } = self;
+        let before = agent.clone();
+        let named = context.tools.hub.call(NameAgent { agent, name, part })?;
+        Ok(format!("{before} is called {} now.", named.name).into())
     }
 }
 

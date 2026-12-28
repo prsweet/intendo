@@ -73,6 +73,10 @@ As of 27 December 2026.
   answered, and "sounds good, go ahead" approved nothing. The screen is part of the new design of the AI window.
 - **Newest:** The tools are declared in one place each: who has a tool, what it takes and what it does. One table says who
   may make which call, so that nothing is allowed or refused by accident.
+- **Newest:** Your own chats can have a name and a part, such as "bug fixer". Whoever leads the project writes down what you
+  said (`name_agent`), and every agent can ask that chat by its name. It stays when the window is closed. A chat that forgot
+  what it asked of others, or what waits for it, is told by `my_work`, and whoever leads can read every answer.
+  `intendo-agents list` shows who runs in which project.
 
 ## What a real job takes
 

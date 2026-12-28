@@ -68,6 +68,10 @@ chat in the terminal itself starts anew. What Intendo starts itself is believed,
 The seat itself belongs to the terminal: whichever chat the user starts there later leads too, as the window shows that
 terminal as the project manager.
 
+**The name and the part of a chat of the user's own** (`core/names.rs`) are labels of its terminal in Herdr, so they stay
+when the window is closed or the hub starts again. `Terminal::party()` prefers that name. Only the user and whoever leads
+may give one, as it decides who gets a task that is meant for somebody else.
+
 A refusal says what is wrong and what is allowed, so that an AI can correct it.
 `plan.decide`, `plan.choose_agent`, `manager.start`, `project.save_run` and `permission.answer` are the
 editor's alone. This is what makes approval the user's.

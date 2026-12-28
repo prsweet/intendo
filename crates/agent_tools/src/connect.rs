@@ -148,6 +148,7 @@ fn print_help() {
     println!(
         "  intendo-agents status [--json]                    Show connection status for installed CLIs"
     );
+    println!("  intendo-agents list [--json]                      Show who runs in which project");
     println!("  intendo-agents connect [--only <id>...] [--allow-replies]");
     println!(
         "                                                   Connect installed CLIs to this binary"

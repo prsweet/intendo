@@ -1,7 +1,9 @@
 //! Who is there: the running agents of a project, and those saved for it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use agent_files::{AgentFile, Program};
-use agent_hub_client::{Agent, AgentStatus, Need, Project, SavedAgent};
+use agent_hub_client::{Agent, AgentStatus, Need, Project, RunningIn, SavedAgent};
 use agent_launch::is_same_name;
 use hc_client::TerminalRecord;
 
@@ -125,7 +127,10 @@ impl Core {
                     address: terminal.record.address.clone(),
                     saved_as: terminal.saved_as().cloned(),
                     cli: terminal.cli().map(|cli| cli.id.to_owned()),
-                    purpose: saved.and_then(purpose_of),
+                    purpose: terminal
+                        .part()
+                        .cloned()
+                        .or_else(|| saved.and_then(purpose_of)),
                     // What it needs the user for counts, whatever it reports itself.
                     status: match (&terminal.need, terminal.activity()) {
                         (Some(need), _) => AgentStatus::NeedsUser(need.clone()),
@@ -149,6 +154,27 @@ impl Core {
                     name,
                 }
             })
+            .collect()
+    }
+
+    /// Everybody, project by project.
+    pub fn running(&mut self) -> Vec<RunningIn> {
+        let directories = self
+            .agents()
+            .map(|terminal| terminal.directory().to_owned());
+        let projects = directories
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|directory| self.projects.of(&directory))
+            .map(|project| (project.root().to_owned(), project))
+            .collect::<BTreeMap<_, _>>();
+        projects
+            .into_iter()
+            .map(|(root, project)| RunningIn {
+                agents: self.agents_in(&project),
+                root,
+            })
+            .filter(|project| !project.agents.is_empty())
             .collect()
     }
 

@@ -502,3 +502,15 @@ pub struct StopAgent {
     /// Its name or address.
     pub agent: String,
 }
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct NameAgent {
+    /// Its name or address, such as t5.
+    pub agent: String,
+    /// What it is called from now on, such as "bug fixer".
+    pub name: String,
+    /// What it does, in the user's words.
+    pub part: Option<String>,
+}

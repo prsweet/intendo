@@ -8,7 +8,7 @@ mod plans;
 mod reports;
 mod requests;
 mod schema;
-mod words;
+pub mod words;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

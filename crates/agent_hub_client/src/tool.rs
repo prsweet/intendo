@@ -37,6 +37,7 @@ pub enum Tool {
     Reply,
     StartAgent,
     StopAgent,
+    NameAgent,
     Look,
 }
 
@@ -79,7 +80,8 @@ impl Tool {
         ];
         match self {
             Self::MyWork => (Reads, Role::ALL),
-            Self::LeadProject => (Acts, &[]),
+            // Only for chats of the user's own, see `is_for`.
+            Self::LeadProject | Self::NameAgent => (Acts, &[]),
             Self::History => (Reads, ALL_BUT_RUNNER),
             Self::ListAgents => (Reads, &[ProjectManager, BranchManager, Solo]),
             Self::ProposePlan | Self::ChangePlan => (Acts, &[ProjectManager, Solo]),
@@ -121,7 +123,9 @@ impl Tool {
             Audience::Role(role) => has(role),
             Audience::Own => self == Self::LeadProject || has(Role::Solo),
             // It can still answer requests that it took before it began to lead.
-            Audience::Leading => has(Role::ProjectManager) || has(Role::Solo),
+            Audience::Leading => {
+                self == Self::NameAgent || has(Role::ProjectManager) || has(Role::Solo)
+            }
         }
     }
 

@@ -132,6 +132,10 @@ first. A chat that you brought along is never closed by Intendo, also when
 somebody else leads later. Intendo can't keep it from changing files as it does with its own project managers, it is only told
 not to.
 
+**Your own team:** tell the chat that leads who does what, such as: "t5 is the bug fixer." From then on you can say "send it to
+the bug fixer", and that chat knows its part too. `intendo-agents list` in any terminal shows who runs in which project, with
+these names.
+
 ## Agents, teams and notes of your own
 
 **Save an agent:** **…** → **New agent…**. Give it a name, what it is for, what it runs on, and its

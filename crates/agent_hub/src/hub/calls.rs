@@ -95,6 +95,8 @@ impl Hub {
                 let ticket = self.core.start_manager(start, now_ms)?;
                 self.later(ticket, id, call)
             }
+            ListRunning::METHOD => now::<ListRunning>(self.core.running()),
+            NameAgent::METHOD => now::<NameAgent>(self.core.name_agent(&caller, &read(params)?)?),
             StopAgent::METHOD => {
                 let stop = read::<StopAgent>(params)?;
                 now::<StopAgent>(self.core.stop(&caller, &stop.agent)?)

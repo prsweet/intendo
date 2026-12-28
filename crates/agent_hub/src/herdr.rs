@@ -1,5 +1,6 @@
 //! Does in Herdr what the core decided, and hears from it what happened.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -143,6 +144,13 @@ pub async fn read_screen(client: &HcClient, address: &str, lines: usize) -> Stri
             log::warn!("reading the screen of {address}: {error:#}");
             String::new()
         }
+    }
+}
+
+pub async fn label(client: &HcClient, address: &str, labels: &BTreeMap<String, String>) {
+    let labels = json!({ "terminal": address, "labels": labels });
+    if let Err(error) = client.call("terminal.label", labels).await {
+        log::warn!("labelling {address}: {error:#}");
     }
 }
 
