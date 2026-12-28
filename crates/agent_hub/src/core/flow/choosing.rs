@@ -265,3 +265,70 @@ fn what_agents_used_is_kept_for_each_start_and_teaches_the_next_estimate() {
     let after = world.core.project_state(Path::new(ROOT));
     assert_eq!(after.typical, state.typical);
 }
+
+#[test]
+fn a_writer_is_counted_on_the_cli_it_was_launched_on_whatever_shows_in_front() {
+    let mut world = World::new();
+    world.shows_its_program = false;
+    world.core.clis.push(InstalledCli {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        roles: Role::ALL.to_vec(),
+        ..InstalledCli::default()
+    });
+    let project = Project::of(Path::new(ROOT)).id().to_owned();
+    let agent = |name: &str, id: &str| AgentFile {
+        name: name.into(),
+        description: String::new(),
+        program: agent_files::Program::Cli {
+            id: id.into(),
+            model: None,
+            effort: None,
+        },
+        instructions: String::new(),
+        for_all_projects: true,
+    };
+    let agents = vec![agent("lead", "claude"), agent("opencoder", "opencode")];
+    world.core.set_files(
+        project,
+        Files {
+            agents,
+            ..Files::default()
+        },
+    );
+    let mut api = writes("api", None);
+    api.who = saved("opencoder");
+    let plan = world
+        .propose(vec![branch("pr-1", true, vec![api])])
+        .expect("propose");
+    world.approve(plan);
+    let address = world.address_of("pr-1-api");
+
+    let mut clis = Vec::new();
+    let mut read_clis = |world: &mut World| {
+        for effect in world.core.take_effects() {
+            if let Effect::ReadUse { start, .. } = effect {
+                clis.push(start.cli.id);
+            }
+        }
+    };
+    let now_ms = world.now_ms;
+    world.core.terminal_updated(&address, now_ms, |record| {
+        record.status = Some("working".into());
+        record.foreground = Some(Foreground {
+            name: "Python".into(),
+            argv: vec!["python".into(), "/bin/claude".into()],
+            ..Foreground::default()
+        });
+    });
+    read_clis(&mut world);
+    world.core.terminal_updated(&address, now_ms, |record| {
+        record.status = Some("idle".into());
+        record.turn = Some(record.turn.unwrap_or(0) + 1);
+    });
+    read_clis(&mut world);
+    world.core.terminal_ended(&address, End::Finished, now_ms);
+    read_clis(&mut world);
+
+    assert_eq!(clis, ["opencode", "opencode"]);
+}

@@ -11,6 +11,7 @@ use agent_launch::{AgentCli, Usage, known_agents};
 use super::directory::SAVED_AS_LABEL;
 use super::records::{SavedPlan, plan_of};
 use super::seats::{MODEL_LABEL, session_of};
+use super::starts::CLI_LABEL;
 use super::terminals::Activity;
 use super::{Caller, Core, Effect, Ticket};
 
@@ -65,7 +66,12 @@ impl Core {
         let planned = plan_of(&seat).and_then(|plan| self.planned(plan, &seat));
         let (planned_cli, model) = planned.map_or((None, None), |it| (it.cli, it.model));
         let find_cli = |id: String| known_agents().iter().find(|cli| cli.id == id);
-        let Some(cli) = terminal.last_cli.or_else(|| planned_cli.and_then(find_cli)) else {
+        let launched = terminal.record.labels.get(CLI_LABEL).cloned();
+        let cli = launched.and_then(find_cli);
+        let Some(cli) = cli
+            .or(terminal.last_cli)
+            .or_else(|| planned_cli.and_then(find_cli))
+        else {
             return;
         };
         let model = match &seat {
