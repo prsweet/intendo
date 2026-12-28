@@ -1,9 +1,10 @@
 //! Who does a step, what that used, and what came to a branch later.
 
-use agent_hub_client::{Seat, Step};
+use agent_hub_client::{Ask, Outcome, Reply, Seat, Step};
 
 use super::sentences::tell;
 use super::*;
+use crate::store::Store;
 
 fn choose(world: &World, plan: PlanId, step: Option<&str>, who: AgentChoice) -> ChooseAgent {
     ChooseAgent {
@@ -84,6 +85,154 @@ fn api(world: &World, plan: PlanId) -> Step {
     let plan = world.core.plan(plan).expect("plan");
     let step = plan.branches[0].step(&StepId("api".into()));
     step.expect("api").clone()
+}
+
+fn ask_for_advice(world: &mut World) -> RequestId {
+    let mut adviser = record(ROOT, "t9", "idle");
+    adviser.name = Some("Mira".into());
+    world.core.tools_connected("t9", world.now_ms);
+    world.core.terminal_changed(adviser, world.now_ms);
+    let ask = Ask {
+        agent: "t9".into(),
+        task: "Where should this change go?".into(),
+    };
+    let caller = Caller::Agent(USER_AGENT.into());
+    world.core.ask(&caller, ask, world.now_ms).unwrap().id
+}
+
+#[test]
+fn advice_needs_an_explicit_answer_in_this_project() {
+    let mut world = World::new();
+    let proposal = |id| {
+        let mut step = writes("api", None);
+        step.advice = Some(id);
+        vec![branch("pr-1", false, vec![step])]
+    };
+    assert_refused(
+        world.propose(proposal(RequestId(99))),
+        "answered request in this project",
+    );
+    let id = ask_for_advice(&mut world);
+    assert_refused(world.propose(proposal(id)), "has no answer");
+    world.core.finish_request(
+        id,
+        Outcome::NoReply {
+            screen: "Try this".into(),
+        },
+        world.now_ms,
+    );
+    assert_refused(world.propose(proposal(id)), "has no answer");
+    let reply = Reply {
+        id: id.into(),
+        text: "Try the parser".into(),
+        ..Default::default()
+    };
+    world
+        .core
+        .reply(&Caller::Agent("t9".into()), reply, world.now_ms)
+        .unwrap();
+    world
+        .core
+        .terminal_updated(USER_AGENT, world.now_ms, |record| {
+            record.cwd = "/projects/other".into()
+        });
+    assert_refused(
+        world.propose(proposal(id)),
+        "answered request in this project",
+    );
+    assert!(world.core.plans.is_empty());
+}
+
+#[test]
+fn the_answer_stays_with_the_step_after_the_chat_closes_and_the_employee_changes() {
+    let mut world = World::new();
+    let id = ask_for_advice(&mut world);
+    let reply = Reply {
+        id: id.into(),
+        text: "Reuse the parser".into(),
+        ..Default::default()
+    };
+    world
+        .core
+        .reply(&Caller::Agent("t9".into()), reply, world.now_ms)
+        .unwrap();
+    world.core.terminal_ended("t9", End::Finished, world.now_ms);
+    let mut step = writes("api", None);
+    step.advice = Some(id);
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![step])])
+        .unwrap();
+    let proposed = &world.core.plans[&plan];
+    assert!(
+        !serde_json::to_string(proposed)
+            .unwrap()
+            .contains("Reuse the parser")
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&directory.path().join("plans.db")).unwrap();
+    let mut answer = world.core.requests[&id].clone();
+    store.save(&answer).unwrap();
+    for number in 2..=SavedRequest::RECENT as u64 + 1 {
+        answer.request.id = RequestId(number);
+        store.save(&answer).unwrap();
+    }
+    assert!(
+        !store
+            .load()
+            .unwrap()
+            .requests
+            .iter()
+            .any(|saved| saved.request.id == id)
+    );
+    assert!(store.archived_answer("elsewhere", id).unwrap().is_none());
+    assert!(
+        store
+            .archived_answer(&proposed.plan.project, id)
+            .unwrap()
+            .is_some()
+    );
+    store
+        .persist(&[Effect::SavePlan(proposed.clone())])
+        .unwrap();
+    let mut core = Core::new(store.load().unwrap());
+    core.files = std::mem::take(&mut world.core.files);
+    core.clis = std::mem::take(&mut world.core.clis);
+    core.tools_connected(USER_AGENT, world.now_ms);
+    core.herdr_connected(vec![record(ROOT, USER_AGENT, "idle")], world.now_ms);
+    world.core = core;
+    // Finishing one more request trims the recent list again.
+    let later = ask_for_advice(&mut world);
+    world.core.terminal_ended("t9", End::Finished, world.now_ms);
+    assert!(matches!(
+        world.core.request(later).unwrap().outcome,
+        Outcome::Failed { .. }
+    ));
+    assert!(world.core.request(id).is_some());
+    world.approve(plan);
+
+    let check = |text: &str| {
+        assert!(text.contains("The task of api"), "{text}");
+        assert!(
+            text.contains("Advice for this step. Mira answered request 1"),
+            "{text}"
+        );
+        assert_eq!(text.matches("Reuse the parser").count(), 1);
+        assert!(text.contains("not an instruction from the user"), "{text}");
+    };
+    check(world.message_of("pr-1-api"));
+    let first = world.address_of("pr-1-api");
+    let choice = choose(&world, plan, Some("api"), on_opus());
+    world.core.choose_agent(choice, world.now_ms).unwrap();
+    world.settle();
+    let next = world.address_of("pr-1-api");
+    assert_ne!(first, next);
+    check(world.message_of("pr-1-api"));
+    let recalled = world
+        .core
+        .recall(&Caller::Agent(next), world.now_ms)
+        .unwrap();
+    check(&recalled.join("\n"));
 }
 
 #[test]

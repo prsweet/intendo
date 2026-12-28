@@ -77,7 +77,7 @@ impl Hub {
                         current == project,
                         "The project changed while Git was checking it, so propose the plan again."
                     );
-                    self.check_commands(
+                    self.prepare_steps(
                         &caller,
                         proposal.branches.iter().flat_map(|branch| &branch.steps),
                     )?;

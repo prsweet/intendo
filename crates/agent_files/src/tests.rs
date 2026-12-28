@@ -110,6 +110,7 @@ fn team() -> SavedTeam {
         id: StepId(id.into()),
         title: format!("The {id}"),
         task: "Do it.\nAll of it: \"now\"".into(),
+        advice: None,
         who: saved("writer", Some("opus")),
         kind,
         after: after.iter().map(|id| StepId((*id).into())).collect(),

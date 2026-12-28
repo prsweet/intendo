@@ -12,9 +12,11 @@ pub struct StepDraft {
     pub id: StepId,
     /// A few words, for the chart.
     pub title: String,
-    /// Everything the employee needs to know. It sees nothing else, except the
-    /// goal of the branch and the answers of the steps in `after`.
+    /// What the employee has to do.
     pub task: String,
+    /// The answer to this request goes with the task as advice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<crate::RequestId>,
     pub who: AgentChoice,
     #[serde(flatten)]
     pub kind: StepKind,

@@ -1,10 +1,11 @@
 //! Remembers plans and requests, so that a hub that was replaced or that crashed goes on
 //! where the last one was.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_hub_client::{History, MessageId, PointId, Request};
+use agent_hub_client::{History, MessageId, PointId, Request, RequestId};
 use anyhow::{Context as _, Result};
 use sqlez::connection::Connection;
 
@@ -95,17 +96,31 @@ impl Store {
         let messages = self.connection.select::<(u64, String)>(messages)?()?;
         let points = "SELECT id, record FROM points ORDER BY id";
         let points = self.connection.select::<(u64, String)>(points)?()?;
-        let requests = self.connection.select_bound::<usize, (u64, String)>(
+        let mut requests = self.connection.select_bound::<usize, (u64, String)>(
             "SELECT id, record FROM requests WHERE pending = 1 OR pending IS NULL
              UNION ALL
              SELECT id, record FROM (SELECT id, record FROM requests WHERE pending = 0
                                      ORDER BY finished_ms DESC, id DESC LIMIT ?)",
         )?(SavedRequest::RECENT)?;
         let mut skipped = Vec::new();
+        let plans = decoded(plans, "plan", &mut skipped, |saved: &SavedPlan| {
+            saved.plan.id.0
+        });
+        let mut loaded = requests.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>();
+        for saved in &plans {
+            for id in saved.advice() {
+                if !loaded.contains(&id.0)
+                    && let Ok(number) = i64::try_from(id.0)
+                    && let Some(record) =
+                        answer_record(&self.connection, &saved.plan.project, number)?
+                {
+                    loaded.insert(id.0);
+                    requests.push((id.0, record));
+                }
+            }
+        }
         let saved = Saved {
-            plans: decoded(plans, "plan", &mut skipped, |saved: &SavedPlan| {
-                saved.plan.id.0
-            }),
+            plans,
             requests: decoded(requests, "request", &mut skipped, |saved: &SavedRequest| {
                 saved.request.id.0
             }),
@@ -127,6 +142,19 @@ impl Store {
             log::error!("skipping unreadable records: {}", skipped.join(", "));
         }
         Ok(saved)
+    }
+
+    pub(crate) fn archived_answer(
+        &self,
+        project: &str,
+        id: RequestId,
+    ) -> Result<Option<SavedRequest>> {
+        let Ok(id) = i64::try_from(id.0) else {
+            return Ok(None);
+        };
+        answer_record(&self.connection, project, id)?
+            .map(|record| answer(id, &record))
+            .transpose()
     }
 
     pub fn remove_lost_screens(&mut self, plans: &[SavedPlan]) -> Result<()> {
@@ -297,13 +325,19 @@ impl std::fmt::Display for UnreadableAnswer {
     }
 }
 
-fn answer(id: i64, record: &str) -> Result<Request> {
+fn answer_record(connection: &Connection, project: &str, id: i64) -> Result<Option<String>> {
+    connection.select_row_bound::<(&str, i64), String>(
+        "SELECT record FROM requests WHERE answer_in = ? AND id = ?",
+    )?((project, id))
+}
+
+fn answer(id: i64, record: &str) -> Result<SavedRequest> {
     let saved: SavedRequest = serde_json::from_str(record).context(UnreadableAnswer(id))?;
     anyhow::ensure!(
         u64::try_from(id).ok() == Some(saved.request.id.0),
         UnreadableAnswer(id)
     );
-    Ok(saved.request)
+    Ok(saved)
 }
 
 fn answers(connection: &Connection, project: &str, question: &History) -> Result<Vec<Request>> {
@@ -314,13 +348,10 @@ fn answers(connection: &Connection, project: &str, question: &History) -> Result
         else {
             return Ok(Vec::new());
         };
-        let record = connection.select_row_bound::<(&str, i64), String>(
-            "SELECT record FROM requests WHERE answer_in = ? AND id = ?",
-        )?((project, id))?;
-        let Some(record) = record else {
+        let Some(record) = answer_record(connection, project, id)? else {
             return Ok(Vec::new());
         };
-        return Ok(vec![answer(id, &record)?]);
+        return Ok(vec![answer(id, &record)?.request]);
     }
     // A missing finish time sorts below zero so even undated answers can be paged through.
     let mut page = connection.select_bound::<(&str, i64, i64), (i64, i64, String)>(
@@ -338,7 +369,7 @@ fn answers(connection: &Connection, project: &str, question: &History) -> Result
         for (finished_ms, id, record) in rows {
             (before_ms, before_id) = (finished_ms, id);
             let request = match answer(id, &record) {
-                Ok(request) => request,
+                Ok(saved) => saved.request,
                 Err(error) => {
                     log::warn!("{error:#}");
                     continue;
@@ -357,8 +388,7 @@ fn answers(connection: &Connection, project: &str, question: &History) -> Result
 #[cfg(test)]
 mod tests {
     use agent_hub_client::{
-        Branch, BranchScreen, Outcome, Party, Plan, PlanId, PlanState, RequestId, StepId,
-        TerminalScreen,
+        Branch, BranchScreen, Outcome, Party, Plan, PlanId, PlanState, StepId, TerminalScreen,
     };
     use serde_json::json;
 

@@ -92,6 +92,12 @@ impl Core {
         let Some(folder) = folder else {
             return;
         };
+        // The saved answer could have become unreadable since approval.
+        if let Some(request) = step.draft.advice
+            && let Err(error) = self.advice(&saved.plan.project, request)
+        {
+            return fail_step(saved, id, step_id, error.to_string());
+        }
         if !self.may_appoint(saved, &seat, now_ms)
             || !self.has_limits_left(&saved.plan.project, &step.draft.who, now_ms)
         {
@@ -126,7 +132,7 @@ impl Core {
         let same_chat = plan.again(id, step).same_chat.ok()?;
         Some(Continued {
             conversation: same_chat.conversation.to_owned(),
-            message: new_in(saved, id, step)?,
+            message: new_in(self, saved, id, step)?,
         })
     }
 

@@ -502,6 +502,7 @@ pub(crate) fn step(id: &str, kind: StepKind) -> StepDraft {
         id: StepId(id.into()),
         title: id.into(),
         task: "Keep the public functions as they are, and say what you changed.".into(),
+        advice: None,
         who: saved("writer"),
         kind,
         after: vec![],

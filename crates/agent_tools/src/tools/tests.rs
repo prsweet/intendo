@@ -206,7 +206,7 @@ fn a_plan_becomes_what_the_hub_takes() {
             "steps": [
                 step(json!({ "check": "cargo test" })),
                 step(json!({
-                    "id": "look", "does": "review", "reviews": "code",
+                    "id": "look", "does": "review", "reviews": "code", "advice": 17,
                     "agent": {
                         "name": "checker", "model": "opus", "effort": "high",
                         "why_not_its_own": "It is about money",
@@ -236,6 +236,7 @@ fn a_plan_becomes_what_the_hub_takes() {
         id: StepId("code".into()),
         title: "Code".into(),
         task: "Write it".into(),
+        advice: None,
         who: choice("maker"),
         kind: StepKind::Write {
             check: Some("cargo test".into()),
@@ -244,6 +245,7 @@ fn a_plan_becomes_what_the_hub_takes() {
     };
     let look = StepDraft {
         id: StepId("look".into()),
+        advice: Some(RequestId(17)),
         who: AgentChoice::Saved {
             name: "checker".into(),
             model: None,
@@ -704,6 +706,7 @@ fn a_schema_is_plain_and_says_what_can_be_chosen() {
         json!(["id", "title", "task", "agent", "does"])
     );
     assert_eq!(step["properties"]["does"]["type"], "string");
+    assert_eq!(step["properties"]["advice"]["type"], "integer");
     assert_eq!(
         step["properties"]["agent"]["properties"]["new"]["properties"]["cli"]["enum"],
         json!(["claude", "codex"])

@@ -36,7 +36,7 @@ impl Core {
         if let Some(seat) = self.seat_of(address)
             && let Some(saved) = plan_of(&seat).and_then(|plan| self.plans.get(&plan))
         {
-            parts.extend(known_in(saved, &seat));
+            parts.extend(known_in(self, saved, &seat));
             parts.extend(standing_of(saved, &seat));
         }
         let led = self.plans.values().filter(|saved| {

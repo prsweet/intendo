@@ -301,7 +301,11 @@ impl PlanView {
         let title = step.map_or(&branch.branch.title, |step| &step.step.draft.title);
         let standing = step.map_or(branch.standing, |step| step.standing);
         let name = match step {
-            Some(step) => format!("{} · {}", branch_name(branch), step_name(step)),
+            Some(step) => format!(
+                "{} · {}",
+                branch_name(branch),
+                step_name(step, self.project.read(cx).state())
+            ),
             None => branch_name(branch),
         };
         let navigation = step.and_then(|step| {

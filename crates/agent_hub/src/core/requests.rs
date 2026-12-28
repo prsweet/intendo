@@ -1,6 +1,6 @@
 //! What the user's own agents ask each other, and when that is over.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use agent_hub_client::{Ask, Chat, Outcome, Party, Reply, Request, RequestId, RequestNumber, Seat};
@@ -10,7 +10,18 @@ use serde::{Deserialize, Serialize};
 use super::chats::is_same_chat;
 use super::delivery::{BEGIN_LIMIT_MS, Message, STOPPED_GRACE_MS};
 use super::terminals::{Activity, Terminal};
-use super::{Caller, Core, Delivery, Effect, TerminalId};
+use super::{Caller, Core, Delivery, Effect, SavedPlan, TerminalId};
+
+impl SavedPlan {
+    pub(crate) fn advice(&self) -> impl Iterator<Item = RequestId> {
+        let current = self.plan.branches.iter().flat_map(|branch| &branch.steps);
+        let proposed = self.plan.change.iter().flat_map(|change| &change.branches);
+        current
+            .map(|step| &step.draft)
+            .chain(proposed.flat_map(|branch| &branch.steps))
+            .filter_map(|draft| draft.advice)
+    }
+}
 
 /// A request with what the hub alone needs to know about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +104,26 @@ enum Verdict {
 impl Core {
     pub fn request(&self, id: RequestId) -> Option<&Request> {
         self.requests.get(&id).map(|saved| &saved.request)
+    }
+
+    pub(crate) fn include_answer(&mut self, saved: SavedRequest) {
+        self.requests.entry(saved.request.id).or_insert(saved);
+    }
+
+    pub(crate) fn advice(&self, project: &str, id: RequestId) -> Result<&Request> {
+        let Some(request) = self
+            .request(id)
+            .filter(|request| request.project == project)
+        else {
+            bail!(
+                "Use the number of an answered request in this project for `advice` or leave \
+                 it out. Request {id} was not found here."
+            );
+        };
+        if !matches!(&request.outcome, Outcome::Answered { text, .. } if !text.trim().is_empty()) {
+            bail!("Request {id} has no answer. Ask the agent to reply or leave out `advice`.");
+        }
+        Ok(request)
     }
 
     /// The warning is about the folder now. It must never go into the saved answer.
@@ -516,8 +547,15 @@ impl Core {
                 .collect::<Vec<_>>();
             finished.sort_unstable();
             let old = finished.len().saturating_sub(SavedRequest::RECENT);
+            let advice = self
+                .plans
+                .values()
+                .flat_map(SavedPlan::advice)
+                .collect::<BTreeSet<_>>();
             for (_, _, id) in finished.into_iter().take(old) {
-                self.requests.remove(&id);
+                if !advice.contains(&id) {
+                    self.requests.remove(&id);
+                }
             }
         }
     }

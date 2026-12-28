@@ -341,7 +341,7 @@ impl PlanView {
         let spot = Spot::At(place.clone());
         let top = Top {
             icon: Some(icon),
-            name: step_name(step),
+            name: step_name(step, self.project.read(cx).state()),
             mark: step.mark,
             mark_around: branch.mark,
             why_later: step.step.why_later.as_deref(),

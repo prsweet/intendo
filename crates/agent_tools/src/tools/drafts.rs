@@ -395,6 +395,7 @@ impl<'a> Drafts<'a> {
             id: StepId(id?),
             title: step.title,
             task: step.task,
+            advice: step.advice.map(planned::RequestId),
             who: who?,
             kind: kind?,
             after: after.into_iter().map(StepId).collect(),

@@ -166,7 +166,7 @@ impl Hub {
             }
             ChangeBranch::METHOD => {
                 let change = read::<ChangeBranch>(params)?;
-                self.check_commands(&caller, change.steps.iter())?;
+                self.prepare_steps(&caller, change.steps.iter())?;
                 let (root, agents) = self.core.agents_of_change(&caller, &change)?;
                 self.save_agents(&root, agents)?;
                 now::<ChangeBranch>(self.core.change_branch(&caller, change, now_ms)?)
@@ -174,7 +174,7 @@ impl Hub {
             ChangePlan::METHOD => {
                 let change = read::<ChangePlan>(params)?;
                 let steps = change.branches.iter().flat_map(|branch| &branch.steps);
-                self.check_commands(&caller, steps)?;
+                self.prepare_steps(&caller, steps)?;
                 now::<ChangePlan>(self.core.change_plan(&caller, change, now_ms)?)
             }
             DecideStep::METHOD => {
@@ -425,8 +425,8 @@ impl Hub {
 }
 
 impl Hub {
-    /// Refuses a check that could never run, such as a sentence about what to test.
-    pub(super) fn check_commands<'a>(
+    /// Older answers are only in the archive until a step needs them.
+    pub(super) fn prepare_steps<'a>(
         &mut self,
         caller: &Caller,
         steps: impl Iterator<Item = &'a StepDraft>,
@@ -439,6 +439,14 @@ impl Hub {
         // Checks run with the environment of the hub.
         let path = std::env::var_os("PATH").unwrap_or_default();
         for step in steps {
+            if let Some(id) = step.advice {
+                if self.core.request(id).is_none()
+                    && let Some(saved) = self.store.archived_answer(project.id(), id)?
+                {
+                    self.core.include_answer(saved);
+                }
+                self.core.advice(project.id(), id)?;
+            }
             if let StepKind::Write {
                 check: Some(command),
             } = &step.kind

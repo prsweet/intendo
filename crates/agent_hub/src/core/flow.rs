@@ -101,6 +101,7 @@ fn step(id: &str, kind: StepKind, after: &[&str]) -> StepDraft {
         id: StepId(id.into()),
         title: format!("Do {id}"),
         task: format!("The task of {id}"),
+        advice: None,
         who: saved("worker"),
         kind,
         after: after.iter().map(|it| StepId((*it).into())).collect(),

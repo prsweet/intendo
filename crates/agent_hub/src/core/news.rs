@@ -192,7 +192,7 @@ impl Core {
     /// What a new agent in this seat begins with.
     pub(super) fn first_news(&self, saved: &SavedPlan, seat: &Seat) -> News {
         let mut news = News::default();
-        if let (Some(text), Some(talk)) = (known_in(saved, seat), saved.talk(seat)) {
+        if let (Some(text), Some(talk)) = (known_in(self, saved, seat), saved.talk(seat)) {
             news.add(text, Told::First(seat.clone()));
             add_letters(seat, talk, &mut news);
         }
@@ -312,22 +312,24 @@ impl Core {
 
 /// Everything that holds for whoever sits there and was not told in a letter that
 /// is still on its way.
-pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
-    let (branch, begins) = match seat {
+pub(super) fn known_in(core: &Core, saved: &SavedPlan, seat: &Seat) -> Option<String> {
+    let (branch, begins, advice) = match seat {
         Seat::ProjectManager => return None,
         Seat::BranchManager { branch, .. } => {
             let branch = saved.plan.branch(branch)?;
-            (branch, manager_begins(&saved.plan, branch))
+            (branch, manager_begins(&saved.plan, branch), None)
         }
         Seat::Employee { branch, step, .. } => (
             saved.plan.branch(branch)?,
             employee_begins(saved, branch, step)?,
+            advice_for(core, saved, saved.step(branch, step)?.0),
         ),
     };
     let talk = saved.talk(seat)?;
     let takes_over = "Somebody began this before you. You take over what is there.";
     let parts = [
         Some(begins),
+        advice,
         notes_of(branch),
         talk.takes_over.then(|| takes_over.to_owned()),
         since_then(talk),
@@ -336,17 +338,26 @@ pub(super) fn known_in(saved: &SavedPlan, seat: &Seat) -> Option<String> {
 }
 
 /// What whoever goes on with the conversation of a step has not heard in it.
-pub(super) fn new_in(saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
+pub(super) fn new_in(core: &Core, saved: &SavedPlan, id: &BranchId, step: &Step) -> Option<String> {
     let talk = saved.talk(&saved.employee_seat(id, &step.draft.id))?;
     let branch = saved.plan.branch(id)?;
     let parts = [
         // The goal can be another one since, while the step is the same.
         Some(employee_goes_on(branch, step)),
+        advice_for(core, saved, step),
         notes_of(branch),
         since_then(talk),
         (!talk.letters.is_empty()).then(|| talk.letters.join("\n\n")),
     ];
     Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+fn advice_for(core: &Core, saved: &SavedPlan, step: &Step) -> Option<String> {
+    let id = step.draft.advice?;
+    Some(match core.advice(&saved.plan.project, id) {
+        Ok(request) => format!("Advice for this step. {}", request.report()),
+        Err(error) => error.to_string(),
+    })
 }
 
 fn since_then(talk: &Talk) -> Option<String> {

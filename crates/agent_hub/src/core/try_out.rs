@@ -60,6 +60,7 @@ impl Core {
                 id: StepId(STEP.into()),
                 title: claim.clone(),
                 task: try_out.how.trim().to_owned(),
+                advice: None,
                 who,
                 kind: StepKind::Test,
                 after: Vec::new(),

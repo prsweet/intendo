@@ -148,6 +148,7 @@ impl TryFrom<StepFields> for StepDraft {
             id: step.id,
             title: step.title,
             task: step.task,
+            advice: None,
             who: step.who.into(),
             kind,
             after: step.after,

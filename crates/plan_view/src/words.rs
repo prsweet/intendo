@@ -1,5 +1,5 @@
 use agent_hub_client::{
-    Base, BranchState, BranchWait, Plan, Standing, StepKind, StepState, WaitingItem,
+    Base, BranchState, BranchWait, Plan, ProjectState, Standing, StepKind, StepState, WaitingItem,
 };
 use agent_hub_store::merging_in_words;
 
@@ -96,17 +96,24 @@ pub(crate) fn what_it_does(kind: &StepKind, branch: &TreeBranch) -> String {
 }
 
 /// What a card is, such as "1 Write".
-pub(crate) fn step_name(step: &TreeStep) -> String {
+pub(crate) fn step_name(step: &TreeStep, project: Option<&ProjectState>) -> String {
     let does = match step.step.draft.kind {
         StepKind::Write { .. } => "Write",
         StepKind::Review { .. } => "Review",
         StepKind::Test => "Test",
         StepKind::Read => "Read",
     };
-    match step.number {
+    let name = match step.number {
         Some(number) => format!("{number} {does}"),
         None => does.into(),
+    };
+    if let Some(id) = step.step.draft.advice
+        && let Some(project) = project
+        && let Some(request) = project.requests.iter().find(|request| request.id == id)
+    {
+        return format!("{name} · Advice from {}", request.to.name);
     }
+    name
 }
 
 pub(crate) fn branch_name(branch: &TreeBranch) -> String {
@@ -258,7 +265,7 @@ pub(crate) fn in_one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use agent_hub_client::{AgentStatus, Merging, ProjectState, Refusal, Step, Verdict};
+    use agent_hub_client::{AgentStatus, Merging, Refusal, Step, Verdict};
 
     use super::*;
     use crate::example::{Example, example_project, step, writes};
@@ -266,6 +273,27 @@ mod tests {
     fn tree(example: Example) -> Tree {
         let project = example_project(example);
         Tree::of(&project.plans[0], &project.agents)
+    }
+
+    #[test]
+    fn a_step_names_the_agent_who_answered() {
+        let mut project = example_project(Example::Proposed);
+        project.requests.push(
+            serde_json::from_value(serde_json::json!({
+                "id": 17, "project": project.project, "asked_ms": 1,
+                "from": {"name": "manager"}, "to": {"name": "Mira"},
+                "task": "Where?", "outcome": {"state": "answered", "text": "In the parser"}
+            }))
+            .unwrap(),
+        );
+        let mut tree = Tree::of(&project.plans[0], &project.agents);
+        let step = &mut tree.branches[0].steps[0];
+        let name = step_name(step, Some(&project));
+        step.step.draft.advice = Some(project.requests[0].id);
+        assert_eq!(
+            step_name(step, Some(&project)),
+            format!("{name} · Advice from Mira")
+        );
     }
 
     fn lines(tree: &Tree) -> Vec<String> {

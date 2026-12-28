@@ -188,6 +188,7 @@ mod tests {
             id: StepId(format!("step-{number}")),
             title: format!("Step {number}"),
             task: "Do it".into(),
+            advice: None,
             who: AgentChoice::saved("writer"),
             kind: StepKind::Write { check: None },
             after: vec![],

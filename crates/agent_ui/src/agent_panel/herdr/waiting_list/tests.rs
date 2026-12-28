@@ -510,6 +510,7 @@ async fn view_changes_shows_the_branch_beside_the_same_terminal(cx: &mut TestApp
         id: StepId("write".into()),
         title: "Update the API".into(),
         task: "Keep callers working".into(),
+        advice: None,
         who: AgentChoice::saved("developer"),
         kind: StepKind::Write { check: None },
         after: Vec::new(),

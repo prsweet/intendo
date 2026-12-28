@@ -174,6 +174,7 @@ mod tests {
             id: StepId(id.into()),
             title: id.into(),
             task: String::new(),
+            advice: None,
             who: AgentChoice::saved("writer"),
             kind: StepKind::Write { check: None },
             after: Vec::new(),

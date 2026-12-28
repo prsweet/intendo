@@ -164,6 +164,9 @@ pub struct Step {
     /// all changes of the branch. So say none of that again. It has a folder of its own, so
     /// name files from the top of the project, such as `src/main.rs`.
     pub task: String,
+    /// The number of an answered request in this project. The employee gets the answer
+    /// as advice from its author. Leave the answer out of `task`.
+    pub advice: Option<u64>,
     pub agent: Agent,
     /// `write` changes files. `review` says whether what one step wrote is good, before it
     /// goes into the branch. `test` uses what is in the branch as its user would, and says

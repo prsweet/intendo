@@ -298,6 +298,8 @@ fn team_from(branch: &Branch, name: String, purpose: String, for_all_projects: b
     };
     let steps = draft.steps.into_iter().map(|mut step| {
         step.who = by_name(step.who);
+        // A team can be used in another project.
+        step.advice = None;
         step
     });
     SavedTeam {
@@ -438,6 +440,7 @@ mod tests {
             id: StepId("code".into()),
             title: "Code".into(),
             task: "Write it".into(),
+            advice: Some(agent_hub_client::RequestId(17)),
             who: AgentChoice::New(new),
             kind: StepKind::Read,
             after: Vec::new(),
@@ -445,6 +448,7 @@ mod tests {
         *branch = Branch::new(draft);
         let team = team_from(branch, "feature".into(), "Features".into(), true);
         assert_eq!(team.steps.len(), 1);
+        assert_eq!(team.steps[0].advice, None);
         assert!(matches!(
             &team.steps[0].who,
             AgentChoice::Saved { name, model: None, .. } if name == "worker"
