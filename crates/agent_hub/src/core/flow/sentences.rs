@@ -483,7 +483,11 @@ fn remember_instead(world: &mut World, who: &str, fact: &str, former: Option<&st
 
 pub(super) fn recall(world: &World, address: &str) -> String {
     let caller = Caller::Agent(address.into());
-    world.core.recall(&caller).expect("recall").join("\n\n")
+    world
+        .core
+        .recall(&caller, world.now_ms)
+        .expect("recall")
+        .join("\n\n")
 }
 
 #[test]

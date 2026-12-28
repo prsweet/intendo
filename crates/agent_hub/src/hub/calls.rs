@@ -65,7 +65,7 @@ impl Hub {
                 self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, watch.directory.as_deref())?;
                 self.follow_files(&directory);
-                let state = self.state_for(&caller, &directory);
+                let state = self.core.state_for(&caller, &directory);
                 if let Some(client) = self.clients.get_mut(&id) {
                     client
                         .watched
@@ -260,9 +260,10 @@ impl Hub {
             }
             WaitForRequest::METHOD => {
                 let wait = read::<WaitForRequest>(params)?;
-                self.core.request_of(&caller, wait.id)?;
+                let shown = self.core.request_to_show(&caller, wait.id, now_ms)?;
                 self.waits.push(Wait {
                     client: id,
+                    shown,
                     call,
                     request: wait.id,
                     until_ms: now_ms.saturating_add(wait.seconds.saturating_mul(1_000)),
@@ -288,15 +289,6 @@ impl Hub {
         }
     }
 
-    /// What the user says to a manager is between them.
-    fn state_for(&mut self, caller: &Caller, directory: &Path) -> ProjectState {
-        let mut state = self.core.project_state(directory);
-        if *caller != Caller::Editor {
-            state.chat.clear();
-        }
-        state
-    }
-
     fn later(&mut self, ticket: Ticket, client: ClientId, call: u64) -> Result<Answer> {
         self.awaited.insert(ticket, (client, call));
         Ok(Answer::Later)
@@ -318,7 +310,7 @@ impl Hub {
     }
 
     fn my_work(&mut self, caller: &Caller) -> Result<Work> {
-        let mut parts = self.core.recall(caller)?;
+        let mut parts = self.core.recall(caller, now_ms())?;
         if self.core.adopted_manager(caller) {
             let (_, project) = self.core.place_of(caller, None)?;
             let files = files::project(project.root())?;

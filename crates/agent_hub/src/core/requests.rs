@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use agent_hub_client::{Ask, Outcome, Party, Request, RequestId};
+use agent_hub_client::{Ask, Outcome, Party, Request, RequestId, Seat};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,14 @@ pub struct SavedRequest {
     pub reminded: bool,
     /// Whether the asker stopped waiting and is to be told when it is over.
     pub answer_later: bool,
+}
+
+/// Who gets to see a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    ToAsker,
+    /// The asker is told all the same.
+    ToLeader,
 }
 
 /// What to do about an agent's current request.
@@ -172,6 +180,74 @@ impl Core {
             );
         }
         Ok(request.clone())
+    }
+
+    /// A request, for whoever asked it, and once it is over also for whoever leads the
+    /// project. Nobody but the asker waits for an answer.
+    pub fn request_to_show(&self, caller: &Caller, id: RequestId, now_ms: u64) -> Result<Shown> {
+        let not_asked = match self.request_of(caller, id) {
+            Ok(_) => return Ok(Shown::ToAsker),
+            Err(error) => error,
+        };
+        let request = self.request(id).context("the request is gone")?;
+        let leads = matches!(caller, Caller::Agent(address)
+        if self.seat_of(address) == Some(Seat::ProjectManager)
+            && self.terminals.get(address).is_some_and(|terminal| {
+                terminal.project.as_ref() == Some(&request.project)
+            }));
+        if !leads {
+            return Err(not_asked);
+        }
+        if request.outcome.is_open() {
+            let (from, note) = (&request.from.name, self.note(request, now_ms));
+            bail!("request {id} of {from} has no answer yet: {note}");
+        }
+        Ok(Shown::ToLeader)
+    }
+
+    /// What it asked of others and has no answer to, for when it does not remember.
+    pub(super) fn asked_by(&self, address: &str, now_ms: u64) -> Option<String> {
+        let open = self.open_requests(|request| request.from.address.as_deref() == Some(address));
+        let open = open.map(|request| {
+            let note = self.note(request, now_ms);
+            format!("- Request {}: {} ({note})", request.id, request.in_short())
+        });
+        let open = open.collect::<Vec<_>>();
+        (!open.is_empty()).then(|| {
+            format!(
+                "You asked others for this. Each answer comes to you as a message, so don't do it \
+                 yourself meanwhile:\n{}",
+                open.join("\n")
+            )
+        })
+    }
+
+    /// What others have asked of it, without the one that it works on.
+    pub(super) fn asked_of(&self, address: &str) -> Option<String> {
+        let current = self.terminals.get(address)?.current;
+        let open = self.open_requests(|request| {
+            request.to.address.as_deref() == Some(address) && Some(request.id) != current
+        });
+        let open = open.map(|request| {
+            let from = &request.from.name;
+            format!(
+                "- Request {} from {from}: {}",
+                request.id,
+                request.in_short()
+            )
+        });
+        let open = open.collect::<Vec<_>>();
+        (!open.is_empty()).then(|| {
+            format!(
+                "Next for you. You get each as a message when it is its turn:\n{}",
+                open.join("\n")
+            )
+        })
+    }
+
+    fn open_requests(&self, is_meant: impl Fn(&Request) -> bool) -> impl Iterator<Item = &Request> {
+        let requests = self.requests.values().map(|saved| &saved.request);
+        requests.filter(move |request| request.outcome.is_open() && is_meant(request))
     }
 
     /// The asker looks at a request itself, so it need not be told any more.

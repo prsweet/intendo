@@ -53,6 +53,13 @@ pub struct Request {
 }
 
 impl Request {
+    /// The beginning of the task, in quotes.
+    pub fn in_short(&self) -> String {
+        const LENGTH: usize = 120;
+        let task = self.task.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("\"{}\"", util::truncate_and_trailoff(&task, LENGTH))
+    }
+
     /// How it went, for the agent that asked.
     pub fn report(&self) -> String {
         const NOTE: &str =

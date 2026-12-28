@@ -60,7 +60,7 @@ pub use effects::{Answer, Done, Effect, Job, Merge, Sent, Trial};
 pub use merging::StepCheck;
 pub use recall::Memories;
 pub use records::SavedPlan;
-pub use requests::SavedRequest;
+pub use requests::{SavedRequest, Shown};
 pub use seats::SavedHub;
 pub use starts::{AfterACrash, Launch, Launched, NotLaunched, Program};
 pub use terminals::End;
@@ -277,6 +277,14 @@ impl Core {
 
     pub fn set_overlaps(&mut self, project: String, overlaps: Vec<Overlap>) {
         self.overlaps.insert(project, overlaps);
+    }
+
+    pub(crate) fn state_for(&mut self, caller: &Caller, directory: &Path) -> ProjectState {
+        let mut state = self.project_state(directory);
+        if *caller != Caller::Editor {
+            state.chat.clear();
+        }
+        state
     }
 
     pub fn project_state(&mut self, directory: &Path) -> ProjectState {

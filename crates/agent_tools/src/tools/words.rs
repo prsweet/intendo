@@ -1,13 +1,14 @@
 //! How what the hub knows is said to an AI.
 
 use agent_hub_client::{
-    Agent, AgentStatus, InstalledCli, Model, Need, Party, ProjectState, Request, Role, SavedAgent,
-    SavedTeam, Seat, Typical, tokens_in_words,
+    Agent, AgentStatus, InstalledCli, Model, Need, Outcome, Party, ProjectState, Request, Role,
+    SavedAgent, SavedTeam, Seat, Typical, tokens_in_words,
 };
 
 use super::schema::PLAN_ROLES;
 
 const MAX_LISTED: usize = 20;
+const MAX_LAST_REQUESTS: usize = 3;
 const MAX_PURPOSE: usize = 80;
 
 /// The first of many, as some command line agents have hundreds of models.
@@ -211,11 +212,16 @@ pub fn everybody(
     if leads_branch {
         return lines.join("\n");
     }
-    let open = project.requests.iter();
-    let open = open.filter(|request| request.outcome.is_open());
-    let open =
-        open.map(|Request { id, from, to, .. }| format!("{id}: {} asked {}", from.name, to.name));
-    part("Open requests:", open.collect());
+    let (open, over): (Vec<_>, Vec<_>) = project
+        .requests
+        .iter()
+        .partition(|request| request.outcome.is_open());
+    part("Open requests:", open.into_iter().map(request).collect());
+    let last = over.into_iter().rev().take(MAX_LAST_REQUESTS);
+    part(
+        "Last requests that are over, whose answers `check_request` shows:",
+        last.map(request).collect(),
+    );
     let overlaps = project.overlaps.iter().take(MAX_LISTED).map(|overlap| {
         let agents = some_of(overlap.agents.iter().map(|agent| agent.name.as_str()));
         format!("{} ({agents})", overlap.path.display())
@@ -225,6 +231,19 @@ pub fn everybody(
         overlaps.collect(),
     );
     lines.join("\n")
+}
+
+fn request(request: &Request) -> String {
+    let Request { id, from, to, .. } = request;
+    let state = match &request.outcome {
+        Outcome::Waiting => ", has not begun",
+        Outcome::Working => ", is at it",
+        Outcome::Answered { .. } => "",
+        Outcome::NoReply { .. } => ", no real answer",
+        Outcome::Failed { .. } => ", failed",
+    };
+    let (from, to) = (&from.name, &to.name);
+    format!("{id}: {from} asked {to}{state}: {}", request.in_short())
 }
 
 fn running(agent: &Agent, is_caller: bool) -> String {

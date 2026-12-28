@@ -751,7 +751,21 @@ fn the_list_shows_everything_that_matters() {
             asked_ms: 0,
             finished_ms: None,
             outcome: Outcome::Waiting,
-        }],
+        }]
+        .into_iter()
+        .chain((5..9).map(|id| Request {
+            id: RequestId(id),
+            project: "shop".into(),
+            from: party("t2", "pr-1"),
+            to: party("t1", "orc"),
+            task: "Look\nagain".into(),
+            asked_ms: 0,
+            finished_ms: Some(1),
+            outcome: Outcome::Answered {
+                text: "Done".into(),
+            },
+        }))
+        .collect(),
         overlaps: vec![Overlap {
             path: "src/a.rs".into(),
             agents: vec![party("t1", "orc"), party("t2", "pr-1")],
@@ -801,7 +815,11 @@ fn the_list_shows_everything_that_matters() {
          What one agent used for its part of a plan so far, half of them less:\n\
          - write on claude, opus: 64k tokens\n\
          Open requests:\n\
-         - 4: orc asked pr-1\n\
+         - 4: orc asked pr-1, has not begun: \"Task\"\n\
+         Last requests that are over, whose answers `check_request` shows:\n\
+         - 8: pr-1 asked orc: \"Look again\"\n\
+         - 7: pr-1 asked orc: \"Look again\"\n\
+         - 6: pr-1 asked orc: \"Look again\"\n\
          Worked on by more than one agent and not committed or merged yet:\n\
          - src/a.rs (orc, pr-1)"
     );

@@ -25,7 +25,7 @@ pub struct Memories {
 }
 
 impl Core {
-    pub fn recall(&self, caller: &Caller) -> Result<Vec<String>> {
+    pub fn recall(&self, caller: &Caller, now_ms: u64) -> Result<Vec<String>> {
         let mut parts = Vec::new();
         let Caller::Agent(address) = caller else {
             return Ok(parts);
@@ -65,6 +65,8 @@ impl Core {
         parts.extend(self.last_said(address));
         let request = self.terminals.get(address).and_then(|it| it.current);
         parts.extend(request.and_then(|id| self.text_of(address, &Message::Task(id))));
+        parts.extend(self.asked_of(address));
+        parts.extend(self.asked_by(address, now_ms));
         Ok(parts)
     }
 

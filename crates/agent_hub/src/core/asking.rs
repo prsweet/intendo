@@ -491,6 +491,58 @@ fn an_answer_that_nobody_waits_for_is_told_once() {
 }
 
 #[test]
+fn whoever_forgot_it_hears_what_they_asked_and_what_waits_for_them() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let recall = |world: &World, address: &str| {
+        let parts = world.core.recall(&World::agent(address), world.now_ms);
+        parts.unwrap().join("\n\n")
+    };
+    assert_eq!(recall(&world, "t1"), "");
+    let first = world.ask("t1", "worker", "Fix the\n  footer").unwrap();
+    let second = world.ask("t3", "worker", "Check the header").unwrap();
+    world.typed();
+    world.works("t2");
+
+    let asker = recall(&world, "t1");
+    let its = format!("- Request {first}: \"Fix the footer\" (worker is working on it)");
+    assert!(asker.contains(&its), "{asker}");
+    assert!(!asker.contains("header"), "{asker}");
+    let worker = recall(&world, "t2");
+    assert!(worker.starts_with("Fix the\n  footer"), "{worker}");
+    let next = format!("- Request {second} from other: \"Check the header\"");
+    assert!(worker.contains(&next), "{worker}");
+    assert!(!worker.contains(&format!("- Request {first}")), "{worker}");
+
+    world.reply("t2", first, "ok").unwrap();
+    assert_eq!(recall(&world, "t1"), "");
+}
+
+#[test]
+fn whoever_leads_sees_the_answers_to_others_and_takes_none_away() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let (orc, other) = (World::agent("t1"), World::agent("t3"));
+    let id = world.ask("t3", "worker", "Task").unwrap();
+    world.typed();
+    world.core.answer_later(&other, id).unwrap();
+    assert!(world.core.request_to_show(&orc, id, world.now_ms).is_err());
+
+    // Nobody led before, so the user is not asked.
+    let asked = world.core.lead_project(&orc, None, world.now_ms).unwrap();
+    assert_eq!(asked, None);
+    let shown = |world: &World, who| world.core.request_to_show(who, id, world.now_ms);
+    let open = shown(&world, &orc).unwrap_err().to_string();
+    assert!(open.contains("of other has no answer yet"), "{open}");
+    assert_eq!(shown(&world, &other).unwrap(), Shown::ToAsker);
+    world.works("t3");
+    world.reply("t2", id, "The answer").unwrap();
+    assert_eq!(shown(&world, &orc).unwrap(), Shown::ToLeader);
+    // Only the asker can put it off.
+    assert!(world.core.answer_later(&orc, id).is_err());
+    world.stops("t3");
+    assert!(world.typed_text().contains("The answer"));
+}
+
+#[test]
 fn a_new_hub_goes_on_with_the_requests_of_the_last_one() {
     let agents = [("t1", "orc"), ("t2", "worker"), ("t3", "other")];
     let mut world = World::new(&agents);

@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::clis::Clis;
 use crate::core::{
-    Caller, Core, Done, End, Files, Launched, NotLaunched, SeatStart, Sent, Ticket, Worker,
+    Caller, Core, Done, End, Files, Launched, NotLaunched, SeatStart, Sent, Shown, Ticket, Worker,
 };
 use crate::facts::TakenOut;
 use crate::files;
@@ -89,6 +89,7 @@ struct Wait {
     client: ClientId,
     call: u64,
     request: RequestId,
+    shown: Shown,
     until_ms: u64,
 }
 
@@ -428,7 +429,7 @@ impl Hub {
                         Outcome::Waiting | Outcome::Working => self.core.note(&request, now_ms),
                         _ => String::new(),
                     };
-                    if !request.outcome.is_open() {
+                    if !request.outcome.is_open() && wait.shown == Shown::ToAsker {
                         self.core.looked_at(request.id);
                     }
                     Ok(serde_json::to_value(RequestProgress { request, note })?)
@@ -439,17 +440,16 @@ impl Hub {
     }
 
     fn publish(&mut self) {
-        let mut states = HashMap::<PathBuf, ProjectState>::new();
+        let mut states = HashMap::new();
         for client in self.clients.values_mut() {
+            let Some(caller) = &client.caller else {
+                continue;
+            };
             for (directory, known) in &mut client.watched {
                 let state = states
-                    .entry(directory.clone())
-                    .or_insert_with(|| self.core.project_state(directory));
-                let is_editor = client.caller == Some(Caller::Editor);
+                    .entry((directory.clone(), *caller == Caller::Editor))
+                    .or_insert_with(|| self.core.state_for(caller, directory));
                 for change in changes_between(known, state) {
-                    if !is_editor && matches!(change, Change::Chat { .. }) {
-                        continue;
-                    }
                     let change = ProjectChange {
                         project: state.project.clone(),
                         change,
