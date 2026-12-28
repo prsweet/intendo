@@ -1022,12 +1022,39 @@ impl BufferStore {
         old_file: Option<Arc<dyn language::File>>,
         cx: &mut Context<Self>,
     ) {
+        // INTENDO: begin. Save As can replace an open buffer. Only after success
+        // should lookups and disk events follow the buffer that wrote the file.
+        let id = buffer.read(cx).remote_id();
         if let Some(file) = &old_file {
-            self.path_to_buffer_id.remove(&ProjectPath {
+            let path = ProjectPath {
                 worktree_id: file.worktree_id(cx),
                 path: file.path().clone(),
-            });
+            };
+            if self.path_to_buffer_id.get(&path) == Some(&id) {
+                self.path_to_buffer_id.remove(&path);
+            }
+            if let Some(entry) = File::from_dyn(Some(file)).and_then(|file| file.entry_id)
+                && let Some(local) = self.as_local_mut()
+                && local.local_buffer_ids_by_entry_id.get(&entry) == Some(&id)
+            {
+                local.local_buffer_ids_by_entry_id.remove(&entry);
+            }
         }
+        if let Some(file) = File::from_dyn(buffer.read(cx).file()) {
+            self.path_to_buffer_id.insert(
+                ProjectPath {
+                    worktree_id: file.worktree_id(cx),
+                    path: file.path.clone(),
+                },
+                id,
+            );
+            if let Some(entry) = file.entry_id
+                && let Some(local) = self.as_local_mut()
+            {
+                local.local_buffer_ids_by_entry_id.insert(entry, id);
+            }
+        }
+        // INTENDO: end
         cx.emit(BufferStoreEvent::BufferChangedFilePath { buffer, old_file });
     }
 

@@ -1623,6 +1623,8 @@ struct FakeFsState {
     metadata_call_count: usize,
     read_dir_call_count: usize,
     read_dir_hooks: BTreeMap<PathBuf, BoxFuture<'static, ()>>,
+    // INTENDO: Let tests edit or fail a save after its text was captured.
+    next_save: Option<futures::channel::oneshot::Receiver<Result<()>>>,
     path_write_counts: std::collections::HashMap<PathBuf, usize>,
     job_event_subscribers: Arc<Mutex<Vec<JobEventSender>>>,
     trash: Mutex<SlotMap<TrashId, (TrashedEntry, FakeFsEntry)>>,
@@ -2105,6 +2107,13 @@ pub static FS_DOT_GIT: std::sync::LazyLock<&'static OsStr> =
 
 #[cfg(feature = "test-support")]
 impl FakeFs {
+    // INTENDO: A single pending write can be released or failed without a timer.
+    pub fn pause_next_save(&self) -> futures::channel::oneshot::Sender<Result<()>> {
+        let (release, pause) = futures::channel::oneshot::channel();
+        self.state.lock().next_save = Some(pause);
+        release
+    }
+
     /// We need to use something large enough for Windows and Unix to consider this a new file.
     /// https://doc.rust-lang.org/nightly/std/time/struct.SystemTime.html#platform-specific-behavior
     const SYSTEMTIME_INTERVAL: Duration = Duration::from_nanos(100);
@@ -2127,6 +2136,8 @@ impl FakeFs {
             read_dir_call_count: 0,
             metadata_call_count: 0,
             read_dir_hooks: Default::default(),
+            // INTENDO: Writes run normally unless a test pauses one.
+            next_save: None,
             path_write_counts: Default::default(),
             job_event_subscribers: Arc::new(Mutex::new(Vec::new())),
             trash: Mutex::new(SlotMap::with_key()),
@@ -3599,6 +3610,11 @@ impl Fs for FakeFs {
     }
 
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        // INTENDO: Release the lock before waiting so the test can inspect the file.
+        let pause = self.state.lock().next_save.take();
+        if let Some(pause) = pause {
+            pause.await??;
+        }
         self.simulate_random_delay().await;
         let path = normalize_path(path);
         let content = text::chunks_with_line_ending(text, line_ending).collect::<String>();

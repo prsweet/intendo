@@ -1027,27 +1027,14 @@ impl Item for Editor {
                 }
             }
 
-            // INTENDO: begin. A change on disk is reported with a delay, and an autosave
-            // due in between would overwrite it, so look at the files first.
+            // INTENDO: begin. Autosave needs the same check as closing because
+            // the watcher may not have reported a change on disk yet.
             let mut buffers_to_save = buffers_to_save;
             if options.autosave {
-                let refreshes = cx.update(|_, cx| {
-                    buffers_to_save
-                        .iter()
-                        .filter_map(|buffer| {
-                            let file = File::from_dyn(buffer.read(cx).file())?;
-                            let (worktree, path) = (file.worktree.clone(), file.path.clone());
-                            file.disk_state.mtime()?;
-                            worktree.update(cx, |worktree, cx| {
-                                Some(worktree.as_local()?.refresh_entry(path, None, cx))
-                            })
-                        })
-                        .collect::<Vec<_>>()
-                })?;
-                for refresh in refreshes {
-                    // Fails for a file that was deleted, which is checked for below.
-                    refresh.await.ok();
-                }
+                cx.update(|_, cx| {
+                    workspace::refresh_before_save(buffers_to_save.iter().cloned(), cx)
+                })?
+                .await?;
                 buffers_to_save.retain(|buffer| {
                     buffer.read_with(cx, |buffer, _| {
                         let is_deleted = buffer

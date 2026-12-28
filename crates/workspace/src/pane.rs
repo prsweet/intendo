@@ -1,3 +1,7 @@
+// INTENDO: Closing and autosave must see the same changes on disk.
+mod saving;
+pub use saving::refresh_before_save;
+
 use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
     OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
@@ -2255,6 +2259,11 @@ impl Pane {
             }
             return Ok(true);
         };
+        // INTENDO: The watcher may still be catching up when closing saves silently.
+        if !matches!(save_intent, SaveIntent::SaveAs | SaveIntent::Overwrite) {
+            cx.update(|_, cx| saving::refresh_item(&project, item, cx))?
+                .await?;
+        }
         let Some(item_ix) = pane.read_with(cx, |pane, _| pane.index_for_item(item)) else {
             return Ok(true);
         };
@@ -2284,6 +2293,10 @@ impl Pane {
                 item.has_deleted_file(cx),
             )
         })?;
+
+        // INTENDO: A deleted file is no conflict to its buffer, but closing would bring it
+        // back without a word. Whoever saves wants exactly that.
+        has_conflict |= save_intent == SaveIntent::Close && is_dirty && has_deleted_file;
 
         // when saving a single buffer, we ignore whether or not it's dirty.
         if save_intent == SaveIntent::Save
@@ -2332,7 +2345,9 @@ impl Pane {
                                 cx,
                             )
                         })?
-                        .await?
+                        .await?;
+                        // INTENDO: Edits made during recreation still need their tab.
+                        return cx.update(|_, cx| !item.is_dirty(cx));
                     }
                     Ok(1) => {
                         pane.update_in(cx, |pane, window, cx| {
@@ -2411,13 +2426,7 @@ impl Pane {
                         match answer {
                             Ok(0) => {}
                             Ok(1) => {
-                                // Don't save this file - reload from disk to discard changes
-                                pane.update_in(cx, |pane, _, cx| {
-                                    if pane.is_tab_pinned(item_ix) && !item.can_save(cx) {
-                                        pane.pinned_tab_count -= 1;
-                                    }
-                                })
-                                .log_err();
+                                // INTENDO: Removing the tab already accounts for its pin.
                                 if can_save && is_singleton {
                                     pane.update_in(cx, |_, window, cx| {
                                         item.reload(project.clone(), window, cx)
@@ -2479,23 +2488,17 @@ impl Pane {
                         })
                         .ok()
                 });
-                let save_task = if let Some(project_path) = project_path {
-                    let (worktree, path) = project_path.await?;
-                    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
-                    let new_path = ProjectPath { worktree_id, path };
-
-                    pane.update_in(cx, |pane, window, cx| {
-                        if let Some(item) = pane.item_for_path(new_path.clone(), cx) {
-                            pane.remove_item(item.item_id(), false, false, window, cx);
-                        }
-
-                        item.save_as(project.clone(), new_path, window, cx)
-                    })?
-                } else {
+                // INTENDO: begin. Keep every view of the destination until the write succeeds.
+                let Some(project_path) = project_path else {
                     return Ok(false);
                 };
-
-                save_task.await?;
+                let (worktree, path) = project_path.await?;
+                let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+                let new_path = ProjectPath { worktree_id, path };
+                if !saving::save_as(&project, &pane, item, new_path, cx).await? {
+                    return Ok(false);
+                }
+                // INTENDO: end
                 if should_format {
                     pane.update_in(cx, |pane, window, cx| {
                         pane.unpreview_item_if_preview(item.item_id());
@@ -2512,16 +2515,19 @@ impl Pane {
                     })?
                     .await?;
                 }
-                return Ok(true);
+                // INTENDO: Formatting may have saved an earlier version of the draft.
+                return cx.update(|_, cx| !item.is_dirty(cx));
             }
         }
 
-        Ok(pane.update(cx, |_, cx| {
+        Ok(pane.update(cx, |pane, cx| {
             cx.emit(Event::UserSavedItem {
                 item: item.downgrade_item(),
                 save_intent,
             });
-            true
+            // INTENDO: A successful write only covers edits up to the saved version.
+            let was_written = can_save && (is_dirty || has_conflict);
+            !(was_written && saving::has_later_edits(&pane.project, item, cx))
         }))
     }
 
@@ -5131,6 +5137,9 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
+    // INTENDO: Closing needs tests with real project buffers and delayed writes.
+    mod closing;
+
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
 
     use super::*;
