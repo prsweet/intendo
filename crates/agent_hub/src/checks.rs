@@ -14,6 +14,7 @@ use util::process::Child;
 
 const LIMIT: Duration = Duration::from_secs(15 * 60);
 const LINES: usize = 200;
+const STOP_TRIES: usize = 100;
 /// One check often keeps all cores busy. With many at once none ends in time, and the
 /// user can't work beside them.
 const AT_ONCE: usize = 2;
@@ -138,11 +139,7 @@ async fn run_with_limit(
         Ok(status) if status.success() => return Ok(()),
         Ok(status) => status.to_string(),
         Err(error) => {
-            child.kill().context("stopping the check")?;
-            child
-                .status()
-                .await
-                .context("waiting for the check to stop")?;
+            stop(&mut child).await?;
             format!("{error:#}")
         }
     };
@@ -151,6 +148,31 @@ async fn run_with_limit(
         tail.push_str(&format!("({fine} lines about what passed are left out)"));
     }
     bail!("{command} failed ({reason})\n{tail}")
+}
+
+/// Ends the check and everything that it started.
+async fn stop(check: &mut Child) -> Result<()> {
+    check.kill().context("stopping the check")?;
+    check
+        .status()
+        .await
+        .context("waiting for the check to stop")?;
+    // macOS misses a program that is only just being started when its group is stopped. It
+    // would go on alone, with a whole core if it wants, so the group is stopped until it is empty.
+    let group = check.id() as libc::pid_t;
+    for _ in 0..STOP_TRIES {
+        // SAFETY: this only sends a signal.
+        if unsafe { libc::killpg(group, libc::SIGKILL) } != 0 {
+            return Ok(());
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the standalone hub has no GPUI executor"
+        )]
+        smol::Timer::after(Duration::from_millis(5)).await;
+    }
+    log::warn!("something that the check in group {group} started can't be stopped");
+    Ok(())
 }
 
 /// Hundreds of tests can pass beside the one that fails, and whoever repairs it reads and
@@ -290,5 +312,22 @@ mod tests {
         ))
         .unwrap_err();
         assert!(error.to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn a_program_that_is_only_just_being_started_is_stopped_too() {
+        smol::block_on(async {
+            for run in 0..40 {
+                let mut shell = new_std_command("/bin/sh");
+                shell.arg("-c").arg("sleep 20 & sleep 20 & wait");
+                let mut check =
+                    Child::spawn(shell, Stdio::null(), Stdio::null(), Stdio::null()).unwrap();
+                // The moment in which it is started differs from one Mac to the next.
+                std::thread::sleep(Duration::from_micros(run * 100));
+                stop(&mut check).await.unwrap();
+                let group = check.id() as libc::pid_t;
+                assert_ne!(unsafe { libc::killpg(group, 0) }, 0, "run {run}");
+            }
+        });
     }
 }
