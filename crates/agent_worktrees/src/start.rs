@@ -1,6 +1,7 @@
 //! Making the folders of branches and steps.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_hub_client::{Base, BranchPlace};
 use anyhow::{Context as _, Result, bail};
@@ -26,31 +27,36 @@ pub async fn start_branch(
 ) -> Result<BranchPlace> {
     /// Or the first step of the first branch would wait for the folders of all others.
     static ONE_BY_ONE: Mutex<()> = Mutex::new(());
-    let _turn = ONE_BY_ONE.lock().await;
     let git = Git::with_our_rules(root);
-    let worktrees = ready_for_folders(worktrees).await?;
-    let settings = turns.with_settings().await;
-    for name in names_like(id) {
-        let around = worktrees.join(&name);
-        let folder = around.join("branch");
+    let mut fetched = None;
+    loop {
+        let project = turns.among_others().await;
+        let turn = ONE_BY_ONE.lock().await;
+        let worktrees = ready_for_folders(worktrees).await?;
+        let settings = turns.with_settings().await;
+        let (name, existing) = branch_name(&git, &worktrees, id).await?;
+        let folder = worktrees.join(&name).join("branch");
         let git_branch = format!("intendo/{name}");
-        // The project may be on another git branch when this is called again.
-        let start_setting = format!("branch.{git_branch}.intendoStart");
-        let into_setting = format!("branch.{git_branch}.intendoInto");
-        let (started_from, into) = if folder.exists() {
-            let start = git.setting(&start_setting).await?;
-            let Some(place) = start.zip(git.setting(&into_setting).await?) else {
-                continue;
-            };
+        let (started_from, into) = if let Some(place) = existing {
             drop(settings);
             place
-        } else if around.exists() || is_taken(&git, &git_branch).await? {
-            continue;
         } else {
-            let (start, into) = start_of(&git, from, builds_on).await?;
+            // During the fetch another start may take the name or finish this very branch.
+            if builds_on.is_empty() && matches!(from, Base::PullRequest(_)) && fetched.is_none() {
+                drop(settings);
+                drop(turn);
+                drop(project);
+                fetched = Some(start_of(&git, from, builds_on).await?);
+                continue;
+            }
+            let (start, into) = match fetched {
+                Some(place) => place,
+                None => start_of(&git, from, builds_on).await?,
+            };
+            let start_setting = format!("branch.{git_branch}.intendoStart");
+            let into_setting = format!("branch.{git_branch}.intendoInto");
             git.run(["config", &start_setting, &start]).await?;
             git.run(["config", &into_setting, &into]).await?;
-            // From here on the name is taken.
             git.run(["branch", "--no-track", &git_branch, &start])
                 .await?;
             drop(settings);
@@ -66,6 +72,31 @@ pub async fn start_branch(
             into,
             pushed: None,
         });
+    }
+}
+
+async fn branch_name(
+    git: &Git<'_>,
+    worktrees: &Path,
+    id: &str,
+) -> Result<(String, Option<(String, String)>)> {
+    for name in names_like(id) {
+        let around = worktrees.join(&name);
+        let git_branch = format!("intendo/{name}");
+        if around.join("branch").exists() {
+            // The project may be on another git branch when this is called again.
+            let start = git
+                .setting(&format!("branch.{git_branch}.intendoStart"))
+                .await?;
+            let into = git
+                .setting(&format!("branch.{git_branch}.intendoInto"))
+                .await?;
+            if let Some(place) = start.zip(into) {
+                return Ok((name, Some(place)));
+            }
+        } else if !around.exists() && !is_taken(git, &git_branch).await? {
+            return Ok((name, None));
+        }
     }
     bail!("there is no free name for `{id}`")
 }
@@ -201,23 +232,32 @@ async fn base(git: &Git<'_>, from: &Base) -> Result<(String, String)> {
         }
         Base::PullRequest(number) => {
             let into = checked_out(git).await?;
-            let reference = format!("refs/pull/{number}/head");
-            git.run([
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "origin",
-                &reference,
-            ])
-            .await
-            .with_context(|| format!("getting pull request {number} from `origin`"))?;
-            Ok((
-                git.run(["rev-parse", "--verify", "FETCH_HEAD"]).await?,
-                into,
-            ))
+            Ok((fetch(git, *number).await?, into))
         }
     }
+}
+
+async fn fetch(git: &Git<'_>, number: u64) -> Result<String> {
+    // FETCH_HEAD belongs to the whole repository, including other fetches by the user.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let target = format!("refs/intendo/fetch/{}-{id}", std::process::id());
+    let reference = format!("refs/pull/{number}/head:{target}");
+    git.run([
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "origin",
+        &reference,
+    ])
+    .await
+    .with_context(|| format!("getting pull request {number} from `origin`"))?;
+    let commit = git.run(["rev-parse", "--verify", &target]).await?;
+    git.run(["update-ref", "-d", &target, &commit]).await?;
+    Ok(commit)
 }
 
 async fn checked_out(git: &Git<'_>) -> Result<String> {

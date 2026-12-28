@@ -1,4 +1,7 @@
 use super::*;
+use smol::future::{or, poll_once};
+use smol::io::AsyncReadExt as _;
+use smol::net::TcpListener;
 
 #[test]
 fn a_project_without_git_or_commits_is_refused_with_what_to_do() {
@@ -79,6 +82,46 @@ fn a_branch_starts_from_what_it_is_told_to() {
 }
 
 #[test]
+fn a_pull_request_waiting_for_origin_does_not_block_another_start() {
+    let project = Project::new();
+    block_on(async {
+        let origin = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("git://{}/shop", origin.local_addr().unwrap());
+        git(project.root(), &["remote", "add", "origin", &url]);
+        let worktrees = project.worktrees();
+        let repository = &project.repository;
+        let mut fetching = std::pin::pin!(repository.start_branch(
+            &worktrees,
+            "remote",
+            &Base::PullRequest(7),
+            &[]
+        ));
+        let serve = async {
+            let (mut connection, _) = origin.accept().await.unwrap();
+            connection.read_exact(&mut [0; 4]).await.unwrap();
+            assert!(
+                poll_once(repository.turns.alone()).await.is_some(),
+                "the fetch is holding the repository"
+            );
+            let local = repository
+                .start_branch(&worktrees, "local", &Base::Project, &[])
+                .await
+                .unwrap();
+            assert_eq!(local.started_from, head(project.root()));
+            drop(connection);
+        };
+        or(serve, async {
+            panic!(
+                "fetch ended before origin replied: {:?}",
+                fetching.as_mut().await
+            )
+        })
+        .await;
+        assert!(refusal(fetching.await).contains("getting pull request 7"));
+    });
+}
+
+#[test]
 fn a_branch_starts_from_a_pull_request() {
     let project = Project::new();
     let origin = project.path("origin.git");
@@ -104,12 +147,23 @@ fn a_branch_starts_from_a_pull_request() {
         &["push", "--quiet", "origin", "HEAD:refs/pull/7/head"],
     );
 
+    let fetch_head = project.root().join(".git/FETCH_HEAD");
+    fs::write(&fetch_head, "the user's fetch").unwrap();
     let branch = project
         .try_branch("pr-7", &Base::PullRequest(7), &[])
         .unwrap();
     assert_eq!(branch.started_from, head(&theirs));
     assert_eq!(branch.into, "main");
     assert_eq!(read(&branch.folder, "theirs.txt"), "theirs");
+    assert_eq!(fs::read_to_string(fetch_head).unwrap(), "the user's fetch");
+    assert!(git(project.root(), &["for-each-ref", "refs/intendo/fetch"]).is_empty());
+    git(&origin, &["update-ref", "-d", "refs/pull/7/head"]);
+    assert_eq!(
+        project
+            .try_branch("pr-7", &Base::PullRequest(7), &[])
+            .unwrap(),
+        branch
+    );
     let refusal = refusal(project.try_branch("pr-8", &Base::PullRequest(8), &[]));
     assert!(refusal.contains("getting pull request 8"));
 }

@@ -180,7 +180,6 @@ impl Repository {
         from: &Base,
         builds_on: &[BranchPlace],
     ) -> Result<BranchPlace> {
-        let _turn = self.turns.among_others().await;
         start::start_branch(&self.root, worktrees, id, from, builds_on, &self.turns).await
     }
 
