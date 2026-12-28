@@ -133,12 +133,13 @@ somebody else leads later. Intendo can't keep it from changing files as it does 
 not to.
 
 **Your own team:** tell the chat that leads who does what, such as: "t5 is the bug fixer." From then on you can say "send it to
-the bug fixer", and that chat knows its part too. `intendo-agents list` in any terminal shows who runs in which project, with
+the bug fixer", and that chat knows its part too. You can also rename it in the sidebar. `intendo-agents list` in any terminal shows who runs in which project, with
 these names.
 
 **A chat that you started somewhere else**, such as in your home folder, can lead or join too. Tell it which project you mean:
 "Lead the project in ~/code/shop." Or tell the one that leads: "Take t5 in as the designer." Intendo asks you first. From
-then on that chat has the history, the decisions and the requests of that project. The folder it runs in stays the same.
+then on that chat has the history, the decisions and the requests of that project. The folder it runs in stays the same. Its
+CLI has to be connected to Intendo. A chat in OpenCode has to lead a project once before another project can take it in.
 
 ## Agents, teams and notes of your own
 

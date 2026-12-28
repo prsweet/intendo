@@ -481,7 +481,8 @@ impl Sidebar {
 
 /// An agent that the user opened here can have a name that they gave it.
 fn text_of_terminal(metadata: &TerminalThreadMetadata, record: Option<&TerminalRecord>) -> RowText {
-    let given = metadata.custom_title.as_deref().map(str::trim);
+    let in_window = metadata.custom_title.as_deref().map(str::trim);
+    let given = record.and_then(given_name).or(in_window);
     let given = given.filter(|name| !name.is_empty());
     let Some(record) = record else {
         let title = metadata.display_title();

@@ -25,6 +25,7 @@ const TEAM_LIMIT_MS: u64 = 300_000;
 pub(super) struct Asked {
     pub(super) address: String,
     tool: String,
+    /// What it wants to do, or for a [`TeamChange`] the title of the chat when it asked.
     detail: String,
     until_ms: u64,
     was_blocked: bool,
@@ -37,6 +38,16 @@ pub(super) struct Asked {
 enum TeamChange {
     Lead(Transfer),
     Join(Invitation),
+}
+
+impl TeamChange {
+    /// Whether it is about the lead, and the chat that it is about.
+    fn about<'a>(&'a self, asker: &'a str) -> (bool, &'a str) {
+        match self {
+            Self::Lead(_) => (true, asker),
+            Self::Join(invited) => (false, &invited.address),
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -187,13 +198,20 @@ impl Core {
         if self.permissions.values().any(is_asked) {
             return;
         }
+        // Whoever asks again means something else now. The user must not answer the old one.
+        self.permissions.retain(|_, asked| {
+            let old = asked.change.as_ref();
+            old.is_none_or(|old| old.about(&asked.address) != change.about(address))
+        });
+        let terminal = self.terminals.get(address);
+        let title = terminal.map(|terminal| terminal.chat_title());
         let id = self.next_ticket().0;
         self.permissions.insert(
             id,
             Asked {
                 address: address.to_owned(),
                 tool: tool.name().into(),
-                detail: String::new(),
+                detail: title.unwrap_or_default(),
                 until_ms: now_ms.saturating_add(TEAM_LIMIT_MS),
                 was_blocked: false,
                 change: Some(change),
@@ -232,9 +250,9 @@ impl Core {
     }
 
     /// In words as it is now: a new chat gets its title while the user reads this.
-    fn describe(&self, address: &str, change: &TeamChange) -> String {
+    fn describe(&self, address: &str, title: &str, change: &TeamChange) -> String {
         match change {
-            TeamChange::Lead(transfer) => self.describe_transfer(address, transfer),
+            TeamChange::Lead(transfer) => self.describe_transfer(address, title, transfer),
             TeamChange::Join(invited) => self.describe_invitation(invited),
         }
     }
@@ -251,25 +269,29 @@ impl Core {
         format!(
             "Let the chat “{}” in {address} join{called}? {}",
             terminal.chat_title(),
-            what_joining_means(terminal.directory(), invited.project.root())
+            what_joining_means(terminal, &invited.project)
         )
     }
 
-    fn describe_transfer(&self, address: &str, transfer: &Transfer) -> String {
+    fn describe_transfer(&self, address: &str, title: &str, transfer: &Transfer) -> String {
         let mut parts = Vec::new();
         if transfer.link.is_some()
             && let Some(terminal) = self.terminals.get(address)
         {
-            parts.push(format!(
-                "Allow the chat shown in {address} “{}” to lead?",
-                terminal.chat_title()
-            ));
+            let shown = terminal.chat_title();
+            // Either it has got a title, or the user went to another chat of that service.
+            parts.push(match shown == title {
+                true => format!("Allow the chat shown in {address} “{shown}” to lead?"),
+                false => format!(
+                    "Allow the chat “{title}” to lead? {address}, where it asked, shows “{shown}” \
+                     now."
+                ),
+            });
         }
         if transfer.joins
             && let Some(terminal) = self.terminals.get(address)
         {
-            let means = what_joining_means(terminal.directory(), transfer.project.root());
-            parts.push(means);
+            parts.push(what_joining_means(terminal, &transfer.project));
         }
         if let Some((previous, _)) = &transfer.previous
             && previous != address
@@ -354,7 +376,7 @@ impl Core {
         self.check_invitation(leader, &invited)?;
         let joined = format!("The user let {address} join the project. It is called {known_as}.");
         self.join(address, &invited.project)?;
-        self.label(address, invited.labels.clone())?;
+        self.call_it(address, name.clone(), invited.part.clone())?;
         self.user_did(invited.project.id(), joined);
         Ok(())
     }
@@ -438,7 +460,7 @@ impl Core {
                 id: *id,
                 tool: asked.tool.clone(),
                 detail: match &asked.change {
-                    Some(change) => self.describe(address, change),
+                    Some(change) => self.describe(address, &asked.detail, change),
                     None => asked.detail.clone(),
                 },
             }));

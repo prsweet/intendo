@@ -515,9 +515,9 @@ pub struct NameAgent {
     pub agent: String,
     /// What it is called from now on, such as "bug fixer".
     pub name: String,
-    /// What it does, in the user's words.
+    /// What it does, in the user's words. Without it, that stays as it is.
     pub part: Option<String>,
-    /// Whether it goes back to the project of its own folder.
+    /// Whether it leaves this project for that of its own folder, without its name and part.
     #[serde(default)]
     pub leaves: bool,
 }

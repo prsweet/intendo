@@ -9,6 +9,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use hc_client::{HcClient, HcError, HcEvent, TerminalRecord};
 use serde_json::{Value, json};
+use util::ResultExt as _;
 
 use crate::core::{AfterACrash, Launch, NotLaunched, Sent};
 
@@ -147,11 +148,19 @@ pub async fn read_screen(client: &HcClient, address: &str, lines: usize) -> Stri
     }
 }
 
-pub async fn label(client: &HcClient, address: &str, labels: &BTreeMap<String, String>) {
+/// Returns the terminal as it still is if that failed: the core has it with its new labels.
+pub async fn label(
+    client: &HcClient,
+    address: &str,
+    labels: &BTreeMap<String, String>,
+) -> Option<TerminalRecord> {
     let labels = json!({ "terminal": address, "labels": labels });
-    if let Err(error) = client.call("terminal.label", labels).await {
-        log::warn!("labelling {address}: {error:#}");
-    }
+    let error = client.call("terminal.label", labels).await.err()?;
+    log::error!("labelling {address}: {error:#}");
+    let terminal = json!({ "terminal": address });
+    // Without a connection, all of them are read again once there is one.
+    let record = client.call("terminal.get", terminal).await.ok()?;
+    serde_json::from_value(record).log_err()
 }
 
 pub async fn end(client: &HcClient, address: &str) {

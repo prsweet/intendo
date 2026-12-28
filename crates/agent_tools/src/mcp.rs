@@ -278,9 +278,24 @@ impl Server {
             }),
             false => ProjectState::default(),
         };
+        let project = match conversation {
+            Some(conversation) if tools.hub().started() && !tools.hub().has_terminal() => {
+                let chat = self.chat(Some(conversation.to_owned()));
+                let its = tools.for_chat(chat, &project).hub().project();
+                its.unwrap_or(project)
+            }
+            _ => project,
+        };
         let tools = list(tools, &project, &self.program, conversation);
         *lock(&self.listed) = Some(tools.clone());
         Ok(json!({ "tools": tools }))
+    }
+
+    fn chat(&self, conversation: Option<String>) -> Chat {
+        Chat {
+            program: self.program.clone(),
+            conversation,
+        }
     }
 
     fn initialized(&self) -> Result<&Arc<Tools>, Value> {
@@ -356,13 +371,7 @@ impl Server {
                 .look_for_chats(&self.program)
                 .and_then(|()| hub.project())
                 .map_err(|error| failure(INVALID_REQUEST, &format!("{error:#}")))?;
-            scoped = tools.for_chat(
-                Chat {
-                    program: self.program.clone(),
-                    conversation,
-                },
-                &project,
-            );
+            scoped = tools.for_chat(self.chat(conversation), &project);
             &scoped
         };
         let output = tools

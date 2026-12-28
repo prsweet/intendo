@@ -173,13 +173,27 @@ impl Core {
         let request = self
             .request(id)
             .with_context(|| format!("there is no request {id}"))?;
-        if !request.from.is(&self.party_of(caller)?) {
+        if !request.from.is(&self.party_of(caller)?) && !self.was_a_chat_of(caller, request) {
             bail!(
                 "request {id} was asked by {}, not by you",
                 request.from.name
             );
         }
         Ok(request.clone())
+    }
+
+    /// Whether it asked before it was known in which terminal it is. All chats of a service
+    /// have the same name until then.
+    fn was_a_chat_of(&self, caller: &Caller, request: &Request) -> bool {
+        let Caller::Agent(address) = caller else {
+            return false;
+        };
+        let link = self.hub.chats.get(address);
+        link.is_some_and(|link| {
+            request.from.address.is_none()
+                && link.cli == request.from.name
+                && link.project == request.project
+        })
     }
 
     /// A request, for whoever asked it, and once it is over also for whoever leads the

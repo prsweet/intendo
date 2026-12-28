@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use agent_hub_client::{Project, Seat};
+use agent_hub_client::{PROJECT_LABEL, PlanState, Project, Seat};
 use anyhow::{Context as _, Result, bail};
 use hc_client::TerminalRecord;
 use util::paths::PathExt as _;
@@ -14,18 +14,14 @@ use util::paths::PathExt as _;
 use super::terminals::{Terminal, directory_of};
 use super::{Core, Effect};
 
-/// The top folder of the project that the user took a chat into.
-const PROJECT_LABEL: &str = "intendo.project";
-
 /// A chat of another project that whoever leads this one wants to have in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Invitation {
     pub(super) address: String,
     pub(super) created_ms: u64,
     pub(super) name: String,
+    pub(super) part: String,
     pub(super) project: Project,
-    /// Its name and its part.
-    pub(super) labels: BTreeMap<String, String>,
 }
 
 /// The projects of a terminal, `None` on another machine, whose folders mean nothing here.
@@ -116,7 +112,9 @@ impl Core {
             );
         }
         let mut plans = self.plans.values().map(|saved| &saved.plan);
-        if let Some(plan) = plans.find(|plan| is_it(&plan.by) && plan.state.is_open()) {
+        if let Some(plan) = plans.find(|plan| {
+            is_it(&plan.by) && !matches!(plan.state, PlanState::Done | PlanState::Cancelled)
+        }) {
             bail!(
                 "{name} still leads plan {} in its project. It has to be done or cancelled first",
                 plan.id
@@ -125,8 +123,11 @@ impl Core {
         Ok(())
     }
 
-    /// Asked for again when the user answers, as both chats may have changed by then.
+    /// Checked when it is asked for and when the user has answered, as everybody may have
+    /// changed by then.
     pub(super) fn check_invitation(&self, leader: &str, invited: &Invitation) -> Result<()> {
+        self.require_herdr()?;
+        let address = &invited.address;
         let is_there = self.terminals.get(&invited.address).is_some_and(|it| {
             it.is_live() && !it.is_ending && it.record.created_ms == invited.created_ms
         });
@@ -140,7 +141,20 @@ impl Core {
         {
             bail!("The chats changed since. Ask again in the chat that leads.");
         }
-        self.check_may_move(&invited.address)
+        if self.seat_of(address) == Some(Seat::ProjectManager) {
+            bail!("{address} leads another project, which would have nobody then");
+        }
+        // It would be asked here, and still work with what is known in the other project.
+        if !self.has_tools(address) {
+            bail!(
+                "{address} has no tools of Intendo that are its own, so it would know nothing of \
+                 this project. The user can connect its CLI in Intendo and open that chat again. \
+                 One that has them from a service, as in OpenCode, has to lead a project once \
+                 before it can be told from the others"
+            );
+        }
+        self.check_name(invited.project.id(), address, &invited.name)?;
+        self.check_may_move(address)
     }
 
     /// What a chat has to know that belongs to another project than its folder does.
@@ -161,15 +175,15 @@ impl Core {
 }
 
 /// For the user, who has to know what changes and what doesn't.
-pub(super) fn what_joining_means(runs_in: &Path, root: &Path) -> String {
-    let name = |path: &Path| match path.file_name() {
-        Some(name) => name.to_string_lossy().into_owned(),
-        None => path.display().to_string(),
+pub(super) fn what_joining_means(terminal: &Terminal, project: &Project) -> String {
+    let now = match terminal.is_elsewhere() {
+        true => format!(" and belongs to {}", terminal.home().compact().display()),
+        false => String::new(),
     };
     format!(
-        "It runs in {} and would belong to {} then, with its history, memory and requests. The \
-         folder it runs in stays the same.",
-        runs_in.compact().display(),
-        name(root)
+        "It runs in {}{now}. It would belong to {} then, with the history, memory and requests of \
+         that project. The folder it runs in stays the same.",
+        terminal.directory().compact().display(),
+        project.root().compact().display()
     )
 }

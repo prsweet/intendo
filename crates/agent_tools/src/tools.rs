@@ -134,7 +134,7 @@ impl Tools {
         }
         // A service can list once for all its conversations. Each call still has
         // to come from the conversation that got the seat.
-        let choices = Choices::of(project);
+        let choices = Choices::everywhere(project);
         let audiences = [Audience::Leading, Audience::Own];
         let shared = Tool::ALL.iter().filter_map(|&tool| {
             let mut audiences = audiences.into_iter();

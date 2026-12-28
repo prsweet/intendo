@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::Seat;
 
+/// The label of a terminal with what the user calls the chat in it.
+pub const NAME_LABEL: &str = "intendo.name";
+
+/// The label of a terminal with the folder of the project that its chat belongs to, if it
+/// is not the one that it runs in.
+pub const PROJECT_LABEL: &str = "intendo.project";
+
 /// One side of a request, as it was then. Its program may be gone since.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Party {

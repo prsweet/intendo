@@ -6,8 +6,8 @@ mod outdated;
 mod rows;
 mod tree;
 
-use agent_hub_client::{BranchId, PlanId, Project, Standing};
-use agent_hub_store::{AgentHubStore, ProjectAgents, branch_of_terminal};
+use agent_hub_client::{BranchId, NameAgent, PROJECT_LABEL, PlanId, Project, Standing};
+use agent_hub_store::{AgentHubStore, ProjectAgents, branch_of_terminal, given_name};
 use agent_launch::AgentCli;
 use agent_ui::{agents_are_terminals, is_agent};
 use gpui::Subscription;
@@ -158,6 +158,47 @@ impl Sidebar {
     }
 }
 
+impl Sidebar {
+    fn chat_in(&self, terminal_id: TerminalId, cx: &App) -> Option<TerminalRecord> {
+        let terminals = HcTerminals::try_global(cx)?.read(cx);
+        terminals.record(&terminal_id.to_key_string()).cloned()
+    }
+
+    /// Whoever leads the project can name a chat too, so the window may know an older name.
+    pub(super) fn name_of_chat(&self, terminal_id: TerminalId, cx: &App) -> Option<SharedString> {
+        let record = self.chat_in(terminal_id, cx)?;
+        given_name(&record).map(|name| name.to_owned().into())
+    }
+
+    /// Tells the hub what the user calls a chat now, so that the other agents know it.
+    pub(super) fn name_chat(
+        &self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let record = self.chat_in(terminal_id, cx);
+        let Some(record) = record.filter(|record| agent_cli(record).is_some()) else {
+            return;
+        };
+        let name = self.rename_editor.read(cx).text(cx).trim().to_owned();
+        let is_known = match given_name(&record) {
+            Some(known) => name == known,
+            None => name.is_empty() || name == text_of(&record).name.as_ref(),
+        };
+        let Some(workspace) = self.active_workspace(cx).filter(|_| !is_known) else {
+            return;
+        };
+        let call = NameAgent {
+            agent: record.address,
+            name,
+            part: None,
+            leaves: false,
+        };
+        agent_hub_store::call(call, cx).detach_and_notify_err(workspace.downgrade(), window, cx);
+    }
+}
+
 impl FollowedProjects {
     /// The closest project that `directory` is in, or else the one with the same
     /// repository, as for a worktree somewhere else.
@@ -236,11 +277,9 @@ fn agent_cli(record: &TerminalRecord) -> Option<&'static AgentCli> {
 fn text_of(record: &TerminalRecord) -> RowText {
     let title = Some(still_title(&record.title)).filter(|title| !title.is_empty());
     let program = record.foreground.as_ref().map(|it| it.name.as_str());
-    let name = record
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    let own_name = record.name.as_deref().map(str::trim);
+    let name = given_name(record)
+        .or(own_name.filter(|name| !name.is_empty()))
         .or_else(|| agent_cli(record).map(|cli| cli.name))
         .or(program.filter(|name| !name.is_empty()))
         .or(title)
@@ -256,10 +295,14 @@ fn detail_of(name: &str, title: Option<&str>, record: &TerminalRecord) -> Option
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// Where it runs, or the project that the user took it into.
 fn directory(record: &TerminalRecord) -> Option<&Path> {
     if record.address.contains('/') {
         // A folder of another machine.
         return None;
+    }
+    if let Some(root) = record.labels.get(PROJECT_LABEL) {
+        return Some(Path::new(root));
     }
     let foreground = record.foreground.as_ref();
     foreground

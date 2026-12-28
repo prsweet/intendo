@@ -27,7 +27,7 @@ mod tiles;
 
 use agent_changes::ChangeTracker;
 use agent_hub_client::{BranchId, PlanId, ProjectState};
-use agent_hub_store::{AgentHubStore, Problem, ProjectAgents, ProjectAgentsEvent};
+use agent_hub_store::{AgentHubStore, Problem, ProjectAgents, ProjectAgentsEvent, given_name};
 use gpui::{CursorStyle, Stateful};
 use hc_terminal::HcTerminals;
 use intendo_modes::Mode;

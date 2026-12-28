@@ -2,16 +2,13 @@
 //! terminal: Herdr keeps them when the window is closed or the computer starts again, and
 //! they mean the same whichever CLI runs there.
 
-use std::collections::BTreeMap;
-
-use agent_hub_client::{NameAgent, Named, Seat};
+use agent_hub_client::{NAME_LABEL, NameAgent, Named, Seat};
 use anyhow::{Context as _, Result, bail};
 
 use super::membership::Invitation;
 use super::terminals::Terminal;
 use super::{Caller, Core};
 
-const NAME_LABEL: &str = "intendo.name";
 const PART_LABEL: &str = "intendo.part";
 
 /// It has to fit into a row of the sidebar.
@@ -37,9 +34,10 @@ impl Core {
             Caller::Editor => (call.agent.clone(), None),
             Caller::Agent(_) | Caller::Assistant { .. } => {
                 let (_, project) = self.place_of(caller, None)?;
+                // Somebody may be called by the address of another one.
                 let found = self
-                    .find_running(project.id(), &call.agent)
-                    .or_else(|| self.address_anywhere(&call.agent));
+                    .address_anywhere(&call.agent)
+                    .or_else(|| self.find_running(project.id(), &call.agent));
                 let found = found.with_context(|| self.nobody_called(&project, &call.agent))?;
                 (found, Some(project))
             }
@@ -54,33 +52,56 @@ impl Core {
             );
         }
         let project = project.filter(|project| terminal.project.as_deref() != Some(project.id()));
-        let place = match &project {
-            Some(project) => Some(project.id()),
-            None => terminal.project.as_deref(),
-        };
-        let labels = self.labels_for(&address, place, call)?;
-        let created_ms = terminal.record.created_ms;
+        let name = in_one_line(&call.name, MAX_NAME_CHARS, "name")?;
+        let here = terminal.part().filter(|_| project.is_none());
+        let part = call.part.as_ref().or(here).cloned().unwrap_or_default();
+        let part = in_one_line(&part, MAX_PART_CHARS, "part")?;
         if let (Some(project), Caller::Agent(leader)) = (project, caller) {
             if call.leaves {
                 bail!("{} is not in this project", call.agent);
             }
-            self.check_may_move(&address)?;
             let invitation = Invitation {
+                created_ms: terminal.record.created_ms,
                 address: address.clone(),
-                created_ms,
-                name: call.name.clone(),
+                name,
+                part,
                 project,
-                labels,
             };
+            self.check_invitation(leader, &invitation)?;
             self.ask_to_join(leader, invitation, now_ms);
-        } else {
-            if call.leaves {
-                self.leave_project(&address)?;
-            }
-            self.label(&address, labels)?;
-            return self.named(&address, false);
+            return self.named(&address, true);
         }
-        self.named(&address, true)
+        if call.leaves {
+            self.leave_project(&address)?;
+            // They were for this project.
+            self.call_it(&address, String::new(), String::new())?;
+        } else {
+            if let Some(project) = &terminal.project {
+                self.check_name(project, &address, &name)?;
+            }
+            self.call_it(&address, name, part)?;
+        }
+        self.named(&address, false)
+    }
+
+    pub(super) fn call_it(&mut self, address: &str, name: String, part: String) -> Result<()> {
+        let part = if name.is_empty() { String::new() } else { part };
+        let labels = [(NAME_LABEL.to_owned(), name), (PART_LABEL.to_owned(), part)];
+        self.label(address, labels.into())
+    }
+
+    /// A name means one chat, and is never the address of another.
+    pub(super) fn check_name(&self, project: &str, address: &str, name: &str) -> Result<()> {
+        if name.is_empty() {
+            return Ok(());
+        }
+        let running = self.find_running(project, name);
+        let running = running.or_else(|| self.address_anywhere(name));
+        if running.is_some_and(|found| found != address) || self.find_saved(project, name).is_some()
+        {
+            bail!("somebody in this project is called {name} already");
+        }
+        Ok(())
     }
 
     fn named(&self, address: &str, waits_for_user: bool) -> Result<Named> {
@@ -89,30 +110,6 @@ impl Core {
             party: terminal.context("the terminal is gone")?.party(),
             waits_for_user,
         })
-    }
-
-    fn labels_for(
-        &self,
-        address: &str,
-        project: Option<&str>,
-        call: &NameAgent,
-    ) -> Result<BTreeMap<String, String>> {
-        let name = in_one_line(&call.name, MAX_NAME_CHARS, "name")?;
-        let part = in_one_line(
-            call.part.as_deref().unwrap_or_default(),
-            MAX_PART_CHARS,
-            "part",
-        )?;
-        if let Some(project) = project.filter(|_| !name.is_empty()) {
-            let running = self.find_running(project, &name);
-            if running.is_some_and(|found| found != address)
-                || self.find_saved(project, &name).is_some()
-            {
-                bail!("somebody in this project is called {name} already");
-            }
-        }
-        let part = if name.is_empty() { String::new() } else { part };
-        Ok([(NAME_LABEL.to_owned(), name), (PART_LABEL.to_owned(), part)].into())
     }
 
     /// Who a chat of the user's own is in the team.

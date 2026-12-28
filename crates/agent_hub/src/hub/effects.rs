@@ -3,7 +3,7 @@
 use agent_hub_client::{Project, now_ms};
 use agent_launch::AgentCli;
 use anyhow::Result;
-use hc_client::HcClient;
+use hc_client::{HcClient, HcEvent};
 
 use super::library::ask;
 use super::{Hub, Input, SCREEN_LINES};
@@ -11,7 +11,7 @@ use crate::core::{
     Answer as CoreAnswer, Effect, Launch, Launched, NotLaunched, SeatStart, Sent, Ticket,
 };
 use crate::facts::TakenOut;
-use crate::herdr;
+use crate::herdr::{self, HerdrEvent};
 use crate::launch;
 
 impl Hub {
@@ -94,10 +94,9 @@ impl Hub {
                     None
                 }),
                 Effect::Label { address, labels } => self.in_herdr(async move |herdr| {
-                    if let Some(herdr) = &herdr {
-                        herdr::label(herdr, &address, &labels).await;
-                    }
-                    None
+                    let record = herdr::label(&herdr?, &address, &labels).await?;
+                    let changed = HerdrEvent::Changed(HcEvent::Upsert(record));
+                    Some(Input::Herdr(changed))
                 }),
                 Effect::Stop(ticket) => {
                     self.stops.remove(&ticket);

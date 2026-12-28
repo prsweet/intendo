@@ -4919,6 +4919,85 @@ async fn test_agents_started_elsewhere_are_listed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_renaming_a_chat_tells_the_agents(cx: &mut TestAppContext) {
+    use agent_hub_client::{NAME_LABEL, PROJECT_LABEL};
+
+    let project = init_test_project_with_agent_panel("/my-project", cx).await;
+    let hub = cx.update(|cx| {
+        hc_terminal::init_with_socket(None, cx);
+        agent_hub_store::AgentHubStore::init_test(cx);
+        agent_hub_store::test_hub::TestHub::init(cx)
+    });
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let (sidebar, panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+    let chat = panel
+        .update_in(cx, |panel, window, cx| {
+            panel.insert_test_terminal("Claude", true, window, cx)
+        })
+        .expect("test terminal should be inserted");
+    // It runs in another folder, and the user took it into this project.
+    let shows = |name: Option<&str>, cx: &mut VisualTestContext| {
+        let mut record = hc_terminal::TerminalRecord {
+            address: "t1".to_owned(),
+            state: "live".to_owned(),
+            cwd: "/elsewhere".to_owned(),
+            status: Some("idle".to_owned()),
+            foreground: Some(hc_terminal::Foreground {
+                name: "claude".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let labels = [
+            (PROJECT_LABEL, Some("/my-project")),
+            ("intendo.terminal", Some(&*chat.to_key_string())),
+            (NAME_LABEL, name),
+        ];
+        for (label, value) in labels {
+            if let Some(value) = value {
+                record.labels.insert(label.to_owned(), value.to_owned());
+            }
+        }
+        cx.update(|_, cx| {
+            let terminals = hc_terminal::HcTerminals::try_global(cx).unwrap();
+            terminals.update(cx, |terminals, cx| terminals.add_test_record(record, cx));
+        });
+        cx.run_until_parked();
+    };
+    let rename = |to: Option<&str>, cx: &mut VisualTestContext| {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let target = RenameTarget::Terminal(chat);
+            sidebar.start_renaming_entry(1, target, "Claude".into(), window, cx);
+        });
+        let began_with =
+            sidebar.read_with(cx, |sidebar, cx| sidebar.rename_editor.read(cx).text(cx));
+        let to = to.map_or(began_with.clone(), str::to_owned);
+        enter_renamed_title(&sidebar, RenameTarget::Terminal(chat), &to, cx);
+        began_with
+    };
+
+    shows(None, cx);
+    assert_eq!(rename(None, cx), "Claude");
+    assert!(hub.take_calls().is_empty(), "it is called that anyway");
+    rename(Some("designer"), cx);
+    let calls = hub.take_calls();
+    let [("agent.name", call)] = calls.as_slice() else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(call["agent"], "t1");
+    assert_eq!(call["name"], "designer");
+    assert!(call["part"].is_null(), "its part stays: {call}");
+
+    // Whoever leads the project has named it since.
+    shows(Some("artist"), cx);
+    assert_eq!(rename(None, cx), "artist");
+    assert!(hub.take_calls().is_empty());
+    rename(Some(""), cx);
+    assert_eq!(hub.take_calls().len(), 1, "its name is taken away");
+}
+
+#[gpui::test]
 async fn test_a_plan_is_listed_as_its_branches(cx: &mut TestAppContext) {
     use agent_hub_client::{
         Agent, AgentStatus, Base, Branch, BranchDraft, BranchId, BranchState, Party, Plan, PlanId,

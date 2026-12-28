@@ -297,6 +297,7 @@ pub struct NameAgent {
     pub agent: String,
     /// Empty to take the name and the part away.
     pub name: String,
+    /// `None` leaves it as it is.
     #[serde(default)]
     pub part: Option<String>,
     /// Whether it goes back to the project of its folder.

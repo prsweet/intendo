@@ -76,9 +76,13 @@ As of 27 December 2026.
 - **Newest:** Your own chats can have a name and a part, such as "bug fixer". Whoever leads the project writes down what you
   said (`name_agent`), and every agent can ask that chat by its name. It stays when the window is closed. A chat that forgot
   what it asked of others, or what waits for it, is told by `my_work`, and whoever leads can read every answer.
-  `intendo-agents list` shows who runs in which project.
+  `intendo-agents list` shows who runs in which project. Renaming a chat in the sidebar does the same.
 - **Newest:** A chat that was started in another folder, such as your home folder, can lead or join a project once you allow
   it. Before, Intendo took the four chats that work on it for members of two projects, which could not ask each other.
+- **Newest:** The AI window has a new design. A branch that is done has a page of its own: what was done, the files with their
+  lines, and every step to open, with its answer, your comments and its commit. The buttons stay in view below it. The project
+  manager can stay beside the branch that you look at. A plan that waits for you is in the sidebar with its branches.
+- **Newest:** What you sent as comments is still listed after Intendo was closed, until the branch is.
 
 ## What a real job takes
 

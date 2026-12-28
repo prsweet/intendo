@@ -40,6 +40,14 @@ impl Choices {
         }
     }
 
+    /// For chats that can belong to different projects, which have different teams.
+    pub fn everywhere(project: &ProjectState) -> Self {
+        Self {
+            teams: Vec::new(),
+            ..Self::of(project)
+        }
+    }
+
     fn named(&self, name: &str) -> &[String] {
         match name {
             "installed" => &self.installed,

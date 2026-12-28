@@ -3743,6 +3743,13 @@ impl Sidebar {
             self.finish_entry_rename(window, cx);
         }
 
+        // INTENDO: agents can name a chat too.
+        let title = match target {
+            RenameTarget::Terminal(terminal_id) => self.name_of_chat(terminal_id, cx),
+            RenameTarget::Thread(_) => None,
+        }
+        .unwrap_or(title);
+
         self.selection = Some(ix);
         self.rename_target = Some(target);
         self.suppress_next_rename_edit = true;
@@ -3886,6 +3893,10 @@ impl Sidebar {
             })
         {
             self.sync_thread_rename(thread_id, title, window, cx);
+        }
+        // INTENDO
+        if let RenameTarget::Terminal(terminal_id) = target {
+            self.name_chat(terminal_id, window, cx);
         }
         self.focus_handle.focus(window, cx);
         self.update_entries(cx);

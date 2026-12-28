@@ -115,6 +115,19 @@ fn arguments(value: Value) -> Map<String, Value> {
     }
 }
 
+#[test]
+fn chats_of_different_projects_are_offered_no_team_of_one_of_them() {
+    let project = project();
+    let offered = |choices: &Choices| {
+        let tool = Tool::ProposePlan;
+        definitions::listed(tool, Audience::Leading, &project, choices).to_string()
+    };
+    assert!(offered(&Choices::of(&project)).contains("careful"));
+    let everywhere = offered(&Choices::everywhere(&project));
+    assert!(!everywhere.contains("careful"));
+    assert!(everywhere.contains("codex"), "what is installed is the same");
+}
+
 fn propose(value: Value) -> Result<Vec<BranchDraft>, String> {
     let project = project();
     let (input, mut problems) = read_partly::<input::ProposePlan>(arguments(value), &project);

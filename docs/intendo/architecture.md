@@ -69,15 +69,18 @@ The seat itself belongs to the terminal: whichever chat the user starts there la
 terminal as the project manager.
 
 **The name and the part of a chat of the user's own** (`core/names.rs`) are labels of its terminal in Herdr, so they stay
-when the window is closed or the hub starts again. `Terminal::party()` prefers that name. Only the user and whoever leads
-may give one, as it decides who gets a task that is meant for somebody else.
+when the window is closed or the hub starts again. `Terminal::party()` prefers that name, and so does the sidebar, where
+renaming a chat is the same call (`agent.name`). Only the user and whoever leads may give one, as it decides who gets a task
+that is meant for somebody else. So a name is free only if nobody in the project has it and it is nobody's address.
 
 **Where a chat belongs and where it runs are two things** (`core/membership.rs`). It runs in the folder that its CLI was
 started in, often the home folder. It belongs to the project of that folder, unless the user has allowed it into another
 one, which is a label of its terminal too. Rules, history, memory, requests and plans go by where it belongs
 (`Terminal::project`, `Core::place_of`). By where it runs (`Terminal::runs_in`) go only the chats of a service, which are
 recognised by the folder of their tools, and the look for files that two agents change. It may write nowhere else than before.
-When it moves, the hub sends its tools the other project (`Change::Moved`). Nobody moves who has an open request or plan.
+When it moves, the hub sends its tools the other project (`Change::Moved`). Nobody moves who has an open request or plan, or
+leads. Who joins needs tools of its own: without them it would be asked here and still work with what is known there. All of
+that is checked when it is asked for, and again when the user has answered (`check_invitation`).
 
 A refusal says what is wrong and what is allowed, so that an AI can correct it.
 `plan.decide`, `plan.choose_agent`, `manager.start`, `project.save_run` and `permission.answer` are the

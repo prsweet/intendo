@@ -92,7 +92,7 @@ fn a_chat_from_the_home_folder_leads_a_project_once_the_user_allows_it() {
     assert!(folders.lead("t1", Some("nowhere")).is_err());
     assert!(folders.lead("t1", Some("app")).unwrap().is_some());
     let card = folders.card("t1").unwrap();
-    assert!(card.detail.contains("would belong to app"), "{card:?}");
+    assert!(card.detail.contains("/app then"), "{card:?}");
     // The question is shown there too, but nobody there can ask it anything yet.
     assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
     assert!(folders.world.ask("t3", "t1", "Who are you?").is_err());
@@ -179,12 +179,71 @@ fn nobody_leaves_while_somebody_waits_for_them() {
     folders.world.works("t2");
     folders.world.reply("t2", id, "Drawn").unwrap();
 
-    // A name that is taken away is not a goodbye.
+    // A name that is taken away is not a goodbye, but a goodbye takes the name away.
     folders.name("t1", "designer", "", false).unwrap();
     assert_eq!(folders.addresses_in("app"), ["t1", "t2", "t3"]);
     folders.name("t1", "t2", "", true).unwrap();
     assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
     assert!(folders.name("t1", "t1", "", true).is_err());
+    folders.name("t1", "t2", "designer", false).unwrap();
+    folders.answer("t1", true).unwrap();
+    folders.name("t1", "designer", "", true).unwrap();
+    assert_eq!(folders.world.core.terminals["t2"].party().name, "t2");
+}
+
+#[test]
+fn whoever_can_not_come_is_not_invited() {
+    let mut folders = Folders::led_from_home();
+    folders.lead("t4", None).unwrap();
+    let refused = folders.name("t1", "t4", "seller", false).unwrap_err();
+    assert!(refused.to_string().contains("leads another project"));
+
+    // Its tools can't say which of their chats is in that terminal.
+    let now_ms = folders.world.now_ms;
+    folders.world.core.tools_disconnected("t2", now_ms);
+    let refused = folders.name("t1", "t2", "designer", false).unwrap_err();
+    assert!(refused.to_string().contains("no tools"), "{refused}");
+    assert!(folders.card("t1").is_none());
+}
+
+#[test]
+fn a_name_that_was_free_when_it_was_asked_for_can_be_taken_meanwhile() {
+    let mut folders = Folders::led_from_home();
+    folders.name("t1", "t2", "designer", false).unwrap();
+    folders.name("t1", "t3", "designer", false).unwrap();
+    let refused = folders.answer("t1", true).unwrap_err();
+    assert!(refused.to_string().contains("already"), "{refused}");
+    assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
+
+    // An address means that terminal, whatever others are called.
+    assert!(folders.name("t1", "t3", "t2", false).is_err());
+    folders
+        .world
+        .update("t3", |record| record.name = Some("t2".into()));
+    let asked = folders.name("t1", "t2", "tester", false).unwrap();
+    assert!(asked.waits_for_user);
+}
+
+#[test]
+fn whoever_asks_again_means_the_last_one() {
+    let mut folders = Folders::new();
+    folders.lead("t1", Some("app")).unwrap();
+    folders.lead("t1", Some("shop")).unwrap();
+    assert_eq!(folders.addresses_in("app"), ["t3"]);
+    assert_eq!(folders.addresses_in("shop"), ["t1", "t4"]);
+    let card = folders.card("t1").unwrap();
+    assert!(card.detail.contains("/shop then"), "{card:?}");
+    folders.answer("t1", true).unwrap();
+    assert!(folders.card("t1").is_none());
+    assert_eq!(folders.addresses_in("shop"), ["t1", "t4"]);
+}
+
+#[test]
+fn nobody_joins_while_herdr_is_away() {
+    let mut folders = Folders::led_from_home();
+    folders.name("t1", "t2", "designer", false).unwrap();
+    folders.world.core.herdr_disconnected();
+    assert!(folders.answer("t1", true).is_err());
 }
 
 #[test]
@@ -230,15 +289,28 @@ fn a_chat_behind_a_service_is_still_known_after_it_joined() {
         folder: Some("app".into()),
     };
     assert!(core.lead_project(&caller, &call, now_ms).unwrap().is_some());
+    let ask = Ask {
+        agent: "t1".into(),
+        task: "Look".into(),
+    };
+    let asked = core.ask(&caller, ask, now_ms).unwrap().id;
     let detail = folders.card("t5").unwrap().detail;
     assert!(detail.starts_with("Allow the chat shown in t5"), "{detail}");
-    assert!(detail.contains("would belong to app"), "{detail}");
+    folders
+        .world
+        .core
+        .title_changed("t5", "Another".into(), now_ms);
+    let detail = folders.card("t5").unwrap().detail;
+    assert!(detail.contains("shows “Another” now"), "{detail}");
+    assert!(detail.contains("/app then"), "{detail}");
     folders.answer("t5", true).unwrap();
 
     let core = &mut folders.world.core;
     let caller = core.caller_of_chat(from_service, Some(chat));
     assert_eq!(caller, World::agent("t5"));
     assert!(core.adopted_manager(&caller));
+    // What it asked before anybody knew where it is, it can still read.
+    assert!(core.request_of(&caller, asked).is_ok());
     let (_, project) = core.place_of(&caller, None).unwrap();
     assert_eq!(project.root(), folders.folder("app"));
 }

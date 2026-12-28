@@ -433,7 +433,11 @@ impl AgentPanel {
         let status = terminal_agent_status(terminal_id, cx);
         let branch = self.tile_branch(terminal_id, cx);
         let program = self.tile_program(terminal_id, cx);
-        let title = terminal.title(cx);
+        let named = hc_terminal::HcTerminals::try_global(cx).and_then(|terminals| {
+            let record = terminals.read(cx).record(&terminal_id.to_key_string())?;
+            Some(SharedString::from(given_name(record)?.to_owned()))
+        });
+        let title = named.unwrap_or_else(|| terminal.title(cx));
         let title = if title.is_empty() {
             SharedString::from("Terminal")
         } else {

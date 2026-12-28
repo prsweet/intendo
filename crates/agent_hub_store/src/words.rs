@@ -1,4 +1,11 @@
-use agent_hub_client::{Agent, AgentStatus, Branch, Merging, Need, Tool};
+use agent_hub_client::{Agent, AgentStatus, Branch, Merging, NAME_LABEL, Need, Tool};
+use hc_terminal::TerminalRecord;
+
+/// What the user calls the chat in this terminal, in every window and among the agents.
+pub fn given_name(record: &TerminalRecord) -> Option<&str> {
+    let name = record.labels.get(NAME_LABEL)?.trim();
+    Some(name).filter(|name| !name.is_empty())
+}
 
 /// How far the merge of a branch is, if the user asked for one.
 pub fn merging_in_words(branch: &Branch) -> Option<String> {
