@@ -73,6 +73,9 @@ pub struct Step {
         deserialize_with = "super::attempt::attempts_or_commit"
     )]
     pub attempts: Vec<Attempt>,
+    /// From the plan's history, only in the editor's view of an open branch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_comments: Vec<String>,
     /// Whether the user chose who does it, which the manager of the branch keeps to.
     #[serde(default)]
     pub is_users_choice: bool,
@@ -149,6 +152,7 @@ impl Step {
             folder: None,
             returned: 0,
             attempts: Vec::new(),
+            sent_comments: Vec::new(),
             is_users_choice: false,
             why_later: None,
         }

@@ -18,7 +18,7 @@ use project_panel::ProjectPanel;
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
-    ItemHandle, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace,
+    ItemHandle, MultiWorkspace, OpenMode, OpenOptions, RemovalIntent, Workspace, item::ItemEvent,
     notifications::NotifyTaskExt as _,
 };
 
@@ -33,6 +33,7 @@ struct Finder {
     workspace: WeakEntity<Workspace>,
     folder: Option<(Entity<ProjectAgents>, Subscription)>,
     leaving: Option<Task<()>>,
+    waiting: Vec<Subscription>,
     _project_subscription: Subscription,
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn watch(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
             workspace: this,
             folder: None,
             leaving: None,
+            waiting: Vec::new(),
             _project_subscription: cx.subscribe_in(&project, window, Finder::project_changed),
         }
     });
@@ -148,6 +150,7 @@ impl Finder {
     /// After a merge the folder is gone. The editor would follow it to where it is being
     /// deleted, and show that as one more project.
     fn leave_if_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.waiting.clear();
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -164,63 +167,108 @@ impl Finder {
         // Another folder may be there already under the same name.
         let has_moved = **root != *folder;
         let fs = shown.app_state().fs.clone();
-        let workspace = workspace.downgrade();
-        self.leaving = Some(cx.spawn_in(window, async move |_, cx| {
+        self.leaving = Some(cx.spawn_in(window, async move |this, cx| {
             if has_moved || matches!(fs.metadata(&folder).await, Ok(None)) {
-                cx.update(|window, cx| leave(workspace, &comments, window, cx))
+                this.update_in(cx, |this, window, cx| this.leave(&comments, window, cx))
                     .log_err();
             }
         }));
     }
-}
 
-/// Closes the workspace of a branch whose folder is gone, unless the user would lose what
-/// they are writing in it. Whoever is looking at it gets back to the project.
-fn leave(
-    workspace: WeakEntity<Workspace>,
-    comments: &Entity<BranchComments>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (Some(shown), Some(windows)) = (
-        workspace.upgrade(),
-        window.root::<MultiWorkspace>().flatten(),
-    ) else {
-        return;
-    };
-    let Some(root) = root_of(comments, cx) else {
-        return;
-    };
-    // What there is to go back to is known only once it is merged.
-    let is_merging = comments.read(cx).branch(cx).is_some_and(Branch::is_merging);
-    let is_unsaved = shown.read(cx).items(cx).any(|item| item.is_dirty(cx));
-    if is_merging || is_unsaved || comments.read(cx).is_being_written() {
-        return;
-    }
-    let is_seen = windows.read(cx).workspace() == &shown;
-    let back = is_seen.then(|| go_back(comments, window, cx));
-    window
-        .spawn(cx, {
-            let workspace = workspace.clone();
-            async move |cx| {
-                if let Some(back) = back {
-                    back.await?;
+    fn wait_for_edits(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        comments: &Entity<BranchComments>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if comments.read(cx).is_being_written() {
+            self.waiting.push(
+                cx.observe_in(comments, window, |this, comments, window, cx| {
+                    if !comments.read(cx).is_being_written() {
+                        this.leave_if_removed(window, cx);
+                    }
+                }),
+            );
+            return true;
+        }
+        let dirty = workspace.read(cx).items(cx).find(|item| item.is_dirty(cx));
+        let Some(item) = dirty.map(|item| item.boxed_clone()) else {
+            return false;
+        };
+        let finder = cx.weak_entity();
+        self.waiting.push(item.subscribe_to_item_events(
+            window,
+            cx,
+            Box::new(move |event, window, cx| {
+                if event == ItemEvent::UpdateTab {
+                    finder
+                        .update(cx, |this, cx| this.leave_if_removed(window, cx))
+                        .log_err();
                 }
-                let removed = windows.update_in(cx, |windows, window, cx| {
-                    let Some(workspace) = workspace.upgrade() else {
-                        return Task::ready(Ok(false));
-                    };
-                    let key = workspace.read(cx).project_group_key(cx);
-                    let intent = match key.path_list().paths() == [root] {
-                        true => RemovalIntent::KeepProject,
-                        false => RemovalIntent::CloseProject,
-                    };
-                    windows.remove([workspace], intent, window, cx)
-                })?;
-                removed.await.map(drop)
-            }
-        })
-        .detach_and_notify_err(workspace, window, cx);
+            }),
+        ));
+        let id = item.item_id();
+        self.waiting.push(
+            cx.subscribe_in(workspace, window, move |this, _, event, window, cx| {
+                if let workspace::Event::ItemRemoved { item_id } = event
+                    && *item_id == id
+                {
+                    this.leave_if_removed(window, cx);
+                }
+            }),
+        );
+        true
+    }
+
+    /// Closes the workspace of a branch whose folder is gone, unless the user would lose what
+    /// they are writing in it. Whoever is looking at it gets back to the project.
+    fn leave(
+        &mut self,
+        comments: &Entity<BranchComments>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace.clone();
+        let (Some(shown), Some(windows)) = (
+            workspace.upgrade(),
+            window.root::<MultiWorkspace>().flatten(),
+        ) else {
+            return;
+        };
+        let Some(root) = root_of(comments, cx) else {
+            return;
+        };
+        // What there is to go back to is known only once it is merged.
+        let is_merging = comments.read(cx).branch(cx).is_some_and(Branch::is_merging);
+        if is_merging || self.wait_for_edits(&shown, comments, window, cx) {
+            return;
+        }
+        let is_seen = windows.read(cx).workspace() == &shown;
+        let back = is_seen.then(|| go_back(comments, window, cx));
+        window
+            .spawn(cx, {
+                let workspace = workspace.clone();
+                async move |cx| {
+                    if let Some(back) = back {
+                        back.await?;
+                    }
+                    let removed = windows.update_in(cx, |windows, window, cx| {
+                        let Some(workspace) = workspace.upgrade() else {
+                            return Task::ready(Ok(false));
+                        };
+                        let key = workspace.read(cx).project_group_key(cx);
+                        let intent = match key.path_list().paths() == [root] {
+                            true => RemovalIntent::KeepProject,
+                            false => RemovalIntent::CloseProject,
+                        };
+                        windows.remove([workspace], intent, window, cx)
+                    })?;
+                    removed.await.map(drop)
+                }
+            })
+            .detach_and_notify_err(workspace, window, cx);
+    }
 }
 
 /// What the project had when the branch began is not new in it.

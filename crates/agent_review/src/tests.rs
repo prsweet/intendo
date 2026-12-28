@@ -484,6 +484,7 @@ async fn a_comment_that_may_have_arrived_is_sent_as_the_same_one(cx: &mut TestAp
     // It had arrived the first time, and was done meanwhile.
     test.change(|state| {
         let step = &mut state.plans[0].branches[0].steps[0];
+        step.sent_comments = vec!["Say why".into()];
         step.attempts.push(step.attempts[0].clone());
     });
     let plan = ready_project().plans.remove(0);
@@ -715,71 +716,110 @@ async fn above_each_file_is_what_can_be_done_with_the_branch(cx: &mut TestAppCon
     assert_eq!(title, "Changes of Sessions last 30 days");
 }
 
-#[gpui::test]
-async fn whoever_looks_at_a_branch_is_back_in_the_project_once_it_is_merged(
-    cx: &mut TestAppContext,
-) {
-    let mut test = Test::new(cx).await;
-    test.fs
-        .insert_tree(path!("/shop"), json!({ ".git": {} }))
-        .await;
-    let fs = test.fs.clone();
-    test.cx.update(|_, cx| <dyn Fs>::set_global(fs, cx));
-    let shown = |test: &mut Test| {
-        test.cx.update(|window, cx| {
+impl Test<'_> {
+    fn shown_project(&mut self) -> (std::path::PathBuf, usize, usize) {
+        self.cx.update(|window, cx| {
             let root = window.root::<MultiWorkspace>().flatten().unwrap();
             let root = root.read(cx);
             let folders = root.workspace().read(cx).root_paths(cx);
             let groups = root.project_group_keys().len();
             (folders[0].to_path_buf(), root.workspaces().count(), groups)
         })
-    };
+    }
+
+    async fn merge_while_editing(&mut self, editor: &Entity<Editor>) {
+        self.fs
+            .insert_tree(path!("/shop"), json!({ ".git": {} }))
+            .await;
+        let fs = self.fs.clone();
+        self.cx.update(|_, cx| <dyn Fs>::set_global(fs, cx));
+        editor.update_in(self.cx, |editor, window, cx| {
+            editor.insert("mine", window, cx)
+        });
+        let merged = BranchState::Merged {
+            summary: String::new(),
+            into: Some("main".into()),
+            commit: None,
+        };
+        let removed = path!("/intendo/removed/90543-2");
+        self.fs
+            .create_dir(Path::new(removed).parent().unwrap())
+            .await
+            .unwrap();
+        self.fs
+            .rename(FOLDER.as_ref(), removed.as_ref(), Default::default())
+            .await
+            .unwrap();
+        self.cx.run_until_parked();
+        // The next one of this name may be there before the plans say what became of this one.
+        let next = json!({ ".git": {}, "session.rs": BEFORE });
+        self.fs.insert_tree(FOLDER, next).await;
+        self.change(|state| state.plans[0].branches[0].state = merged);
+        assert_ne!(
+            self.shown_project().0,
+            Path::new(path!("/shop")),
+            "it is not saved"
+        );
+    }
+}
+
+#[gpui::test]
+async fn saving_the_last_edit_closes_a_merged_branch(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
     let editor = test.open("session.rs").await;
-    test.comment_on(&editor, 2..=2);
-    test.cx.simulate_input("Say why");
-    editor.update_in(test.cx, |editor, window, cx| {
-        editor.insert("mine", window, cx)
-    });
-    let merged_into = |name: &str| BranchState::Merged {
-        summary: String::new(),
-        into: Some(name.into()),
-        commit: None,
-    };
-    let removed = path!("/intendo/removed/90543-2");
-    test.fs
-        .create_dir(Path::new(removed).parent().unwrap())
-        .await
+    test.merge_while_editing(&editor).await;
+    let buffer = editor
+        .read_with(test.cx, |it, cx| it.buffer().read(cx).as_singleton())
         .unwrap();
-    test.fs
-        .rename(FOLDER.as_ref(), removed.as_ref(), Default::default())
+    let project = test
+        .comments()
+        .read_with(test.cx, |comments, _| comments.project().clone());
+    project
+        .update(test.cx, |project, cx| project.save_buffer(buffer, cx))
         .await
         .unwrap();
     test.cx.run_until_parked();
-    // The next one of this name may be there before the plans say what became of this one.
-    let next = json!({ ".git": {}, "session.rs": BEFORE });
-    test.fs.insert_tree(FOLDER, next).await;
-    test.change(|state| state.plans[0].branches[0].state = merged_into("main"));
-    assert_ne!(
-        shown(&mut test).0,
-        Path::new(path!("/shop")),
-        "it is not saved"
-    );
+    assert_eq!(test.shown_project(), (path!("/shop").into(), 1, 1));
+}
 
+#[gpui::test]
+async fn discarding_the_last_edit_closes_a_merged_branch(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.merge_while_editing(&editor).await;
+    let buffer = editor
+        .read_with(test.cx, |it, cx| it.buffer().read(cx).as_singleton())
+        .unwrap();
+    buffer
+        .update(test.cx, |buffer, cx| buffer.reload(cx))
+        .await
+        .unwrap();
+    test.cx.run_until_parked();
+    assert_eq!(test.shown_project(), (path!("/shop").into(), 1, 1));
+}
+
+#[gpui::test]
+async fn closing_the_last_comment_box_closes_a_merged_branch(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.cx.simulate_input("Say why");
+    test.merge_while_editing(&editor).await;
     let buffer = editor.read_with(test.cx, |it, cx| it.buffer().read(cx).as_singleton());
     let given_up = buffer
         .unwrap()
         .update(test.cx, |buffer, cx| buffer.reload(cx));
     given_up.await.unwrap();
-    test.change(|state| state.plans[0].branches[0].state = merged_into("other"));
+    test.cx.run_until_parked();
     assert_ne!(
-        shown(&mut test).0,
+        test.shown_project().0,
         Path::new(path!("/shop")),
         "a comment is being written"
     );
 
     test.cx.simulate_keystrokes("escape");
-    test.change(|state| state.plans[0].branches[0].state = merged_into("main"));
-    assert_eq!(shown(&mut test), (path!("/shop").into(), 1, 1));
+    test.cx.run_until_parked();
+    assert_eq!(test.shown_project(), (path!("/shop").into(), 1, 1));
 }
 
 #[gpui::test]
@@ -799,12 +839,46 @@ async fn the_button_above_a_file_comments_on_what_is_selected(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn sent_comments_follow_their_step_after_reopening(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx).await;
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.sent_comments = vec!["Say why".into()];
+        step.state = StepState::Working;
+    });
+    let again = test.opened_again();
+    again.read_with(test.cx, |comments, cx| {
+        assert_eq!(comments.written(), 0);
+        let sent = comments.sent(cx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].texts, ["Say why"]);
+        assert_eq!(sent[0].standing, Standing::Working);
+    });
+    test.change(|state| {
+        let step = &mut state.plans[0].branches[0].steps[0];
+        step.state = StepState::done("It says why");
+        step.attempts.push(step.attempts[0].clone());
+    });
+    let standing = again.read_with(test.cx, |comments, cx| comments.sent(cx)[0].standing);
+    assert_eq!(standing, Standing::Done);
+}
+
+#[gpui::test]
 async fn the_user_sees_what_became_of_what_they_sent(cx: &mut TestAppContext) {
     let mut test = Test::new(cx).await;
     let editor = test.open("session.rs").await;
-    test.comment_on(&editor, 2..=2);
-    test.type_and_add("Say why");
-    test.click("send-comments");
+    let send = |test: &mut Test, text: &str| {
+        test.comment_on(&editor, 2..=2);
+        test.type_and_add(text);
+        test.click("send-comments");
+        let texts = test.sent().into_iter().map(|(_, text, ..)| text).collect();
+        test.change(|state| {
+            let step = &mut state.plans[0].branches[0].steps[0];
+            step.sent_comments = texts;
+            step.state = StepState::Waiting;
+        });
+    };
+    send(&mut test, "Say why");
     assert!(test.is_shown("sent-comments"));
     let sent = |test: &mut Test| {
         test.comments().read_with(test.cx, |comments, cx| {
@@ -824,9 +898,7 @@ async fn the_user_sees_what_became_of_what_they_sent(cx: &mut TestAppContext) {
     });
     assert_eq!(sent(&mut test), [(Standing::Done, "Say why".into())]);
 
-    test.comment_on(&editor, 2..=2);
-    test.type_and_add("Say it better");
-    test.click("send-comments");
+    send(&mut test, "Say it better");
     let next = [(Standing::Waiting, "Say it better".into())];
     assert_eq!(sent(&mut test), next, "what is done makes room");
 }

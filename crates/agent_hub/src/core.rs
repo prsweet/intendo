@@ -283,7 +283,13 @@ impl Core {
 
     pub(crate) fn state_for(&mut self, caller: &Caller, directory: &Path) -> ProjectState {
         let mut state = self.project_state(directory);
-        if *caller != Caller::Editor {
+        if *caller == Caller::Editor {
+            for plan in &mut state.plans {
+                if let Some(saved) = self.plans.get(&plan.id) {
+                    saved.show_comments(plan);
+                }
+            }
+        } else {
             state.chat.clear();
         }
         state

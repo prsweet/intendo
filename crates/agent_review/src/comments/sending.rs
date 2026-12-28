@@ -1,7 +1,7 @@
 //! How the comments get to the agents, together with what the user has edited.
 
 use agent_hub_client::{
-    ChatChoice, Comment, ScreenTime, SendComments, Standing, Step, StepId, StepState, Subject,
+    ChatChoice, Comment, ScreenTime, SendComments, Standing, Step, StepId, Subject,
     comments_in_words, now_ms,
 };
 use agent_hub_store::{Unfinished, UnfinishedWork};
@@ -40,20 +40,11 @@ pub(crate) fn keep_unfinished(comments: &Entity<BranchComments>, cx: &mut App) {
         .detach();
 }
 
-/// What an agent has been told.
-#[derive(Clone)]
-pub(super) struct SentComment {
-    step: StepId,
-    text: String,
-    /// See [`SentAs::attempts`].
-    attempts: usize,
-}
-
 /// What became of the comments that one agent got.
 pub(crate) struct SentToOne<'a> {
     pub step: &'a Step,
     pub standing: Standing,
-    pub texts: Vec<&'a str>,
+    pub texts: &'a [String],
 }
 
 impl BranchComments {
@@ -90,38 +81,15 @@ impl BranchComments {
     pub fn sent<'a>(&'a self, cx: &'a App) -> Vec<SentToOne<'a>> {
         let steps = self.branch(cx).map_or(&[][..], |branch| &branch.steps);
         let agents = self.agents.read(cx).agents();
-        let sent = steps.iter().filter_map(|step| {
-            let its = || self.sent.iter().filter(|it| it.step == step.draft.id);
-            its().next()?;
-            let standing = match step.standing(agents) {
-                // The step was done before they came, too.
-                Standing::Done if its().any(|it| !it.is_done_in(step)) => Standing::Waiting,
-                standing => standing,
-            };
-            Some(SentToOne {
+        steps
+            .iter()
+            .filter(|step| !step.sent_comments.is_empty())
+            .map(|step| SentToOne {
                 step,
-                standing,
-                texts: its().map(|it| it.text.as_str()).collect(),
+                standing: step.standing(agents),
+                texts: &step.sent_comments,
             })
-        });
-        sent.collect()
-    }
-
-    fn have_arrived(
-        &mut self,
-        ids: &HashSet<CommentId>,
-        sent: Vec<SentComment>,
-        cx: &mut Context<Self>,
-    ) {
-        let branch = self.agents.read(cx).plan(self.plan);
-        let branch = branch.and_then(|plan| plan.branch(&self.branch));
-        self.sent.retain(|it| {
-            let step = branch.and_then(|branch| branch.step(&it.step));
-            step.is_some_and(|step| !it.is_done_in(step))
-        });
-        self.sent.extend(sent);
-        self.comments.retain(|comment| !ids.contains(&comment.id));
-        self.changed(cx);
+            .collect()
     }
 
     /// When a file of the branch was last changed, by the user or by an agent.
@@ -188,15 +156,9 @@ impl BranchComments {
             return;
         }
         self.finish(cx);
-        let attempts = self.comments.iter().map(|comment| {
-            let step = self.is_for(comment, cx);
-            step.map_or(0, |step| step.attempts.len())
-        });
-        let attempts = attempts.collect::<Vec<_>>();
-        for (comment, attempts) in self.comments.iter_mut().zip(attempts) {
+        for comment in &mut self.comments {
             comment.sent_as.get_or_insert_with(|| SentAs {
                 id: Uuid::new_v4().to_string(),
-                attempts,
             });
         }
         let for_all = self.by_agent(cx);
@@ -205,17 +167,6 @@ impl BranchComments {
         if comments.is_empty() {
             return;
         }
-        let told = for_all
-            .iter()
-            .filter_map(|it| Some((it.step?, &it.comments)));
-        let told = told.flat_map(|(step, comments)| {
-            comments.iter().map(|(_, comment)| SentComment {
-                step: step.draft.id.clone(),
-                text: comment.text.trim().to_owned(),
-                attempts: comment.sent_as.as_ref().map_or(0, |it| it.attempts),
-            })
-        });
-        let told = told.collect::<Vec<_>>();
         let steps = for_all.iter().filter_map(|it| it.step);
         let chats = steps.filter_map(|step| Some((step.draft.id.clone(), self.chosen_chat(step)?)));
         let chats = chats.collect();
@@ -250,7 +201,8 @@ impl BranchComments {
                 match reply {
                     Ok(_) => {
                         this.sending = Sending::Idle;
-                        this.have_arrived(&ids, told, cx);
+                        this.comments.retain(|comment| !ids.contains(&comment.id));
+                        this.changed(cx);
                     }
                     // They stay until somebody has them.
                     Err(error) => {
@@ -318,12 +270,6 @@ impl BranchComments {
                 this.new_files.retain(|file| !files.contains(file));
             })
         })
-    }
-}
-
-impl SentComment {
-    fn is_done_in(&self, step: &Step) -> bool {
-        matches!(step.state, StepState::Done { .. }) && step.attempts.len() > self.attempts
     }
 }
 

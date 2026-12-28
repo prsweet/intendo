@@ -81,6 +81,14 @@ impl Core {
         });
         let said = said.collect::<Vec<_>>().join("; ");
         self.change_plan_of(plan, |core, saved| {
+            let from = saved.past.len();
+            if let Some((branch, record)) = saved.branch_mut(&id) {
+                for step in branch.steps.iter().filter(|step| is_done(step)) {
+                    if let Some(record) = record.steps.get_mut(&step.draft.id) {
+                        record.comments_from = from;
+                    }
+                }
+            }
             for (step, comments) in &by_step {
                 let chosen = chats.get(step).copied();
                 take_comments(core, saved, &id, step, comments, chosen, now_ms)?;
@@ -129,6 +137,36 @@ impl Core {
             &project,
             format!("What the user wanted to be different in `{id}` is done."),
         );
+    }
+}
+
+impl SavedPlan {
+    pub(super) fn show_comments(&self, plan: &mut Plan) {
+        for branch in &mut plan.branches {
+            if branch.state.is_over() {
+                continue;
+            }
+            for step in &mut branch.steps {
+                let Some((_, record)) = self.step(&branch.id, &step.draft.id) else {
+                    continue;
+                };
+                for moment in self.past.iter().skip(record.comments_from) {
+                    if moment.branch.as_ref() != Some(&branch.id)
+                        || moment.step.as_ref() != Some(&step.draft.id)
+                    {
+                        continue;
+                    }
+                    match &moment.what {
+                        What::Replaced => step.sent_comments.clear(),
+                        What::Said {
+                            text,
+                            about: Some(_),
+                        } => step.sent_comments.push(text.clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }
 

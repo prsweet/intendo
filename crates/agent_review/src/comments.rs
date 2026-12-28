@@ -26,7 +26,6 @@ pub(crate) use drafts::look_for_saved;
 pub(crate) use lines::Chosen;
 use lines::Surroundings;
 pub(crate) use screens::Seen;
-use sending::SentComment;
 pub(crate) use sending::{SentToOne, keep_unfinished};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -55,9 +54,6 @@ pub(crate) struct Drafted {
 struct SentAs {
     /// See [`agent_hub_client::Comment::id`].
     id: String,
-    /// How often the step had been done by then. If nobody heard that it arrived, it may
-    /// be done long before it is sent again.
-    attempts: usize,
 }
 
 /// Where in its file a comment is now. The lines move while others are added above them.
@@ -109,8 +105,6 @@ pub(crate) struct BranchComments {
     since: String,
     project: Entity<Project>,
     comments: Vec<Drafted>,
-    /// Those that agents have, until they are done and others are sent.
-    sent: Vec<SentComment>,
     drawing: HashSet<CommentId>,
     last_id: usize,
     writing: Option<Writing>,
@@ -150,7 +144,6 @@ impl BranchComments {
             since: opened.since,
             project,
             comments: Vec::new(),
-            sent: Vec::new(),
             drawing: HashSet::default(),
             last_id: 0,
             writing: None,

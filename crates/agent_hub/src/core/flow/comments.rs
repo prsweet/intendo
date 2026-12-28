@@ -180,6 +180,37 @@ fn comments_go_straight_to_whoever_wrote_it_and_nobody_else_works_for_them() {
 }
 
 #[test]
+fn the_editor_gets_sent_comments_back_until_the_branch_closes() {
+    let mut world = World::new();
+    let plan = ready(&mut world);
+    let sent = |world: &mut World, caller: Caller| {
+        let project = world.core.state_for(&caller, Path::new(ROOT));
+        let branch = &project.plans[0].branches[0];
+        let step = branch.step(&StepId("icons".into())).unwrap();
+        step.sent_comments.clone()
+    };
+    world
+        .comments(plan, vec![comment("icons", "Smaller")])
+        .unwrap();
+    world
+        .comments(plan, vec![comment("icons", "Blue, too")])
+        .unwrap();
+    world.replace_hub();
+    assert_eq!(sent(&mut world, Caller::Editor), ["Smaller", "Blue, too"]);
+    assert!(sent(&mut world, Caller::Agent(USER_AGENT.into())).is_empty());
+    world.finish("pr-1-icons", "Small and blue", None).unwrap();
+    assert_eq!(sent(&mut world, Caller::Editor), ["Smaller", "Blue, too"]);
+    world
+        .comments(plan, vec![comment("icons", "Darker")])
+        .unwrap();
+    world.finish("pr-1-icons", "Darker", None).unwrap();
+    world.replace_hub();
+    assert_eq!(sent(&mut world, Caller::Editor), ["Darker"]);
+    world.merge(plan, "pr-1").unwrap();
+    assert!(sent(&mut world, Caller::Editor).is_empty());
+}
+
+#[test]
 fn comments_on_the_work_of_two_start_both_and_the_branch_waits_for_them() {
     let mut world = World::new();
     let plan = ready(&mut world);

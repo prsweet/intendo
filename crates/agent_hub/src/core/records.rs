@@ -104,6 +104,10 @@ pub(super) struct StepRecord {
     /// The user's comments that it is done again for.
     #[serde(default)]
     pub(super) correction: Option<Correction>,
+    /// Entries before this point in `SavedPlan::past` had been dealt with when the
+    /// user next sent comments on the branch.
+    #[serde(default)]
+    pub(super) comments_from: usize,
 }
 
 /// What a step that judges has before it.
