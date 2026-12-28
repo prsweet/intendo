@@ -109,9 +109,13 @@ and debug the code yourself.
 Everything of Zed's editor: language servers, debugger, Git, terminal, search, Vim mode, extensions and
 remote projects. Around it, Intendo's own window:
 
-- **Open** on the left: the functions and types of the file you are in, then your pinned and unsaved files.
+- **Open** on the left shows the outline of the current file, then your pinned and unsaved files.
+  The outline gives names and line numbers for functions, types, fields, file-level variables and headings.
+  It keeps nested functions and leaves out local variables.
   If you hide the row of tabs, all open files are there, each with its own outline.
-- **The title** says where you are: folder, file and the function the caret is in.
+- **The title** shows the folder, file and current function. Its **…** menu acts on the pane you
+  are using. In a split you can switch panes without shifting the code. Tabs show file icons by
+  default. With tabs hidden, each split keeps its own path.
 
 And for writing:
 

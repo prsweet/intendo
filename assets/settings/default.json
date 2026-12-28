@@ -1210,7 +1210,8 @@
     // INTENDO: VS Code's layout; see project_panel.dock.
     "dock": "left",
     // Default width of the git panel.
-    "default_width": 360,
+    // INTENDO: Switching between Open, Project and Changes keeps the code in place.
+    "default_width": 240,
     // Style of the git status indicator in the panel.
     //
     // Choices: label_color, icon
@@ -1629,8 +1630,8 @@
     // Position of the close button on the editor tabs.
     // One of: ["right", "left"]
     "close_position": "right",
-    // Whether to show the file icon for a tab.
-    "file_icons": false,
+    // INTENDO: Show the same file icons in tabs and Open.
+    "file_icons": true,
     // Controls the appearance behavior of the tab's close button.
     //
     // 1. Show it just upon hovering the tab. (default)

@@ -4,15 +4,10 @@ use std::{
 };
 
 use gpui::{FontWeight, Role, list, uniform_list};
-use language::{ParseStatus, ToPoint as _};
+use language::ToPoint as _;
 
-use super::kinds::Kind;
 use super::*;
-
-struct CachedKind {
-    version: clock::Global,
-    kind: Option<Kind>,
-}
+use crate::symbols::kinds::Kind;
 
 // A press must not transfer to the replacement row if the list changes before release.
 fn row_id(name: &'static str, identity: impl Hash) -> ElementId {
@@ -210,12 +205,7 @@ impl OpenFiles {
         Some(row.into_any_element())
     }
 
-    fn outline_row(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    fn outline_row(&self, index: usize, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let row = self.row(index)?;
         let key = row.key();
         if matches!(row, Row::File(_)) {
@@ -223,8 +213,9 @@ impl OpenFiles {
         }
         let outline = self.outlines.get(key)?.symbols.read(cx).outline();
         let colors = cx.theme().colors();
+        let wrapper = div().w_full().pl(rems_from_px(12_f32));
         let base = h_flex()
-            .ml(rems_from_px(12_f32))
+            .w_full()
             .border_l_1()
             .border_color(colors.border)
             .h(rems_from_px(29_f32))
@@ -237,8 +228,8 @@ impl OpenFiles {
                 Outline::Ready { .. } => "No symbols in this file",
             };
             return Some(
-                base.text_color(colors.text_muted)
-                    .child(text)
+                wrapper
+                    .child(base.text_color(colors.text_muted).child(text))
                     .into_any_element(),
             );
         };
@@ -247,40 +238,11 @@ impl OpenFiles {
         let buffer = self.files.entries.get(key)?.buffer.as_ref()?.upgrade()?;
         let buffer = buffer.read(cx);
         let snapshot = buffer.as_text_snapshot();
-        let language = buffer.language().map(|language| language.id());
         let id = row_id(
             "symbol",
-            (
-                key,
-                position,
-                &symbol.range,
-                &symbol.selection_range,
-                language,
-            ),
+            (key, position, &symbol.range, &symbol.selection_range),
         );
-        // GPUI retires this state when the row scrolls out of view. Cache unknown kinds too.
-        let kind = window.with_global_id(id.clone(), |id, window| {
-            window.with_element_state::<Option<CachedKind>, _>(id, |previous, _| {
-                let cached = previous
-                    .flatten()
-                    .filter(|entry| &entry.version == snapshot.version())
-                    .or_else(|| {
-                        if *buffer.parse_status().borrow() == ParseStatus::Parsing {
-                            return None;
-                        }
-                        #[cfg(test)]
-                        {
-                            self.kind_lookups += 1;
-                        }
-                        Some(CachedKind {
-                            version: snapshot.version().clone(),
-                            kind: kinds::classify(&buffer.snapshot(), symbol),
-                        })
-                    });
-                (cached.as_ref().and_then(|entry| entry.kind), cached)
-            })
-        });
-        let (glyph, word, syntax) = match kind {
+        let (glyph, word, syntax) = match symbol.kind {
             Some(Kind::Function) => ("ƒ", "function ", Some("function")),
             Some(Kind::Type) => ("T", "type ", Some("type")),
             Some(Kind::Value) => ("◇", "value ", None),
@@ -295,19 +257,17 @@ impl OpenFiles {
             .is_valid(snapshot)
             .then(|| target.to_point(snapshot).row + 1);
         let current = self.active.as_ref() == Some(key) && *current == Some(*position);
-        let caption = if current {
-            div()
-                .text_color(colors.text_accent)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(symbol.text.clone())
-                .into_any_element()
-        } else {
-            outline::render_item(symbol, std::iter::empty(), cx).into_any_element()
-        };
-        let name = match symbol.name_ranges.as_slice() {
-            [range] if kind.is_some() => symbol.text.get(range.clone()).unwrap_or(&symbol.text),
-            _ => &symbol.text,
-        };
+        let name = &symbol.name;
+        let caption = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(colors.text)
+            .when(current, |name| {
+                name.text_color(colors.text_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .child(name.clone());
         let label = if let Some(line) = line {
             format!("{word}{name}, line {line}")
         } else {
@@ -317,43 +277,46 @@ impl OpenFiles {
             && matches!(&self.selection, Selection::Symbol(selected, anchor) if selected == key && *anchor == target);
         let key = key.clone();
         let intent = Intent::Jump(*position, target);
-        Some(
-            base.id(id)
-                .debug_selector(|| format!("Symbol {}", symbol.text))
-                .role(Role::Button)
-                .aria_label(label)
-                .aria_selected(current)
-                .cursor_pointer()
-                .hover(|style| style.bg(colors.ghost_element_hover))
-                .when(current, |row| row.bg(colors.ghost_element_selected))
-                .when(selected, |row| {
-                    row.border_1().border_color(colors.border_focused)
-                })
-                .child(
-                    h_flex()
+        let row = base
+            .id(id)
+            .debug_selector(|| format!("Symbol {name}"))
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(current)
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.ghost_element_hover))
+            .when(current, |row| row.bg(colors.ghost_element_selected))
+            .when(selected, |row| {
+                row.border_1().border_color(colors.border_focused)
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .ml(rems_from_px(symbol.depth.min(6) as f32 * 8.))
+                    .w(rems_from_px(9_f32))
+                    .justify_center()
+                    .font_family("Lilex")
+                    .text_size(rems_from_px(14_f32))
+                    .text_color(color)
+                    .child(glyph),
+            )
+            .child(caption)
+            .when_some(line, |row, line| {
+                row.child(
+                    div()
                         .flex_none()
-                        .ml(rems_from_px(symbol.depth.min(6) as f32 * 8.))
-                        .w(rems_from_px(9_f32))
-                        .justify_center()
-                        .font_family("Lilex")
-                        .text_size(rems_from_px(14_f32))
-                        .text_color(color)
-                        .child(glyph),
+                        .debug_selector(|| format!("Symbol line {line}"))
+                        .text_color(if current {
+                            colors.text_accent
+                        } else {
+                            colors.text_muted
+                        })
+                        .text_size(rems_from_px(11_f32))
+                        .child(line.to_string()),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(caption))
-                .when_some(line, |row, line| {
-                    row.child(
-                        div()
-                            .text_color(colors.text_muted)
-                            .text_size(rems_from_px(11_f32))
-                            .child(line.to_string()),
-                    )
-                })
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.run(&key, intent, window, cx)),
-                )
-                .into_any_element(),
-        )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.run(&key, intent, window, cx)));
+        Some(wrapper.child(row).into_any_element())
     }
 
     fn all_files(&self, all: &AllFiles, cx: &Context<Self>) -> Div {

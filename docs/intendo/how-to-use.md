@@ -234,10 +234,17 @@ click one to go there. Below are the files that you pinned or haven't saved, and
 a list you can filter. **Project** is the folder, **Changes** is Git. If the column is closed, menu
 **View** → **Open Files** brings it back.
 
-Don't need the row of tabs? Set `"tab_bar": { "show": false }`, and **Open** lists every open file.
+Click the file name in the title to find a file, or the function name to find a symbol in this file.
+The arrows take you back to where you were. In a split, the title follows the pane you type in.
+Switching panes keeps the code and tabs in place.
 
-Click the function's name in the title to find another one in this file. The arrows take you back to
-where you were. If you split the editor, the title belongs to the half that you are typing in.
+Open **…** in the title for search, splits, **Selection** and **Editor controls**. The menu also
+offers preview or **Run code** when available. Use the arrow keys and Enter to choose an action.
+Escape returns you to the editor.
+
+Tabs show file icons by default. Choose **…** → **Hide tabs** to list every open file in **Open**.
+Each split keeps its path above the code so you can still tell the files apart. **Show tabs** brings
+the tabs back. Both choices are saved in `tab_bar.show`.
 
 ## Writing
 

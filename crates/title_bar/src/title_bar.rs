@@ -953,6 +953,18 @@ impl TitleBar {
             .anchor(gpui::Anchor::TopLeft)
     }
 
+    // INTENDO: The main checkout adds no information beside the project and branch.
+    fn worktree_button_label(
+        linked_name: Option<SharedString>,
+        creation: &workspace::ActiveWorktreeCreation,
+    ) -> Option<SharedString> {
+        match &creation.label {
+            Some(name) if creation.is_switch => Some(format!("Loading {name}…").into()),
+            Some(name) => Some(format!("Creating {name}…").into()),
+            None => linked_name,
+        }
+    }
+
     fn render_worktree_and_branch(
         &self,
         repository: Entity<project::git_store::Repository>,
@@ -1001,29 +1013,13 @@ impl TitleBar {
         let settings = TitleBarSettings::get_global(cx);
         let effective_repository = Some(repository);
 
-        let worktree_label: SharedString = linked_worktree_name.unwrap_or_else(|| "main".into());
-
-        let (creation_in_progress, is_switch) = self
-            .workspace
-            .upgrade()
-            .map(|ws| {
-                let creation = ws.read(cx).active_worktree_creation();
-                (creation.label.clone(), creation.is_switch)
-            })
-            .unwrap_or((None, false));
-        let is_creating = creation_in_progress.is_some();
-
-        let display_label: SharedString = if let Some(ref name) = creation_in_progress {
-            if is_switch {
-                format!("Loading {}…", name).into()
-            } else {
-                format!("Creating {}…", name).into()
-            }
-        } else {
-            worktree_label.clone()
-        };
-
-        let worktree_button = settings.show_worktree_name.then(|| {
+        // INTENDO: Keep the picker in the palette even when its button is absent.
+        let creation = workspace.read(cx).active_worktree_creation();
+        let is_creating = creation.label.is_some();
+        let display_label = Self::worktree_button_label(linked_worktree_name.clone(), creation)
+            .filter(|_| settings.show_worktree_name);
+        let worktree_button = display_label.map(|display_label| {
+            let worktree_label = linked_worktree_name.unwrap_or_else(|| "main".into());
             let project = self.project.clone();
             let workspace_handle = workspace.downgrade();
             PopoverMenu::new("worktree-picker-menu")
@@ -1404,6 +1400,28 @@ mod tests {
     };
     use platform_title_bar::SidebarWindowControls;
     use settings::{SidebarSide, TitleBarVisibility};
+
+    // INTENDO: A linked checkout can itself be named main.
+    #[test]
+    fn only_a_linked_or_pending_checkout_has_a_button() {
+        let mut creation = workspace::ActiveWorktreeCreation::default();
+        assert_eq!(TitleBar::worktree_button_label(None, &creation), None);
+        let linked = Some(SharedString::from("main"));
+        assert_eq!(
+            TitleBar::worktree_button_label(linked.clone(), &creation),
+            linked
+        );
+        creation.label = Some("topic".into());
+        assert_eq!(
+            TitleBar::worktree_button_label(None, &creation).as_deref(),
+            Some("Creating topic…")
+        );
+        creation.is_switch = true;
+        assert_eq!(
+            TitleBar::worktree_button_label(None, &creation).as_deref(),
+            Some("Loading topic…")
+        );
+    }
 
     #[gpui::test]
     async fn test_title_bar_visibility(cx: &mut TestAppContext) {

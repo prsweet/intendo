@@ -5,14 +5,18 @@ use std::{
 
 use editor::{Editor, EditorEvent, SelectionEffects, ToPoint as _, scroll::Autoscroll};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, Subscription, Task,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, SharedString,
+    Subscription, Task, WeakEntity, Window,
 };
 use language::{
-    Anchor, Buffer, BufferId, OutlineItem, ToOffset as _, language_settings::LanguageSettings,
+    Anchor, Buffer, BufferId, BufferSnapshot, OutlineItem, ToOffset as _,
+    language_settings::LanguageSettings,
 };
 use workspace::item::ItemHandle;
 
+use kinds::{Kind, classify};
+
+pub(crate) mod kinds;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +37,7 @@ pub(crate) struct Symbols {
 
 struct Answer {
     version: clock::Global,
-    rows: Vec<OutlineItem<Anchor>>,
+    rows: Vec<Symbol>,
     current: Option<usize>,
     caret_span: Range<usize>,
 }
@@ -41,9 +45,63 @@ struct Answer {
 pub(crate) enum Outline<'a> {
     Loading,
     Ready {
-        rows: &'a [OutlineItem<Anchor>],
+        rows: &'a [Symbol],
         current: Option<usize>,
     },
+}
+
+pub(crate) struct Symbol {
+    pub(crate) name: SharedString,
+    pub(crate) kind: Option<Kind>,
+    pub(crate) depth: usize,
+    pub(crate) range: Range<Anchor>,
+    pub(crate) selection_range: Range<Anchor>,
+}
+
+fn name(item: &OutlineItem<Anchor>) -> SharedString {
+    if let Some(first) = item.name_ranges.first()
+        && let Some(last) = item.name_ranges.last()
+        && let Some(name) = item.text.get(first.start..last.end)
+    {
+        return SharedString::new(name);
+    }
+    item.text.clone()
+}
+
+pub(crate) fn file_symbols(
+    snapshot: &BufferSnapshot,
+    items: Vec<OutlineItem<Anchor>>,
+) -> Vec<Symbol> {
+    let mut rows = Vec::with_capacity(items.len());
+    // Only kept ancestors indent a row. A nested type has fields of its own.
+    let mut parents = Vec::<(usize, Option<Kind>)>::new();
+    for item in items {
+        while parents
+            .last()
+            .is_some_and(|(depth, _)| *depth >= item.depth)
+        {
+            parents.pop();
+        }
+        let scope = parents.last().and_then(|(_, scope)| *scope);
+        let kind = classify(snapshot, &item, scope);
+        if scope == Some(Kind::Function) && kind == Some(Kind::Value) {
+            continue;
+        }
+        let depth = parents.len();
+        let scope = match kind {
+            Some(Kind::Function | Kind::Type) => kind,
+            _ => scope,
+        };
+        parents.push((item.depth, scope));
+        rows.push(Symbol {
+            name: name(&item),
+            kind,
+            depth,
+            range: item.range,
+            selection_range: item.selection_range,
+        });
+    }
+    rows
 }
 
 pub(crate) enum OutlineChanged {
@@ -200,7 +258,7 @@ impl Symbols {
                     this.due = None;
                     let editor = this.editor.upgrade()?;
                     let buffer = this.buffer(editor.read(cx), cx)?;
-                    let version = buffer.read(cx).version();
+                    let snapshot = buffer.read(cx).snapshot();
                     this.from_server = uses_server(buffer.read(cx), cx);
                     #[cfg(test)]
                     {
@@ -209,14 +267,18 @@ impl Symbols {
                     let rows = editor.update(cx, |editor, cx| {
                         editor.buffer_outline_items(this.buffer_id, cx)
                     });
-                    Some((version, rows))
+                    Some((snapshot, rows))
                 }) else {
                     return;
                 };
-                let Some((version, rows)) = request else {
+                let Some((snapshot, rows)) = request else {
                     continue;
                 };
                 let rows = rows.await;
+                let version = snapshot.version().clone();
+                let rows = cx
+                    .background_spawn(async move { file_symbols(&snapshot, rows) })
+                    .await;
                 let Some(this) = this.upgrade() else {
                     return;
                 };

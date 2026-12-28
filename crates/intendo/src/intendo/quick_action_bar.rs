@@ -163,9 +163,6 @@ impl Render for QuickActionBar {
             v_flex()
                 .child(
                     IconButton::new("toggle_code_actions_icon", IconName::BoltOutlined)
-                        // INTENDO: The title shows this bar as a menu, where the arrow keys
-                        // need every button to be a tab stop. The same holds for those below.
-                        .tab_index(0_isize)
                         .icon_size(IconSize::Small)
                         .style(ButtonStyle::Subtle)
                         .disabled(!has_available_code_actions)
@@ -191,14 +188,9 @@ impl Render for QuickActionBar {
                             let editor = editor.clone();
                             move |_, window, cx| {
                                 editor.update(cx, |editor, cx| {
-                                    // INTENDO: Returning focus closes the title menu, so anchor in the editor.
-                                    let deployed_from = editor
-                                        .is_focused(window)
-                                        .then_some(CodeActionSource::QuickActionBar);
-                                    editor.focus_handle(cx).focus(window, cx);
                                     editor.toggle_code_actions(
                                         &ToggleCodeActions {
-                                            deployed_from,
+                                            deployed_from: Some(CodeActionSource::QuickActionBar),
                                             quick_launch: false,
                                         },
                                         window,
@@ -241,7 +233,6 @@ impl Render for QuickActionBar {
             PopoverMenu::new("editor-selections-dropdown")
                 .trigger_with_tooltip(
                     IconButton::new("toggle_editor_selections_icon", IconName::CursorIBeam)
-                        .tab_index(0_isize)
                         .icon_size(IconSize::Small)
                         .style(ButtonStyle::Subtle)
                         .toggle_state(self.toggle_selections_handle.is_deployed()),
@@ -322,7 +313,6 @@ impl Render for QuickActionBar {
             PopoverMenu::new("editor-settings")
                 .trigger_with_tooltip(
                     IconButton::new("toggle_editor_settings_icon", IconName::Filter)
-                        .tab_index(0_isize)
                         .icon_size(IconSize::Small)
                         .toggle_state(self.toggle_settings_handle.is_deployed()),
                     Tooltip::text("Editor Controls"),
@@ -742,7 +732,6 @@ impl RenderOnce for QuickActionBarButton {
         let action = self.action.boxed_clone();
 
         IconButton::new(self.id.clone(), self.icon)
-            .tab_index(0_isize)
             .icon_size(IconSize::Small)
             .style(ButtonStyle::Subtle)
             .toggle_state(self.toggled)

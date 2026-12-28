@@ -1,13 +1,10 @@
 use std::{any::TypeId, collections::HashMap};
 
-use editor::EditorSettings;
-use gpui::{
-    AnyView, AnyWeakView, Entity, EntityId, Focusable, Global, Subscription, WeakEntity,
-    WeakFocusHandle,
-};
+use editor::{Editor, EditorSettings};
+use gpui::{Entity, EntityId, Focusable, Global, Subscription, WeakEntity, WeakFocusHandle};
 use intendo_modes::{Mode, TitleBarCenter};
 use settings::{Settings, SettingsStore};
-use ui::prelude::*;
+use ui::{ContextMenu, prelude::*};
 use workspace::{
     Event, MultiWorkspaceEvent, Pane, TabBarSettings, Toolbar, ToolbarItemView, Workspace,
     item::{ItemEvent, ItemHandle},
@@ -23,7 +20,9 @@ mod controls;
 struct TitleItems {
     host: TypeId,
     breadcrumbs: fn(&Toolbar) -> Option<EntityId>,
-    actions: fn(&Toolbar) -> Option<AnyView>,
+    quick_actions: fn(&Toolbar) -> Option<EntityId>,
+    file_actions: fn(&Entity<Editor>, ContextMenu, &mut App) -> ContextMenu,
+    extra_controls: fn(&Editor, ContextMenu, &App) -> ContextMenu,
 }
 
 impl Global for TitleItems {}
@@ -31,11 +30,19 @@ impl Global for TitleItems {}
 /// Only the application knows both the title type and the pane's quick actions.
 pub fn register_title<Title: Render, Path: ToolbarItemView, Actions: ToolbarItemView>(
     cx: &mut App,
+    file_actions: fn(&Entity<Editor>, ContextMenu, &mut App) -> ContextMenu,
+    extra_controls: fn(&Editor, ContextMenu, &App) -> ContextMenu,
 ) {
     cx.set_global(TitleItems {
         host: TypeId::of::<Title>(),
         breadcrumbs: |toolbar| toolbar.item_of_type::<Path>().map(|item| item.entity_id()),
-        actions: |toolbar| toolbar.item_of_type::<Actions>().map(AnyView::from),
+        quick_actions: |toolbar| {
+            toolbar
+                .item_of_type::<Actions>()
+                .map(|item| item.entity_id())
+        },
+        file_actions,
+        extra_controls,
     });
     cx.set_global(TitleBarCenter(|workspace, cx| {
         let panel = workspace.panel::<OpenFiles>(cx)?;
@@ -49,6 +56,7 @@ pub(crate) struct Location {
     workspace: WeakEntity<Workspace>,
     shared: HashMap<EntityId, WeakEntity<Symbols>>,
     active: Option<Active>,
+    panes: HashMap<WeakEntity<Pane>, Subscription>,
     space: Space,
     #[cfg(test)]
     pub(crate) draws: usize,
@@ -85,7 +93,7 @@ struct Active {
     name: SharedString,
     folder: Option<SharedString>,
     symbol: Option<SharedString>,
-    actions: Option<AnyWeakView>,
+    editor: Option<WeakEntity<Editor>>,
     history: Option<History>,
     symbols: Option<Entity<Symbols>>,
     _subscriptions: Vec<Subscription>,
@@ -126,18 +134,18 @@ impl Location {
                 &workspace,
                 window,
                 |this, workspace, event: &Event, window, cx| {
-                    if matches!(
-                        event,
-                        Event::ActiveItemChanged | Event::PaneRemoved | Event::PaneAdded(_)
-                    ) {
-                        let pane = workspace.read(cx).active_pane();
+                    if matches!(event, Event::PaneRemoved | Event::PaneAdded(_)) {
+                        this.refresh(window, cx);
+                    } else if matches!(event, Event::ActiveItemChanged)
+                        && let Some(active) = &this.active
+                    {
                         // ActiveItemChanged also fires on every breadcrumb and caret move.
-                        if let Some(active) = &this.active
-                            && (pane != &active.pane
-                                || active.item
-                                    != pane.read(cx).active_item().map(|item| item.item_id()))
+                        let pane = workspace.read(cx).active_pane();
+                        if pane != &active.pane
+                            || active.item != pane.read(cx).active_item().map(|item| item.item_id())
                         {
-                            this.refresh(window, cx);
+                            this.active = Some(this.bind(pane.clone(), window, cx));
+                            cx.notify();
                         }
                     }
                 },
@@ -179,6 +187,7 @@ impl Location {
             workspace: handle,
             shared: HashMap::new(),
             active: None,
+            panes: HashMap::new(),
             space: Space::File,
             #[cfg(test)]
             draws: 0,
@@ -237,41 +246,88 @@ impl Location {
             return;
         };
         let workspace = workspace.read(cx);
-        let pane = self
-            .mounted(workspace, cx)
-            .then(|| workspace.active_pane().clone());
+        let mounted = self.mounted(workspace, cx);
+        let panes = if mounted {
+            workspace.panes().to_vec()
+        } else {
+            Vec::new()
+        };
         let title = workspace.titlebar_item();
-        let previous = self.active.take();
-        if let Some(old) = previous.as_ref()
-            && let Some(old_pane) = old.pane.upgrade()
-            && Some(&old_pane) != pane.as_ref()
-        {
-            Self::place_controls(&old_pane, Vec::new(), None, old.history.as_ref(), cx);
+        let active = mounted.then(|| workspace.active_pane().clone());
+        self.panes.retain(|weak, _| {
+            if panes.iter().any(|pane| pane == weak) {
+                return true;
+            }
+            if let Some(pane) = weak.upgrade() {
+                Self::restore(&pane, cx);
+            }
+            false
+        });
+        for pane in panes {
+            self.panes.entry(pane.downgrade()).or_insert_with(|| {
+                pane.update(cx, |pane, cx| {
+                    pane.display_nav_history_buttons(None);
+                    cx.notify();
+                });
+                cx.subscribe(&pane, |this, pane, event: &workspace::pane::Event, cx| {
+                    if matches!(
+                        event,
+                        workspace::pane::Event::ActivateItem { .. }
+                            | workspace::pane::Event::RemovedItem { .. }
+                            | workspace::pane::Event::AddItem { .. }
+                    ) {
+                        this.place_controls(&pane, cx);
+                    }
+                })
+            });
         }
-        if let Some(pane) = pane {
-            let old_arrows = previous
-                .as_ref()
-                .filter(|old| old.pane == pane)
-                .and_then(|old| old.history.as_ref());
-            self.active = Some(self.bind(pane, old_arrows, window, cx));
+        for pane in self.panes.keys().filter_map(WeakEntity::upgrade) {
+            self.place_controls(&pane, cx);
         }
-        if previous.is_some() != self.active.is_some()
+        let was_mounted = self.active.is_some();
+        self.active = active.map(|pane| self.bind(pane, window, cx));
+        if was_mounted != mounted
             && let Some(title) = title
         {
             App::notify(cx, title.entity_id());
         }
-        if previous.is_some() || self.active.is_some() {
+        if was_mounted || mounted {
             cx.notify();
         }
     }
 
-    fn bind(
-        &mut self,
-        pane: Entity<Pane>,
-        old_arrows: Option<&History>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Active {
+    fn restore(pane: &Entity<Pane>, cx: &mut App) {
+        pane.update(cx, |pane, cx| {
+            pane.toolbar()
+                .update(cx, |toolbar, cx| toolbar.set_items_in_title(Vec::new(), cx));
+            pane.display_nav_history_buttons(Some(
+                TabBarSettings::get_global(cx).show_nav_history_buttons,
+            ));
+            cx.notify();
+        });
+    }
+
+    fn place_controls(&self, pane: &Entity<Pane>, cx: &mut App) {
+        let pane = pane.read(cx);
+        let toolbar = pane.toolbar().clone();
+        let mut moved = Vec::new();
+        if pane
+            .active_item()
+            .is_some_and(|item| ordinary_file(item.as_ref(), cx))
+        {
+            let items = cx.global::<TitleItems>();
+            // Without tabs the path is the only name on an inactive split.
+            if self.panes.len() == 1 || TabBarSettings::get_global(cx).show {
+                moved.extend((items.breadcrumbs)(toolbar.read(cx)));
+            }
+            if EditorSettings::get_global(cx).toolbar.quick_actions {
+                moved.extend((items.quick_actions)(toolbar.read(cx)));
+            }
+        }
+        toolbar.update(cx, |toolbar, cx| toolbar.set_items_in_title(moved, cx));
+    }
+
+    fn bind(&mut self, pane: Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) -> Active {
         let toolbar = pane.read(cx).toolbar().clone();
         let item = pane.read(cx).active_item();
         let history = (item.is_some()
@@ -312,25 +368,17 @@ impl Location {
                 .map_or_else(|| "Find a file".into(), |item| item.tab_content_text(0, cx)),
             folder: None,
             symbol: None,
-            actions: None,
+            editor: None,
             history,
             symbols: None,
             _subscriptions: Vec::new(),
         };
-        let mut moved = Vec::new();
         if let Some(item) = item.as_deref()
             && ordinary_file(item, cx)
         {
-            let items = cx.global::<TitleItems>();
             let settings = &EditorSettings::get_global(cx).toolbar;
-            if let Some(id) = (items.breadcrumbs)(toolbar.read(cx)) {
-                moved.push(id);
-            }
-            if settings.quick_actions
-                && let Some(view) = (items.actions)(toolbar.read(cx))
-            {
-                moved.push(view.entity_id());
-                active.actions = Some(view.downgrade());
+            if settings.quick_actions {
+                active.editor = item.downcast::<Editor>().map(|editor| editor.downgrade());
             }
             if settings.breadcrumbs {
                 active.folder = folder(item, self.space, cx);
@@ -356,30 +404,8 @@ impl Location {
                 }
             }
         }
-        Self::place_controls(&pane, moved, active.history.as_ref(), old_arrows, cx);
         active._subscriptions = subscriptions;
         active
-    }
-
-    fn place_controls(
-        pane: &Entity<Pane>,
-        moved: Vec<EntityId>,
-        history: Option<&History>,
-        old_arrows: Option<&History>,
-        cx: &mut App,
-    ) {
-        let toolbar = pane.read(cx).toolbar().clone();
-        toolbar.update(cx, |toolbar, cx| toolbar.set_items_in_title(moved, cx));
-        if old_arrows.is_some() != history.is_some() {
-            pane.update(cx, |pane, cx| {
-                pane.display_nav_history_buttons(
-                    history
-                        .is_none()
-                        .then(|| TabBarSettings::get_global(cx).show_nav_history_buttons),
-                );
-                cx.notify();
-            });
-        }
     }
 
     fn update_name(&mut self, cx: &mut Context<Self>) {
@@ -450,11 +476,5 @@ fn current(symbols: &Entity<Symbols>, cx: &App) -> Option<SharedString> {
     else {
         return None;
     };
-    let row = rows.get(index)?;
-    Some(
-        row.name_ranges
-            .first()
-            .and_then(|range| row.text.get(range.clone()))
-            .map_or_else(|| row.text.clone(), |name| name.to_owned().into()),
-    )
+    Some(rows.get(index)?.name.clone())
 }

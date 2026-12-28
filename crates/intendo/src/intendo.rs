@@ -1,5 +1,7 @@
 mod app_menus;
 pub mod edit_prediction_registry;
+// INTENDO: File-specific title entries use the application's preview and kernel actions.
+mod editor_actions;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
@@ -189,7 +191,11 @@ pub fn init(cx: &mut App) {
     // INTENDO: Give every workspace the Open action.
     intendo_editor_mode::init(cx);
     // INTENDO: Supply the actual pane controls and the title type without a dependency on the app.
-    intendo_editor_mode::register_title::<title_bar::TitleBar, Breadcrumbs, QuickActionBar>(cx);
+    intendo_editor_mode::register_title::<title_bar::TitleBar, Breadcrumbs, QuickActionBar>(
+        cx,
+        editor_actions::file_actions,
+        editor_actions::extra_controls,
+    );
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]

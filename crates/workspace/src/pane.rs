@@ -3708,7 +3708,24 @@ impl Pane {
         tab_count: usize,
         cx: &mut Context<Pane>,
     ) -> impl IntoElement {
+        // INTENDO: Splitting a pane narrows the row without activating the tab again.
+        let scroll = self.tab_bar_scroll_handle.clone();
+        let previous_width = scroll.bounds().size.width;
+        let pane = cx.weak_entity();
         h_flex()
+            .on_children_prepainted(move |_, window, cx| {
+                if scroll.bounds().size.width < previous_width {
+                    let pane = pane.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Some(pane) = pane.upgrade() {
+                            pane.update(cx, |pane, cx| {
+                                pane.update_active_tab(pane.active_item_index);
+                                cx.notify();
+                            });
+                        }
+                    });
+                }
+            })
             .id("unpinned tabs")
             .overflow_x_scroll()
             .w_full()

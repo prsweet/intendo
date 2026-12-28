@@ -4,14 +4,18 @@ use language::{Anchor, BufferSnapshot, Node, OutlineItem, ToOffset as _};
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Function,
     Type,
     Value,
     Heading,
 }
 
-pub(super) fn classify(snapshot: &BufferSnapshot, row: &OutlineItem<Anchor>) -> Option<Kind> {
+pub(super) fn classify(
+    snapshot: &BufferSnapshot,
+    row: &OutlineItem<Anchor>,
+    scope: Option<Kind>,
+) -> Option<Kind> {
     let offsets = |range: &std::ops::Range<Anchor>| {
         (range.start.is_valid(snapshot) && range.end.is_valid(snapshot))
             .then(|| range.start.to_offset(snapshot)..range.end.to_offset(snapshot))
@@ -34,7 +38,7 @@ pub(super) fn classify(snapshot: &BufferSnapshot, row: &OutlineItem<Anchor>) -> 
         if node.has_error() || node.is_missing() {
             return None;
         }
-        if let Some(kind) = declaration_kind(node) {
+        if let Some(kind) = declaration_kind(node, scope) {
             return Some(kind);
         }
         node = node.parent()?;
@@ -42,7 +46,22 @@ pub(super) fn classify(snapshot: &BufferSnapshot, row: &OutlineItem<Anchor>) -> 
     None
 }
 
-fn declaration_kind(node: Node<'_>) -> Option<Kind> {
+fn declaration_kind(node: Node<'_>, scope: Option<Kind>) -> Option<Kind> {
+    // The query can capture just the name, one per binding in a declaration.
+    let node = if matches!(
+        node.kind(),
+        "identifier" | "field_identifier" | "shorthand_property_identifier_pattern"
+    ) && let Some(parent) = node.parent()
+    {
+        match parent.kind() {
+            "declaration" | "field_declaration" | "array_pattern" | "object_pattern"
+            | "pair_pattern" | "assignment_pattern" | "rest_pattern" => return Some(Kind::Value),
+            "init_declarator" if parent.child_by_field_name("declarator") == Some(node) => parent,
+            _ => node,
+        }
+    } else {
+        node
+    };
     // A flat symbol can include the binding keyword. Multiple bindings are ambiguous.
     let node = if matches!(node.kind(), "lexical_declaration" | "variable_declaration")
         && let Some(binding) = node.named_child(0)
@@ -56,13 +75,31 @@ fn declaration_kind(node: Node<'_>) -> Option<Kind> {
         node
     };
     let name = node.kind();
-    if name == "declaration" || name == "field_declaration" || name.ends_with("_declarator") {
+    if matches!(name, "declaration" | "field_declaration") || name.ends_with("_declarator") {
         let mut declarator = node;
-        while let Some(child) = declarator.child_by_field_name("declarator") {
-            if child.kind() == "function_declarator" {
-                return Some(Kind::Function);
+        loop {
+            match declarator.kind() {
+                "init_declarator" => return Some(binding_kind(declarator)),
+                "function_declarator" => {
+                    // C++ can parse an object constructed inside a function as a prototype.
+                    if scope == Some(Kind::Function)
+                        && declarator
+                            .parent()
+                            .is_some_and(|parent| parent.kind() == "declaration")
+                    {
+                        return Some(Kind::Value);
+                    }
+                    return Some(Kind::Function);
+                }
+                _ => {}
             }
+            let Some(child) = declarator.child_by_field_name("declarator") else {
+                break;
+            };
             declarator = child;
+        }
+        if name == "declaration" && declarator != node {
+            return Some(Kind::Value);
         }
     }
 
@@ -81,22 +118,25 @@ fn declaration_kind(node: Node<'_>) -> Option<Kind> {
         "class" | "abstract_class" | "struct" | "enum" | "interface" | "trait" | "type"
         | "type_alias" | "associated_type" | "union" | "impl" | "object" => Some(Kind::Type),
         "const" | "constant" | "static" | "variable" | "var" | "field" | "public_field" => {
-            let mut value = node.child_by_field_name("value");
-            while let Some(expression) = value {
-                match expression.kind() {
-                    "arrow_function"
-                    | "function_expression"
-                    | "generator_function"
-                    | "function" => {
-                        return Some(Kind::Function);
-                    }
-                    "parenthesized_expression" => value = expression.named_child(0),
-                    _ => break,
-                }
-            }
-            Some(Kind::Value)
+            Some(binding_kind(node))
         }
         "heading" | "atx_heading" | "setext_heading" => Some(Kind::Heading),
         _ => None,
     }
+}
+
+fn binding_kind(node: Node<'_>) -> Kind {
+    let mut value = node.child_by_field_name("value");
+    while let Some(expression) = value {
+        match expression.kind() {
+            "arrow_function"
+            | "lambda_expression"
+            | "function_expression"
+            | "generator_function"
+            | "function" => return Kind::Function,
+            "parenthesized_expression" => value = expression.named_child(0),
+            _ => break,
+        }
+    }
+    Kind::Value
 }

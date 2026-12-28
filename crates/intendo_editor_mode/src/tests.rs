@@ -1,11 +1,12 @@
 use std::{path::Path, sync::Arc};
 
-use editor::{Editor, ToPoint as _};
+use editor::{Editor, SelectionEffects, ToPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
     Action, Entity, EventEmitter, FocusHandle, Focusable, Modifiers, TestAppContext,
     UpdateGlobal as _, VisualTestContext, point,
 };
+use language::Point;
 use project::Project;
 use settings::SettingsStore;
 use ui::prelude::*;
@@ -70,6 +71,29 @@ impl Panel for Tree {
 struct Folder {
     workspace: Entity<Workspace>,
     fs: Arc<FakeFs>,
+}
+
+pub(super) fn move_to(editor: &Entity<Editor>, point: Point, cx: &mut VisualTestContext) {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.change_selections(
+            SelectionEffects::no_scroll().nav_history(false),
+            window,
+            cx,
+            |selections| selections.select_ranges([point..point]),
+        );
+    });
+    cx.run_until_parked();
+}
+
+pub(super) fn bundled_language(language: &str) -> Arc<language::Language> {
+    let (_, grammar) = grammars::native_grammars()
+        .into_iter()
+        .find(|(name, _)| *name == language)
+        .unwrap();
+    let language = language::Language::new(grammars::load_config(language), Some(grammar))
+        .with_queries(grammars::load_queries(language))
+        .unwrap();
+    Arc::new(language)
 }
 
 async fn folder(cx: &mut TestAppContext) -> (Folder, &mut VisualTestContext) {

@@ -1,6 +1,3 @@
-use editor::SelectionEffects;
-use language::Point;
-
 use super::{
     title::{caret, settle},
     *,
@@ -120,7 +117,7 @@ async fn enter_follows_the_selected_symbol_when_another_is_inserted_above_it(
     });
     cx.run_until_parked();
     settle(cx);
-    assert!(cx.debug_bounds("Symbol fn added").is_some());
+    assert!(cx.debug_bounds("Symbol added").is_some());
     cx.simulate_keystrokes("enter");
     assert_eq!(caret(&editor, cx).row, 2);
 }
@@ -160,31 +157,110 @@ async fn returning_to_open_reveals_the_caret_until_the_keyboard_takes_over(
     cx.run_until_parked();
     let editor = folder.choose("long.rs", Choice::Open, cx).await;
     settle(cx);
-    let move_to = |row, cx: &mut VisualTestContext| {
-        editor.update_in(cx, |editor, window, cx| {
-            editor.change_selections(
-                SelectionEffects::no_scroll().nav_history(false),
-                window,
-                cx,
-                |selections| {
-                    let point = Point::new(row, 5);
-                    selections.select_ranges([point..point]);
-                },
-            );
-        });
-        cx.run_until_parked();
-    };
-    assert!(cx.debug_bounds("Symbol fn f0").is_some());
+    assert!(cx.debug_bounds("Symbol f0").is_some());
     click("Show Project", cx);
-    move_to(140, cx);
+    move_to(&editor, Point::new(140, 5), cx);
     assert!(cx.debug_bounds("Title symbol f140").is_some());
     click("Show Open", cx);
-    assert!(cx.debug_bounds("Symbol fn f140").is_some());
+    assert!(cx.debug_bounds("Symbol f140").is_some());
     cx.simulate_keystrokes("down");
-    move_to(125, cx);
+    move_to(&editor, Point::new(125, 5), cx);
     assert!(cx.debug_bounds("Title symbol f125").is_some());
-    assert!(cx.debug_bounds("Symbol fn f0").is_some());
-    assert!(cx.debug_bounds("Symbol fn f125").is_none());
+    assert!(cx.debug_bounds("Symbol f0").is_some());
+    assert!(cx.debug_bounds("Symbol f125").is_none());
     cx.simulate_keystrokes("enter");
     assert_eq!(caret(&editor, cx).row, 0);
+}
+
+#[gpui::test]
+async fn the_column_and_title_share_the_name_without_the_declaration(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .languages()
+            .add(language::markdown_lang());
+    });
+    let source = r#"impl EventEmitter<PanelEvent> for OpenFiles {}
+impl OpenFiles {
+    pub(super) fn rebuild(&self) {}
+}"#;
+    folder
+        .fs
+        .insert_file("/garden/panel.rs", source.as_bytes().to_vec())
+        .await;
+    folder
+        .fs
+        .insert_file("/garden/guide.md", b"### AI mode\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    folder.choose("panel.rs", Choice::Open, cx).await;
+    settle(cx);
+    assert!(
+        cx.debug_bounds("Symbol EventEmitter<PanelEvent> for OpenFiles")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("Title symbol EventEmitter<PanelEvent> for OpenFiles")
+            .is_some()
+    );
+    assert_eq!(
+        cx.debug_bounds("Symbol line 1").unwrap().right(),
+        cx.debug_bounds("Symbol line 3").unwrap().right()
+    );
+    click("Symbol rebuild", cx);
+    assert!(cx.debug_bounds("Title symbol rebuild").is_some());
+    folder.choose("guide.md", Choice::Open, cx).await;
+    settle(cx);
+    assert!(cx.debug_bounds("Symbol AI mode").is_some());
+    assert!(cx.debug_bounds("Title symbol AI mode").is_some());
+}
+
+#[gpui::test]
+async fn the_title_stays_on_the_function_at_a_local_variable(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder.workspace.read_with(cx, |workspace, cx| {
+        let project = workspace.project().read(cx);
+        project.languages().add(bundled_language("cpp"));
+        project.languages().add(bundled_language("typescript"));
+    });
+    for (path, source) in [
+        (
+            "solve.cpp",
+            r#"std::vector<std::array<int, 3>> edges;
+void solve() {
+    int nodes;
+    Dsu groups(nodes);
+    auto dfs = [&](int node) {};
+}"#,
+        ),
+        (
+            "solve.ts",
+            r#"const edges = [];
+function solve() {
+    const nodes = 1;
+    function dfs() {}
+}"#,
+        ),
+    ] {
+        folder
+            .fs
+            .insert_file(format!("/garden/{path}"), source.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+        let editor = folder.choose(path, Choice::Open, cx).await;
+        settle(cx);
+        assert!(cx.debug_bounds("Symbol edges").is_some(), "{path}");
+        click("Symbol edges", cx);
+        assert!(cx.debug_bounds("Title symbol edges").is_some(), "{path}");
+        move_to(&editor, Point::new(2, 10), cx);
+        assert!(cx.debug_bounds("Title symbol solve").is_some(), "{path}");
+        assert!(cx.debug_bounds("Symbol nodes").is_none(), "{path}");
+        assert!(cx.debug_bounds("Symbol groups").is_none(), "{path}");
+        click("Symbol dfs", cx);
+        assert!(cx.debug_bounds("Title symbol dfs").is_some(), "{path}");
+    }
 }

@@ -160,7 +160,7 @@ impl OpenFiles {
         cx.notify();
     }
 
-    pub(super) fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text("Filter by file or folder", window, cx);

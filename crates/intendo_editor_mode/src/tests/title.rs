@@ -4,8 +4,10 @@ use editor::{MultiBuffer, SelectionEffects};
 use gpui::{StyleRefinement, WeakEntity, size};
 use intendo_modes::{Mode, TitleBarCenter, set_mode};
 use language::{Capability, Point};
+use settings::Settings as _;
 use workspace::{
-    Pane, SaveIntent, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle,
+    Pane, SaveIntent, TabBarSettings, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
+    item::ItemHandle,
 };
 
 use super::*;
@@ -14,6 +16,7 @@ use crate::symbols::Symbols;
 struct Title {
     workspace: WeakEntity<Workspace>,
     side: Pixels,
+    after_menu: FocusHandle,
 }
 
 impl Render for Title {
@@ -24,7 +27,7 @@ impl Render for Title {
             .and_then(|workspace| (cx.global::<TitleBarCenter>().0)(workspace.read(cx), cx));
         h_flex()
             .w_full()
-            .h(px(35.))
+            .h(px(34.))
             .child(
                 div()
                     .flex_none()
@@ -37,14 +40,18 @@ impl Render for Title {
                     view.cached(StyleRefinement::default().flex_1().h_full().min_w_0())
                 }),
             )
-            .child(div().flex_none().w(self.side))
+            .child(
+                div()
+                    .id("after-menu")
+                    .track_focus(&self.after_menu)
+                    .tab_index(0)
+                    .flex_none()
+                    .w(self.side),
+            )
     }
 }
 
-#[derive(Default)]
-struct Control<const RIGHT: bool> {
-    pressed: Option<usize>,
-}
+struct Control<const RIGHT: bool>(&'static str);
 
 impl<const RIGHT: bool> EventEmitter<ToolbarItemEvent> for Control<RIGHT> {}
 
@@ -66,43 +73,66 @@ impl<const RIGHT: bool> ToolbarItemView for Control<RIGHT> {
 }
 
 impl<const RIGHT: bool> Render for Control<RIGHT> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .debug_selector(|| {
-                if RIGHT {
-                    "Quick actions".into()
-                } else {
-                    "Pane path".into()
-                }
-            })
-            .children([1, 2].map(|index| {
-                Button::new(("action", index), format!("Action {index}"))
-                    .tab_index(0_isize)
-                    .on_click(cx.listener(move |control, _, _, _| control.pressed = Some(index)))
-            }))
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| self.0.into()).child(self.0)
     }
 }
 
 impl Folder {
     pub(super) fn install_title(&self, cx: &mut VisualTestContext) {
         cx.simulate_resize(size(px(1400.), px(800.)));
-        cx.update(|_, cx| register_title::<Title, Control<false>, Control<true>>(cx));
-        self.install(cx);
-        let toolbar = self
-            .pane(cx)
-            .read_with(cx, |pane, _| pane.toolbar().clone());
-        toolbar.update_in(cx, |toolbar, window, cx| {
-            toolbar.add_item(cx.new(|_| Control::<false>::default()), window, cx);
-            toolbar.add_item(cx.new(|_| Control::<true>::default()), window, cx);
+        cx.update(|window, cx| {
+            register_title::<Title, Control<false>, Control<true>>(
+                cx,
+                |_, menu, _| menu,
+                |_, menu, _| menu,
+            );
+            cx.bind_keys([
+                gpui::KeyBinding::new("escape", menu::Cancel, Some("menu")),
+                gpui::KeyBinding::new("down", menu::SelectNext, Some("menu")),
+                gpui::KeyBinding::new("up", menu::SelectPrevious, Some("menu")),
+                gpui::KeyBinding::new("enter", menu::Confirm, Some("menu")),
+            ]);
+            let pane = self.workspace.read(cx).active_pane();
+            let toolbar = pane.read(cx).toolbar().clone();
+            toolbar.update(cx, |toolbar, cx| {
+                toolbar.add_item(cx.new(|_| Control::<false>("Pane path")), window, cx);
+                toolbar.add_item(cx.new(|_| Control::<true>("Quick actions")), window, cx);
+            });
+            window
+                .subscribe(
+                    &self.workspace,
+                    cx,
+                    |_, event: &workspace::Event, window, cx| {
+                        if let workspace::Event::PaneAdded(pane) = event {
+                            let toolbar = pane.read(cx).toolbar().clone();
+                            toolbar.update(cx, |toolbar, cx| {
+                                toolbar.add_item(
+                                    cx.new(|_| Control::<false>("Other path")),
+                                    window,
+                                    cx,
+                                );
+                                toolbar.add_item(
+                                    cx.new(|_| Control::<true>("Other actions")),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                )
+                .detach();
         });
+        self.install(cx);
         self.show_title(cx);
     }
 
     fn show_title(&self, cx: &mut VisualTestContext) {
         self.workspace.update_in(cx, |workspace, window, cx| {
-            let title = cx.new(|_| Title {
+            let title = cx.new(|cx| Title {
                 workspace: workspace.weak_handle(),
                 side: px(230.),
+                after_menu: cx.focus_handle(),
             });
             workspace.set_titlebar_item(title.into(), window, cx);
         });
@@ -148,26 +178,15 @@ async fn hiding_and_rebuilding_the_title_moves_controls_once(cx: &mut TestAppCon
     folder.choose("lib.rs", Choice::Open, cx).await;
     assert!(cx.debug_bounds("Title file lib.rs").is_some());
     folder.check_controls(cx);
+    let field = cx.debug_bounds("Title field").unwrap();
+    assert_eq!(field.size.height, px(24.));
+    assert_eq!(
+        field.center().y,
+        cx.debug_bounds("Empty title space").unwrap().center().y
+    );
     open_actions(cx);
-    assert!(cx.debug_bounds("Quick actions").is_some());
-    cx.simulate_keystrokes("left right right right enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    let pressed = folder.pane(cx).read_with(cx, |pane, cx| {
-        pane.toolbar()
-            .read(cx)
-            .item_of_type::<Control<true>>()
-            .unwrap()
-            .read(cx)
-            .pressed
-    });
-    assert_eq!(pressed, Some(2));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    folder.check_controls(cx);
-    open_actions(cx);
-    cx.simulate_keystrokes("right");
+    assert!(cx.debug_bounds("MENU_ITEM-Find a file").is_some());
+    assert!(cx.debug_bounds("Quick actions").is_none());
     click("Empty title space", cx);
     folder.check_controls(cx);
     folder
@@ -181,9 +200,13 @@ async fn hiding_and_rebuilding_the_title_moves_controls_once(cx: &mut TestAppCon
     folder.check_controls(cx);
 }
 
-/// A menu gets the keyboard two frames after it opened.
 fn open_actions(cx: &mut VisualTestContext) {
     click("Title actions", cx);
+    focus_menu(cx);
+}
+
+/// A menu gets the keyboard two frames after it opened.
+fn focus_menu(cx: &mut VisualTestContext) {
     for _ in 0..2 {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
@@ -212,7 +235,7 @@ async fn one_outline_survives_closing_open_and_moving_inside_a_function(cx: &mut
     folder.install_title(cx);
     let created = observe_outlines(cx);
     let editor = folder.choose("lib.rs", Choice::Open, cx).await;
-    assert!(cx.debug_bounds("Symbol fn one").is_some());
+    assert!(cx.debug_bounds("Symbol one").is_some());
     assert!(cx.debug_bounds("Title symbol one").is_some());
     settle(cx);
     let draws = folder.draws(cx);
@@ -224,10 +247,10 @@ async fn one_outline_survives_closing_open_and_moving_inside_a_function(cx: &mut
     move_caret(&editor, 6, cx);
     settle(cx);
     assert!(cx.debug_bounds("Title symbol one").is_some());
-    assert!(cx.debug_bounds("Symbol fn one").is_none());
+    assert!(cx.debug_bounds("Symbol one").is_none());
     click("Show Open", cx);
     settle(cx);
-    assert!(cx.debug_bounds("Symbol fn one").is_some());
+    assert!(cx.debug_bounds("Symbol one").is_some());
     assert_eq!(created.borrow().len(), 1);
     let symbols = created.borrow().first().unwrap().upgrade().unwrap();
     assert_eq!(symbols.read_with(cx, |symbols, _| symbols.requests), 1);
@@ -245,13 +268,13 @@ async fn the_title_alone_supplies_the_outline_when_open_appears_later(cx: &mut T
     folder.install_title(cx);
     let created = observe_outlines(cx);
     folder.choose("lib.rs", Choice::Open, cx).await;
-    assert!(cx.debug_bounds("Symbol fn one").is_none());
+    assert!(cx.debug_bounds("Symbol one").is_none());
     assert!(cx.debug_bounds("Title symbol one").is_some());
     settle(cx);
     cx.dispatch_action(ShowOpenFiles);
     cx.run_until_parked();
     settle(cx);
-    assert!(cx.debug_bounds("Symbol fn one").is_some());
+    assert!(cx.debug_bounds("Symbol one").is_some());
     assert_eq!(created.borrow().len(), 1);
     let symbols = created.borrow().first().unwrap().upgrade().unwrap();
     assert_eq!(symbols.read_with(cx, |symbols, _| symbols.requests), 1);
@@ -316,7 +339,7 @@ async fn back_after_a_symbol_jump_follows_the_focused_pane(cx: &mut TestAppConte
     folder.install_title(cx);
     let editor = folder.choose("lib.rs", Choice::Open, cx).await;
     let left = folder.pane(cx);
-    click("Symbol fn two", cx);
+    click("Symbol two", cx);
     assert_eq!(caret(&editor, cx), Point::new(1, 3));
     assert!(cx.debug_bounds("Title symbol two").is_some());
     folder
@@ -331,15 +354,15 @@ async fn back_after_a_symbol_jump_follows_the_focused_pane(cx: &mut TestAppConte
     let right = folder.pane(cx);
     assert_ne!(right, left);
     assert!(cx.debug_bounds("Title file main.rs").is_some());
-    assert!(left.read_with(cx, |pane, _| pane.shows_nav_history_buttons()));
-    click("Symbol fn two", cx);
+    assert!(!left.read_with(cx, |pane, _| pane.shows_nav_history_buttons()));
+    click("Symbol two", cx);
     assert!(right.read_with(cx, |pane, _| pane.can_navigate_backward()));
     let back = cx.debug_bounds("Title Back").unwrap().center();
     cx.simulate_mouse_down(back, gpui::MouseButton::Left, Modifiers::none());
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("Title file lib.rs").is_some());
-    assert!(right.read_with(cx, |pane, _| pane.shows_nav_history_buttons()));
+    assert!(!right.read_with(cx, |pane, _| pane.shows_nav_history_buttons()));
     cx.simulate_mouse_up(back, gpui::MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(caret(&editor, cx), Point::new(1, 3));
@@ -488,10 +511,21 @@ impl Panel for Agents {
 }
 
 #[gpui::test]
-async fn ai_returns_the_path_and_arrows_to_the_pane(cx: &mut TestAppContext) {
+async fn ai_returns_the_path_and_arrows_to_both_panes(cx: &mut TestAppContext) {
     let (folder, cx) = folder(cx).await;
     folder.install_title(cx);
     folder.choose("lib.rs", Choice::Open, cx).await;
+    let first = folder.pane(cx);
+    folder
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.split_and_clone(first.clone(), SplitDirection::Right, window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let second = folder.pane(cx);
+    assert_ne!(first, second);
     folder.workspace.update_in(cx, |workspace, window, cx| {
         let agents = cx.new(|cx| Agents(cx.focus_handle()));
         workspace.add_panel(agents, window, cx);
@@ -506,6 +540,12 @@ async fn ai_returns_the_path_and_arrows_to_the_pane(cx: &mut TestAppContext) {
             mode == Mode::Editor
         );
         folder.check_controls(cx);
+        assert_eq!(cx.debug_bounds("Other path").is_some(), mode == Mode::Ai);
+        assert_eq!(cx.debug_bounds("Other actions").is_some(), mode == Mode::Ai);
+        assert_eq!(
+            first.read_with(cx, |pane, _| pane.shows_nav_history_buttons()),
+            mode == Mode::Ai
+        );
     }
 }
 
@@ -572,4 +612,200 @@ async fn an_image_and_a_diff_keep_their_toolbar(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("Title actions").is_none());
     assert!(cx.debug_bounds("Pane path").is_some());
     assert!(cx.debug_bounds("Quick actions").is_some());
+}
+
+#[gpui::test]
+async fn the_keyboard_opens_editor_actions_and_escape_returns_to_text(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    let editor = folder.choose("lib.rs", Choice::Open, cx).await;
+    let after = folder.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .titlebar_item()
+            .unwrap()
+            .downcast::<Title>()
+            .ok()
+            .unwrap()
+            .read(cx)
+            .after_menu
+            .clone()
+    });
+    cx.update(|window, cx| {
+        window.focus(&after, cx);
+        window.focus_prev(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    focus_menu(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Find a file").is_some());
+    cx.simulate_keystrokes("down escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("MENU_ITEM-Find a file").is_none());
+    cx.update(|window, cx| assert!(editor.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+async fn editor_controls_reach_the_editor_after_the_submenu_takes_focus(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    let editor = folder.choose("lib.rs", Choice::Open, cx).await;
+    let before = editor.read_with(cx, |editor, cx| editor.line_numbers_enabled(cx));
+    open_actions(cx);
+    cx.dispatch_action(menu::SelectLast);
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("MENU_ITEM-Line numbers").is_some());
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_ne!(
+        editor.read_with(cx, |editor, cx| editor.line_numbers_enabled(cx)),
+        before
+    );
+    cx.update(|window, cx| assert!(editor.focus_handle(cx).is_focused(window)));
+}
+
+#[gpui::test]
+async fn the_menu_switches_tabs_and_opens_the_full_list_from_project(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder.choose("lib.rs", Choice::Open, cx).await;
+    folder.choose("apple.rs", Choice::Open, cx).await;
+    for (entry, visible) in [
+        ("MENU_ITEM-Hide tabs", false),
+        ("MENU_ITEM-Show tabs", true),
+    ] {
+        open_actions(cx);
+        click(entry, cx);
+        cx.update(|_, cx| assert_eq!(TabBarSettings::get_global(cx).show, visible));
+        assert_eq!(cx.debug_bounds("TAB-1").is_some(), visible);
+    }
+    click("Show Project", cx);
+    open_actions(cx);
+    click("MENU_ITEM-All open files", cx);
+    assert_eq!(folder.visible(cx), Some("OpenFiles"));
+    assert!(cx.debug_bounds("All open files").is_none());
+    assert!(cx.debug_bounds("File lib.rs").is_some());
+    assert!(cx.debug_bounds("File apple.rs").is_some());
+}
+
+#[gpui::test]
+async fn switching_focus_keeps_both_editors_and_their_tabs_in_place(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder.choose("apple.rs", Choice::Open, cx).await;
+    let first = folder.choose("lib.rs", Choice::Open, cx).await;
+    let left = folder.pane(cx);
+    folder
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.split_and_clone(left.clone(), SplitDirection::Right, window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let second = folder.active(cx);
+    let right = folder.pane(cx);
+    let layout = |cx: &mut VisualTestContext| {
+        assert!(cx.debug_bounds("Pane path").is_none());
+        assert!(cx.debug_bounds("Other path").is_none());
+        (
+            first.read_with(cx, |editor, _| *editor.last_bounds().unwrap()),
+            second.read_with(cx, |editor, _| *editor.last_bounds().unwrap()),
+            cx.debug_bounds("TAB-0").unwrap(),
+            cx.debug_bounds("TAB-1").unwrap(),
+        )
+    };
+    let before = layout(cx);
+    cx.update(|window, cx| window.focus(&first.focus_handle(cx), cx));
+    cx.run_until_parked();
+    assert_eq!(folder.pane(cx), left);
+    assert_eq!(layout(cx), before);
+
+    let selected = folder.choose("red/main.rs", Choice::Open, cx).await;
+    open_actions(cx);
+    click("MENU_ITEM-Split right", cx);
+    let new_pane = folder.pane(cx);
+    assert_ne!(new_pane, left);
+    assert_ne!(new_pane, right);
+    assert_eq!(
+        folder
+            .workspace
+            .read_with(cx, |workspace, _| workspace.panes().len()),
+        3
+    );
+    assert!(cx.debug_bounds("Title file main.rs").is_some());
+    assert_eq!(
+        folder
+            .active(cx)
+            .read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton()),
+        selected.read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton())
+    );
+}
+
+#[gpui::test]
+async fn a_background_split_keeps_search_controls_and_restores_file_paths_without_tabs(
+    cx: &mut TestAppContext,
+) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    let editor = folder.choose("lib.rs", Choice::Open, cx).await;
+    let left = folder.pane(cx);
+    let right = folder.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.split_pane(left.clone(), SplitDirection::Right, window, cx);
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton().unwrap();
+        let project = workspace.project().clone();
+        let file =
+            cx.new(|cx| Editor::for_buffer(buffer.clone(), Some(project.clone()), window, cx));
+        let results = cx.new(|cx| {
+            let mut results = MultiBuffer::new(Capability::ReadOnly);
+            results.set_excerpts_for_buffer(buffer, [Point::zero()..Point::new(1, 0)], 0, cx);
+            results.set_title("Search results".into(), cx);
+            results
+        });
+        let search = cx.new(|cx| Editor::for_multibuffer(results, Some(project), window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(file), false, false, None, window, cx);
+            pane.add_item(Box::new(search), false, false, None, window, cx);
+        });
+        window.focus(&editor.focus_handle(cx), cx);
+        pane
+    });
+    cx.run_until_parked();
+    assert_eq!(folder.pane(cx), left);
+    assert!(!right.read_with(cx, |pane, _| pane.shows_nav_history_buttons()));
+    assert!(cx.debug_bounds("Other path").is_some());
+    assert!(cx.debug_bounds("Other actions").is_some());
+    right.update_in(cx, |pane, window, cx| {
+        pane.activate_item(0, false, false, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(folder.pane(cx), left);
+    assert!(cx.debug_bounds("Other path").is_none());
+    assert!(cx.debug_bounds("Other actions").is_none());
+    hide_tabs(cx);
+    assert!(cx.debug_bounds("Pane path").is_some());
+    assert!(cx.debug_bounds("Other path").is_some());
+    folder.workspace.update_in(cx, Workspace::join_all_panes);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Pane path").is_none());
+}
+
+#[gpui::test]
+async fn shrinking_the_window_reveals_the_whole_active_tab(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    for name in ["red/main.rs", "blue/main.rs", "lib.rs", "apple.rs"] {
+        folder.choose(name, Choice::Open, cx).await;
+    }
+    cx.simulate_resize(size(px(650.), px(800.)));
+    cx.run_until_parked();
+    let tab = cx.debug_bounds("TAB-3").unwrap();
+    let editor = folder
+        .active(cx)
+        .read_with(cx, |editor, _| *editor.last_bounds().unwrap());
+    assert!(tab.left() >= editor.left());
+    assert!(tab.right() <= cx.debug_bounds("ICON-Plus").unwrap().left());
 }

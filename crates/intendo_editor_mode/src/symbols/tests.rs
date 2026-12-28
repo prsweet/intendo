@@ -10,6 +10,7 @@ use settings::{DocumentSymbols, SettingsStore};
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use super::*;
+use crate::tests::move_to;
 
 async fn project(source: &str, cx: &mut TestAppContext) -> Entity<Project> {
     cx.update(|cx| {
@@ -69,24 +70,10 @@ fn outline(symbols: &Entity<Symbols>, cx: &VisualTestContext) -> (Vec<String>, O
             panic!("still loading")
         };
         (
-            rows.iter().map(|row| row.text.to_string()).collect(),
+            rows.iter().map(|row| row.name.to_string()).collect(),
             current,
         )
     })
-}
-
-fn move_to(editor: &Entity<Editor>, point: Point, cx: &mut VisualTestContext) {
-    editor.update_in(cx, |editor, window, cx| {
-        editor.change_selections(
-            SelectionEffects::no_scroll().nav_history(false),
-            window,
-            cx,
-            |selections| {
-                selections.select_ranges([point..point]);
-            },
-        );
-    });
-    cx.run_until_parked();
 }
 
 fn caret(editor: &Entity<Editor>, cx: &VisualTestContext) -> Point {
@@ -126,7 +113,7 @@ async fn a_burst_in_twenty_thousand_lines_costs_one_request_after_the_pause(
     }
     advance(SETTLE, cx);
     assert_eq!(requests(&symbols, cx), 2);
-    assert_eq!(outline(&symbols, cx).0[0], "fn f0xxxxxxxxxxxx");
+    assert_eq!(outline(&symbols, cx).0[0], "f0xxxxxxxxxxxx");
     move_to(&editor, Point::new(19_999, 0), cx);
     assert_eq!(outline(&symbols, cx).1, Some(1_999));
     advance(SETTLE * 2, cx);
@@ -215,7 +202,7 @@ async fn a_deleted_target_cannot_jump_to_its_former_neighbour(cx: &mut TestAppCo
     jump(&symbols, 1, cx);
     assert_eq!(caret(&editor, cx), before);
     advance(SETTLE * 2, cx);
-    assert_eq!(outline(&symbols, cx).0, ["fn one", "fn three"]);
+    assert_eq!(outline(&symbols, cx).0, ["one", "three"]);
     assert_eq!(requests(&symbols, cx), 2);
 }
 
@@ -236,7 +223,7 @@ async fn an_edit_from_another_view_refreshes_an_empty_outline(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(requests(&symbols, cx), 1);
     advance(SETTLE * 2, cx);
-    assert_eq!(outline(&symbols, cx).0, ["fn external"]);
+    assert_eq!(outline(&symbols, cx).0, ["external"]);
     assert_eq!(requests(&symbols, cx), 2);
 }
 
@@ -255,7 +242,7 @@ async fn collapsing_cancels_pending_work_and_reopening_reads_the_new_version(
     advance(SETTLE * 2, cx);
     assert!(weak.upgrade().is_none());
     let symbols = expand(&editor, cx);
-    assert_eq!(outline(&symbols, cx).0, ["fn added", "fn one"]);
+    assert_eq!(outline(&symbols, cx).0, ["added", "one"]);
     assert_eq!(requests(&symbols, cx), 1);
 
     cx.update(|window, cx| {
@@ -328,18 +315,18 @@ async fn a_delayed_server_reply_cannot_replace_a_newer_revision(cx: &mut TestApp
             }
         });
     let symbols = expand(&editor, cx);
-    assert_eq!(outline(&symbols, cx).0, ["fn tree"]);
+    assert_eq!(outline(&symbols, cx).0, ["tree"]);
     document_symbols(DocumentSymbols::On, cx);
     advance(SETTLE * 2, cx);
     assert_eq!(pending.try_recv().unwrap(), Some(()));
     assert_eq!(requests(&symbols, cx), 2);
-    assert_eq!(outline(&symbols, cx).0, ["fn tree"]);
+    assert_eq!(outline(&symbols, cx).0, ["tree"]);
 
     move_to(&editor, Point::new(0, 12), cx);
     editor.update_in(cx, |editor, window, cx| editor.insert(" ", window, cx));
     release.send(()).ok();
     cx.run_until_parked();
-    assert_eq!(outline(&symbols, cx).0, ["fn tree"]);
+    assert_eq!(outline(&symbols, cx).0, ["tree"]);
     advance(SETTLE * 2, cx);
     assert_eq!(outline(&symbols, cx).0, ["fresh"]);
     for column in 1..8 {
@@ -349,6 +336,6 @@ async fn a_delayed_server_reply_cannot_replace_a_newer_revision(cx: &mut TestApp
     assert_eq!(requests(&symbols, cx), 3);
     document_symbols(DocumentSymbols::Off, cx);
     advance(SETTLE * 2, cx);
-    assert_eq!(outline(&symbols, cx).0, ["fn tree"]);
+    assert_eq!(outline(&symbols, cx).0, ["tree"]);
     assert_eq!(requests(&symbols, cx), 4);
 }

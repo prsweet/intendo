@@ -21,10 +21,11 @@ use crate::{
     symbols::{Outline, OutlineChanged, Symbols},
 };
 
-mod kinds;
 mod navigation;
 mod rows;
 mod shelf;
+#[cfg(test)]
+mod tests;
 use navigation::Selection;
 use shelf::{Row, Shelf};
 
@@ -44,8 +45,6 @@ pub(crate) struct OpenFiles {
     panes: Vec<Subscription>,
     first_choice: bool,
     visible: bool,
-    #[cfg(test)]
-    kind_lookups: usize,
     #[cfg(test)]
     orderings: usize,
 }
@@ -159,8 +158,6 @@ impl OpenFiles {
             panes: Vec::new(),
             first_choice,
             visible: false,
-            #[cfg(test)]
-            kind_lookups: 0,
             #[cfg(test)]
             orderings: 0,
         };

@@ -1,12 +1,18 @@
+use editor::{Editor, SoftWrap, actions};
 use gpui::{
-    Anchor, AnyView, AnyWeakView, DismissEvent, EntityId, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseButton, Role, WeakEntity,
+    Anchor, DismissEvent, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton, Role,
+    WeakEntity,
 };
-use intendo_actions::outline::ToggleOutline;
-use ui::{KeyBinding, PopoverMenu, Tooltip, prelude::*};
-use workspace::{Pane, ToggleFileFinder, Workspace, pane};
+use intendo_actions::{OpenSettings, buffer_search, command_palette, outline::ToggleOutline};
+use project::project_settings::DiagnosticSeverity;
+use settings::{Settings, update_settings_file};
+use ui::{ContextMenu, KeyBinding, PopoverMenu, Tooltip, prelude::*};
+use workspace::{
+    DeploySearch, Pane, TabBarSettings, ToggleAllDocks, ToggleFileFinder, Workspace, pane,
+};
 
-use super::{Active, Location, Space};
+use super::{Active, Location, Space, TitleItems};
+use crate::open_files::OpenFiles;
 
 #[derive(Clone)]
 struct Target {
@@ -105,7 +111,7 @@ impl Render for Location {
         }
         let pane_id = target.pane.entity_id();
         let item_id = target.item.unwrap_or(pane_id);
-        let actions = active.actions.as_ref().and_then(AnyWeakView::upgrade);
+        let editor = active.editor.clone();
         let middle = middle
             .id(("title-item", item_id))
             .child(
@@ -115,7 +121,7 @@ impl Render for Location {
                     .justify_center()
                     .child(active.field(&target, focus, self.space, window, cx)),
             )
-            .when_some(actions, |bar, actions| {
+            .when_some(editor, |bar, editor| {
                 bar.child(
                     div()
                         .debug_selector(|| "Title actions".into())
@@ -130,8 +136,10 @@ impl Render for Location {
                                     Tooltip::text("Editor actions"),
                                 )
                                 .menu(move |window, cx| {
-                                    target.resolve(cx)?;
-                                    Some(cx.new(|cx| Actions::new(actions.clone(), window, cx)))
+                                    let focus = target.resolve(cx)?;
+                                    let editor = editor.upgrade()?;
+                                    let workspace = target.workspace.upgrade()?;
+                                    Some(editor_menu(&editor, workspace, focus, window, cx))
                                 }),
                         ),
                 )
@@ -236,7 +244,8 @@ impl Active {
             .w_full()
             .max_w(px(560.))
             .min_w_0()
-            .h(px(29.))
+            .h(px(24.))
+            .debug_selector(|| "Title field".into())
             .px_2()
             .rounded_md()
             .bg(colors.editor_background)
@@ -292,65 +301,180 @@ impl Active {
     }
 }
 
-struct Actions {
+fn editor_menu(
+    editor: &Entity<Editor>,
+    workspace: Entity<Workspace>,
     focus: FocusHandle,
-    bar: AnyView,
-}
-
-impl Actions {
-    fn new(bar: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
-        cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(DismissEvent))
-            .detach();
-        Self { focus, bar }
-    }
-}
-
-impl Focusable for Actions {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl EventEmitter<DismissEvent> for Actions {}
-
-impl Render for Actions {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A nested popover lies outside the bar. Its hitbox shields this listener too.
-        let viewport = window.viewport_size();
-        let outside = gpui::anchored().position(Default::default()).child(
-            div().w(viewport.width).h(viewport.height).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(DismissEvent)),
-            ),
-        );
-        let controls = h_flex()
-            .occlude()
-            .id("title-quick-actions")
-            .track_focus(&self.focus)
-            .tab_group()
-            .elevation_2(cx)
-            .p_1()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let previous = window.focused(cx);
-                match event.keystroke.key.as_str() {
-                    "escape" => cx.emit(DismissEvent),
-                    "left" => window.focus_prev(cx),
-                    "right" => window.focus_next(cx),
-                    _ => return,
-                }
-                if !this.focus.contains_focused(window, cx)
-                    && let Some(previous) = previous
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let show_tabs = TabBarSettings::get_global(cx).show;
+    let fs = workspace.read(cx).app_state().fs.clone();
+    let workspace = workspace.downgrade();
+    let file_actions = cx.global::<TitleItems>().file_actions;
+    let menu = ContextMenu::build(window, cx, |menu, _, cx| {
+        let for_selection = editor.downgrade();
+        let for_controls = editor.downgrade();
+        let menu = menu
+            .context(focus.clone())
+            .action("Find a file", Box::new(ToggleFileFinder::default()))
+            .action("Search this file", Box::new(buffer_search::Deploy::find()))
+            .action("Search the project", Box::new(DeploySearch::default()))
+            .action("Find a symbol", Box::new(ToggleOutline))
+            .action("Go to line", Box::new(actions::ToggleGoToLine))
+            .action("All commands", Box::new(command_palette::Toggle))
+            .separator()
+            .entry("All open files", None, move |window, cx| {
+                if let Some(workspace) = workspace.upgrade()
+                    && let Some(panel) = workspace.update(cx, |workspace, cx| {
+                        workspace.focus_panel::<OpenFiles>(window, cx)
+                    })
                 {
-                    window.focus(&previous, cx);
+                    panel.update(cx, |panel, cx| panel.show_all(window, cx));
                 }
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            .child(self.bar.clone());
-        div().child(outside).child(controls)
-    }
+            })
+            .entry(
+                if show_tabs { "Hide tabs" } else { "Show tabs" },
+                None,
+                move |_, cx| {
+                    update_settings_file(fs.clone(), cx, move |settings, _| {
+                        settings.tab_bar.get_or_insert_default().show = Some(!show_tabs);
+                    });
+                },
+            )
+            .action("Split right", Box::new(pane::SplitRight::default()))
+            .action("Split down", Box::new(pane::SplitDown::default()))
+            .action("Hide panels", Box::new(ToggleAllDocks))
+            .separator()
+            .when(editor.read(cx).selection_menu_enabled(cx), |menu| {
+                menu.submenu("Selection", move |menu, _, cx| {
+                    let Some(editor) = for_selection.upgrade() else {
+                        return menu;
+                    };
+                    selection_menu(editor.read(cx), menu, cx)
+                })
+            })
+            .submenu("Editor controls", move |menu, _, cx| {
+                let Some(editor) = for_controls.upgrade() else {
+                    return menu;
+                };
+                editor.update(cx, |editor, cx| editor_controls(editor, menu, cx))
+            });
+        file_actions(editor, menu, cx)
+            .separator()
+            .action("Settings", Box::new(OpenSettings))
+    });
+    // A keyboard-opened popover would otherwise return to the ellipsis on Escape.
+    window
+        .subscribe(&menu, cx, move |menu, _: &DismissEvent, window, cx| {
+            if menu.focus_handle(cx).contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+        })
+        .detach();
+    menu
+}
+
+fn selection_menu(editor: &Editor, menu: ContextMenu, cx: &App) -> ContextMenu {
+    let changes = editor.buffer().read(cx).snapshot(cx).has_diff_hunks();
+    menu.context(editor.focus_handle(cx))
+        .action("Select all", Box::new(actions::SelectAll))
+        .action(
+            "Select next occurrence",
+            Box::new(actions::SelectNext {
+                replace_newest: false,
+            }),
+        )
+        .action(
+            "Expand selection",
+            Box::new(actions::SelectLargerSyntaxNode),
+        )
+        .action(
+            "Shrink selection",
+            Box::new(actions::SelectSmallerSyntaxNode),
+        )
+        .action(
+            "Add cursor above",
+            Box::new(actions::AddSelectionAbove {
+                skip_soft_wrap: true,
+            }),
+        )
+        .action(
+            "Add cursor below",
+            Box::new(actions::AddSelectionBelow {
+                skip_soft_wrap: true,
+            }),
+        )
+        .separator()
+        .action("Next problem", Box::new(actions::GoToDiagnostic::default()))
+        .action(
+            "Previous problem",
+            Box::new(actions::GoToPreviousDiagnostic::default()),
+        )
+        .separator()
+        .action_disabled_when(!changes, "Next change", Box::new(actions::GoToHunk))
+        .action_disabled_when(
+            !changes,
+            "Previous change",
+            Box::new(actions::GoToPreviousHunk),
+        )
+        .separator()
+        .action("Move line up", Box::new(actions::MoveLineUp))
+        .action("Move line down", Box::new(actions::MoveLineDown))
+        .action("Duplicate selection", Box::new(actions::DuplicateLineDown))
+}
+
+fn editor_controls(editor: &Editor, menu: ContextMenu, cx: &mut App) -> ContextMenu {
+    let wrap = editor.soft_wrap_mode(cx);
+    let menu = menu
+        .context(editor.focus_handle(cx))
+        .when(wrap != SoftWrap::GitDiff, |menu| {
+            menu.action_checked(
+                "Wrap lines",
+                Box::new(actions::ToggleSoftWrap),
+                wrap != SoftWrap::None,
+            )
+        })
+        .action_checked(
+            "Line numbers",
+            Box::new(actions::ToggleLineNumbers),
+            editor.line_numbers_enabled(cx),
+        )
+        .when(editor.supports_minimap(cx), |menu| {
+            menu.action_checked(
+                "Minimap",
+                Box::new(actions::ToggleMinimap),
+                editor.minimap().is_some(),
+            )
+        })
+        .when(editor.supports_inlay_hints(cx), |menu| {
+            menu.action_checked(
+                "Inlay hints",
+                Box::new(actions::ToggleInlayHints),
+                editor.inlay_hints_enabled(),
+            )
+        })
+        .when(editor.supports_code_lens(cx), |menu| {
+            menu.action_checked(
+                "Code lens",
+                Box::new(actions::ToggleCodeLens),
+                editor.code_lens_enabled(),
+            )
+        })
+        .when(editor.supports_semantic_tokens(cx), |menu| {
+            menu.action_checked(
+                "Semantic highlights",
+                Box::new(actions::ToggleSemanticHighlights),
+                editor.semantic_highlights_enabled(),
+            )
+        })
+        .when(editor.lsp_data_enabled(), |menu| {
+            menu.action_checked(
+                "Diagnostics",
+                Box::new(actions::ToggleDiagnostics),
+                editor.diagnostics_enabled()
+                    && editor.diagnostics_max_severity != DiagnosticSeverity::Off,
+            )
+        });
+    (cx.global::<TitleItems>().extra_controls)(editor, menu, cx)
 }
