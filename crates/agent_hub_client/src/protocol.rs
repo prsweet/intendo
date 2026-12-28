@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::*;
 
 /// Raised when an older client or hub would misread a newer one.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// Who may make a call. The hub asks this before anything else, so that no call has to
 /// remember it.

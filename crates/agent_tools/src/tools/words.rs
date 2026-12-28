@@ -289,6 +289,10 @@ pub fn status(status: &AgentStatus) -> String {
 fn needs(need: &Need) -> String {
     match need {
         Need::Screen => "who has to answer in its terminal".to_owned(),
+        Need::ModelLimit => {
+            "because the model's usage limit was reached. Switch models or try again later"
+                .to_owned()
+        }
         Need::Permission(permission) => format!("who has to allow {} or not", permission.tool),
         Need::Answer { question } => format!("whom it asked: {question}"),
         Need::Unfinished => "since it stopped without handing in its work".to_owned(),

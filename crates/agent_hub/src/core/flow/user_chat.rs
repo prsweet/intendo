@@ -342,6 +342,54 @@ fn a_hub_that_ends_while_it_types_leaves_it_uncertain() {
 }
 
 #[test]
+fn an_idle_chat_reports_a_model_limit_even_without_a_message_to_send() {
+    let mut world = led();
+    world
+        .core
+        .terminal_updated(USER_AGENT, world.now_ms, |record| {
+            record.foreground = Some(Foreground {
+                name: "opencode".into(),
+                ..Foreground::default()
+            });
+            record.status = Some("working".into());
+        });
+    world.ends_its_turn(USER_AGENT);
+    let effects = world.core.take_effects();
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ReadScreen(address) if address == USER_AGENT))
+    );
+    let screen = "  Free limit reached                     esc\n  You've used today's free messages.\n  don't show again     dismiss    subscribe";
+    world
+        .core
+        .screen_read(USER_AGENT, screen.into(), world.now_ms);
+    assert_eq!(
+        world.core.terminals[USER_AGENT].need,
+        Some(Need::ModelLimit)
+    );
+    world.is_at_work(USER_AGENT);
+    assert_eq!(world.core.terminals[USER_AGENT].need, None);
+}
+
+#[test]
+fn a_model_limit_keeps_the_message_waiting_without_asking_a_question() {
+    let (mut world, _, lead, branch) = managed();
+    let before = world.need_of("pr-1");
+    world.write(&branch, "Use Postgres").unwrap();
+    world.core.take_effects();
+    world.core.sent(&lead, Sent::ModelLimit, world.now_ms);
+    assert_eq!(world.need_of("pr-1"), Some(Need::ModelLimit));
+    assert_eq!(
+        world.chat(&branch),
+        [user("Use Postgres", MessageState::Waiting)]
+    );
+    world.settle();
+    assert_eq!(world.times_typed(&lead, "Use Postgres"), 1);
+    assert_eq!(world.need_of("pr-1"), before);
+}
+
+#[test]
 fn what_could_not_be_typed_yet_is_typed_later() {
     for not_yet in [Sent::NotNow, Sent::Question] {
         let (mut world, _, lead, branch) = managed();

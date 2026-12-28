@@ -4,11 +4,11 @@
 //! looks at everything as it is now, so an event that is missed or comes twice
 //! changes nothing.
 
-use agent_hub_client::{Outcome, RequestId};
+use agent_hub_client::{Need, Outcome, RequestId};
 
 use super::news::Told;
 use super::records::plan_of;
-use super::terminals::{Activity, Delivered, Terminal};
+use super::terminals::{Activity, Delivered, StopReport, Terminal};
 use super::{Caller, Core, Effect, Sent};
 
 /// How long an agent that stopped may take to go on by itself, for example
@@ -61,14 +61,21 @@ impl Core {
                     self.notice_beginning(&address);
                     self.notice_answer(&address);
                     self.judge(&address, now_ms);
-                    self.notice_error(&address);
+                    self.notice_stop(&address);
                     self.deliver(&address, now_ms);
                 } else if !self.has_tools(&address) {
                     continue;
                 }
                 let need = self.need_of(&address, now_ms);
                 if let Some(terminal) = self.terminals.get_mut(&address) {
-                    terminal.need = need;
+                    terminal.need = match need {
+                        None | Some(Need::Screen | Need::Unfinished)
+                            if terminal.stop == StopReport::ModelLimit =>
+                        {
+                            Some(Need::ModelLimit)
+                        }
+                        other => other,
+                    };
                 }
             }
             self.end_the_unseated();
@@ -300,18 +307,24 @@ impl Core {
             log::warn!("delivery to {address} was not confirmed: {sent:?}");
             return self.advance(now_ms);
         }
+        if sent == Sent::ModelLimit {
+            terminal.stop = StopReport::ModelLimit;
+        } else if terminal.stop == StopReport::ModelLimit {
+            terminal.stop = StopReport::Known;
+        }
         let turn = match sent {
             Sent::In { turn } => turn,
             // Typing it twice would be worse than looking whether it arrived.
             Sent::Unknown => terminal.turn(),
-            sent @ (Sent::NotNow | Sent::Question) => {
+            sent @ (Sent::NotNow | Sent::Question | Sent::ModelLimit) => {
                 if !matches!(message, Message::News(_)) {
                     terminal.messages.push_front(message);
                 }
                 terminal.is_asking = sent == Sent::Question;
-                let wait_ms = match terminal.is_asking {
-                    true => QUESTION_RETRY_MS,
-                    false => RETRY_MS,
+                let wait_ms = if sent == Sent::NotNow {
+                    RETRY_MS
+                } else {
+                    QUESTION_RETRY_MS
                 };
                 terminal.retry_ms = now_ms + wait_ms;
                 return self.advance(now_ms);

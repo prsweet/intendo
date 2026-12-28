@@ -225,6 +225,8 @@ pub enum Sent {
     NotNow,
     /// Nothing was typed, as it would have answered a question on the screen.
     Question,
+    /// The CLI offers to switch models or wait for a new allowance.
+    ModelLimit,
     /// Nothing was typed and nothing ever will be.
     Refused(String),
     /// The connection broke, so nobody knows.

@@ -59,6 +59,8 @@ impl AgentStatus {
 pub enum Need {
     /// It asks something on its screen, which can only be answered there.
     Screen,
+    /// The CLI reports a model limit but gives the hub no time to resume.
+    ModelLimit,
     /// It wants to be allowed something. The user can answer from anywhere.
     Permission(Permission),
     /// It asked a question, and there is nobody above it but the user.

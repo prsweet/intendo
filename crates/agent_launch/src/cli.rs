@@ -37,6 +37,16 @@ pub struct AgentCli {
 }
 
 impl AgentCli {
+    pub fn reports_limits_on_screen(&self) -> bool {
+        self.recipe.limit_notice().is_some()
+    }
+
+    pub fn shows_limit(&self, screen: &str) -> bool {
+        self.recipe
+            .limit_notice()
+            .is_some_and(|notice| notice(screen))
+    }
+
     /// Whether the end of the screen is a question of the CLI, which whatever is
     /// typed next would answer.
     pub fn shows_question(&self, screen: &str) -> bool {
@@ -90,6 +100,10 @@ pub(crate) trait Recipe: Debug + Sync {
 
     fn shows_question(&self, _screen: &str) -> bool {
         false
+    }
+
+    fn limit_notice(&self) -> Option<fn(&str) -> bool> {
+        None
     }
 
     /// How to find out what it offers.

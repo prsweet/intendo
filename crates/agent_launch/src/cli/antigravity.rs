@@ -35,9 +35,24 @@ const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh",
 #[derive(Debug)]
 struct Antigravity;
 
+fn shows_limit(screen: &str) -> bool {
+    let mut bottom = screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(8);
+    CLI.shows_question(screen)
+        && bottom.any(|line| line.contains("Wait until quota resets"))
+        && bottom.any(|line| line.contains("Switch model"))
+}
+
 impl Recipe for Antigravity {
     fn guard(&self) -> Guard {
         Guard::ItsCli
+    }
+
+    fn limit_notice(&self) -> Option<fn(&str) -> bool> {
+        Some(shows_limit)
     }
 
     // Its trust, quota and permission dialogs all take keys, so typed text
@@ -357,7 +372,10 @@ mod tests {
         let trust = "Do you trust the contents of this project?\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n          Gemini Helium · low\n";
         let quota = "  Switch model\n  Not now\n  Wait until quota resets tomorrow at 12:09 AM\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n\n          auto · Gemini Helium · xhigh\n";
         let permission = "Run this command?\n> 1. Yes, run command\n  4. No, cancel\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel          Gemini Helium · low\n";
-        for asks in [trust, quota, permission] {
+        assert!(CLI.shows_limit(quota));
+        assert!(!CLI.shows_limit(&format!("Wait until quota resets tomorrow\n{trust}")));
+        for asks in [trust, permission] {
+            assert!(!CLI.shows_limit(asks));
             assert!(CLI.shows_question(asks), "{asks}");
         }
         assert!(

@@ -1,10 +1,8 @@
-//! Somebody in a plan stopped before they handed in their work. First it is found out why:
-//! nothing may be left of the user's limits, or their CLI reports an error. Not every CLI
-//! calls the first an error, so all of them are asked.
+//! A CLI may report a limit as an error, or only show it on its screen.
 
 use agent_hub_client::{Seat, Tool};
 
-use super::terminals::StopReport;
+use super::terminals::{Activity, StopReport};
 use super::{Core, Effect};
 
 /// How much of a screen is passed on with an error.
@@ -17,10 +15,28 @@ const NOT_FINISHED: &str = "You stopped without calling `finish`. Call it with y
 impl Core {
     /// An error is looked at right away. Whoever only stopped may have something to read
     /// first.
-    pub(super) fn notice_error(&mut self, address: &str) {
-        let has_error = self.terminals.get(address).is_some_and(|it| it.has_error());
-        if has_error && self.plan_of_seat(address).is_some() {
-            self.look_why(address);
+    pub(super) fn notice_stop(&mut self, address: &str) {
+        let Some(terminal) = self.terminals.get(address) else {
+            return;
+        };
+        if terminal.stop != StopReport::Nothing
+            || !matches!(terminal.activity(), Activity::Stopped | Activity::NeedsUser)
+        {
+            return;
+        }
+        let check_screen = terminal
+            .last_cli
+            .is_some_and(|cli| cli.reports_limits_on_screen());
+        if self.plan_of_seat(address).is_some() {
+            if terminal.has_error() || (check_screen && terminal.activity() == Activity::NeedsUser)
+            {
+                self.look_why(address);
+            }
+        } else if check_screen && let Some(terminal) = self.terminals.get_mut(address) {
+            // A chat outside a plan may never be sent a reminder, so nothing
+            // else would look at its screen.
+            terminal.stop = StopReport::Looking;
+            self.effects.push(Effect::ReadScreen(address.to_owned()));
         }
     }
 
@@ -82,11 +98,16 @@ impl Core {
 
     /// `screen`: the end of what is on it. By now it is known what is left of the limits.
     pub(super) fn knows_why(&mut self, address: &str, screen: &str, now_ms: u64) {
-        let waits = self.waits_until(address, now_ms).is_some();
+        let seat = self.plan_of_seat(address);
+        let waits = seat.is_some() && self.waits_until(address, now_ms).is_some();
         let Some(terminal) = self.terminals.get_mut(address) else {
             return;
         };
         if terminal.stop != StopReport::Looking {
+            return;
+        }
+        if !waits && terminal.last_cli.is_some_and(|cli| cli.shows_limit(screen)) {
+            terminal.stop = StopReport::ModelLimit;
             return;
         }
         terminal.stop = match waits {
@@ -95,7 +116,7 @@ impl Core {
         };
         let has_error = terminal.has_error();
         let name = terminal.party().name;
-        let Some((plan, seat)) = self.plan_of_seat(address) else {
+        let Some((plan, seat)) = seat else {
             return;
         };
         if waits {

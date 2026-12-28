@@ -80,6 +80,8 @@ pub(super) enum StopReport {
     Known,
     /// The user's subscription is used up.
     AtLimit,
+    /// Only the screen says so. No account tells us when it can go on.
+    ModelLimit,
 }
 
 impl Terminal {

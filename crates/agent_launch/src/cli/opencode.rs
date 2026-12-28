@@ -42,20 +42,43 @@ const TO_WORK: [&str; 6] = [
 #[derive(Debug)]
 struct OpenCode;
 
+// The title of a dialog ends in the key to dismiss it. The hint about
+// interrupting a turn continues after the key. The sidebar can stand beside both.
+fn dialog_title(line: &str) -> Option<&str> {
+    let (title, after) = line.rsplit_once("  esc")?;
+    (after.trim_end().is_empty() || after.starts_with("  ")).then(|| title.trim_end())
+}
+
+fn shows_limit(screen: &str) -> bool {
+    if let Some(title) = screen.lines().rev().find_map(dialog_title) {
+        return title.ends_with("Free limit reached");
+    }
+    // With "don't show again" only the notice above the composer remains.
+    // The same notice further up can belong to a previous turn.
+    let bottom = screen
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(10);
+    let mut lines = bottom.skip_while(|line| !line.contains("Switch model → /models"));
+    lines.next().is_some()
+        && lines.take(2).any(|line| {
+            line.trim_start()
+                .starts_with("You've used today's free messages.")
+        })
+}
+
 impl Recipe for OpenCode {
     fn guard(&self) -> Guard {
         Guard::Lock
     }
 
-    // A dialog of it stands in the middle of the screen, with this key at the end of its
-    // title. Enter would press one of its buttons, such as "subscribe". The line that
-    // says how to stop a turn goes on after it.
+    fn limit_notice(&self) -> Option<fn(&str) -> bool> {
+        Some(shows_limit)
+    }
+
     fn shows_question(&self, screen: &str) -> bool {
-        let is_title = |line: &str| {
-            let mut parts = line.split("  esc").skip(1);
-            parts.any(|after| after.trim_end().is_empty() || after.starts_with("  "))
-        };
-        screen.lines().any(is_title)
+        screen.lines().any(|line| dialog_title(line).is_some())
     }
 
     fn start(&self, assignment: &Assignment) -> Result<Start> {
@@ -268,12 +291,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_free_limit_is_recognized_with_or_without_the_dialog() {
+        let limit = "┃  Fix it\n\n        Free limit reached              esc\n        You've used today's free messages. Resets at 12:09 AM.\n        don't show again       dismiss     subscribe\n\n┃  Build auto · Big Pickle\n";
+        let notice = "   You've used today's free messages. They reset at 12:09 AM.\n   Upgrade to OpenCode Go → /connect · Switch model → /models\n\n┃  Build auto · Big Pickle\n";
+        assert!(CLI.shows_limit(limit));
+        assert!(CLI.shows_limit(notice));
+        assert!(!CLI.shows_limit("    Select model            esc    Context"));
+        assert!(!CLI.shows_limit(&format!(
+            "{notice}    Select model            esc    Context"
+        )));
+        assert!(!CLI.shows_limit("Free limit reached  esc interrupt"));
+        assert!(!CLI.shows_limit("You wrote: Free limit reached\n┃  Build auto · Big Pickle"));
+        assert!(!CLI.shows_limit(&format!("{notice}{}", "another turn\n".repeat(20))));
+    }
+
+    #[test]
     fn its_dialogs_are_told_from_its_composer() {
-        let limit = "┃  Fix it\n\n        Free limit reached              esc\n        You've used today's free messages.\n        don't show again       dismiss     subscribe\n\n┃  Build auto · Big Pickle\n";
         let beside_its_sidebar = "    Select model            esc    Context\n    big-pickle                     6% used\n";
-        for asks in [limit, beside_its_sidebar] {
-            assert!(CLI.shows_question(asks), "{asks}");
-        }
+        assert!(CLI.shows_question(beside_its_sidebar));
         assert!(!CLI.shows_question(
             "┃  Build auto · Big Pickle\n ⬝⬝■■ esc interrupt     11.6K (6%)  ctrl+p commands\n"
         ));

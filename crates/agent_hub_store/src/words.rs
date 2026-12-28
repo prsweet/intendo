@@ -29,6 +29,9 @@ pub fn need_in_words(agent: &Agent) -> Option<String> {
     };
     Some(match need {
         Need::Screen => "asks something".into(),
+        Need::ModelLimit => {
+            "has reached its model's usage limit. Switch models or try again later".into()
+        }
         Need::Permission(permission) if permission.tool == Tool::LeadProject.name() => {
             "wants to lead the project".into()
         }

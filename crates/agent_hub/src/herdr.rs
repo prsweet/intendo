@@ -65,6 +65,9 @@ pub async fn send(
 ) -> Sent {
     if let Some(cli) = cli {
         let screen = read_screen(client, address, QUESTION_SCREEN_LINES).await;
+        if cli.shows_limit(&screen) {
+            return Sent::ModelLimit;
+        }
         if cli.shows_question(&screen) {
             return Sent::Question;
         }

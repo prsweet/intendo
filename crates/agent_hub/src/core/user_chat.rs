@@ -410,7 +410,7 @@ impl Core {
                 it.reminder = Reminder::None;
             }
             Sent::Unknown | Sent::Refused(_) => it.set_state(MessageState::Uncertain),
-            Sent::NotNow | Sent::Question => {
+            Sent::NotNow | Sent::Question | Sent::ModelLimit => {
                 if it.state() == Some(MessageState::Waiting) {
                     it.held_by = None;
                 }
