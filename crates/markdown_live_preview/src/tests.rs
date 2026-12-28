@@ -829,9 +829,7 @@ fn applied_block_count(cx: &mut EditorTestContext) -> usize {
     cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
-            .unwrap()
-            .applied_blocks
-            .len()
+            .map_or(0, |addon| addon.applied_blocks.len())
     })
 }
 
@@ -1111,12 +1109,105 @@ async fn test_non_markdown_buffers_untouched(cx: &mut TestAppContext) {
     cx.executor().run_until_parked();
 
     pretty_assertions::assert_eq!(cx.display_text(), cx.buffer_text());
-    let has_decorations = cx.update_editor(|editor, _, _| {
-        editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| !addon.applied_blocks.is_empty())
+    cx.editor(|editor, _, _| assert!(editor.addon::<LivePreviewAddon>().is_none()));
+}
+
+#[derive(Default)]
+struct DisplaySyncs(Cell<usize>);
+
+impl gpui::Global for DisplaySyncs {}
+
+pub(super) fn record_display_sync(cx: &App) {
+    if let Some(count) = cx.try_global::<DisplaySyncs>() {
+        count.0.set(count.0.get() + 1);
+    }
+}
+
+// Before language gating, each selection and reparse unconditionally set
+// concealments. Count those same input events for a baseline in this build.
+#[gpui::test]
+async fn rust_input_never_synchronizes_the_display_for_preview(cx: &mut TestAppContext) {
+    init_test(cx);
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::rust_lang()), cx));
+    cx.set_state(&format!("ˇ{}", "fn main() {}\n".repeat(50)));
+    cx.run_until_parked();
+    let movements = Rc::new(Cell::new(0));
+    let parses = Rc::new(Cell::new(0));
+    let _events = cx.update_editor(|_, _, cx| {
+        cx.set_global(DisplaySyncs::default());
+        let movements = movements.clone();
+        let parses = parses.clone();
+        cx.subscribe_self(move |_, event: &EditorEvent, _| match event {
+            EditorEvent::SelectionsChanged { .. } => movements.set(movements.get() + 1),
+            EditorEvent::Reparsed(_) => parses.set(parses.get() + 1),
+            _ => {}
+        })
     });
-    assert!(!has_decorations);
+    for _ in 0..100 {
+        cx.update_editor(|editor, window, cx| {
+            editor.move_right(&editor::actions::MoveRight, window, cx)
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(movements.get(), 100);
+    for _ in 0..100 {
+        cx.update_editor(|editor, window, cx| editor.handle_input("a", window, cx));
+    }
+    cx.run_until_parked();
+    assert!(parses.get() > 0);
+    let syncs = cx.update(|_, cx| cx.global::<DisplaySyncs>().0.get());
+    eprintln!(
+        "Preview display updates for 100 moves and 100 keys, previously {} by event count, now {syncs}",
+        movements.get() + parses.get()
+    );
+    assert_eq!(syncs, 0);
+}
+
+#[gpui::test]
+async fn switching_languages_removes_the_preview_once_and_restores_providers(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.language_registry().add(markdown_inline_lang());
+    let markdown = language::markdown_lang();
+    cx.language_registry().add(markdown.clone());
+    cx.set_state("ˇbody\n\n# Heading\n\nsome **bold** text");
+    let (completion, semantics) =
+        cx.editor(|editor, _, _| (editor.completion_provider(), editor.semantics_provider()));
+    let editor = cx.editor.clone();
+    cx.update(|window, cx| crate::reveal_source_only_while_focused(&editor, window, cx));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(markdown.clone()), cx));
+        cx.run_until_parked();
+        assert!(cx.display_text().contains("some bold text"));
+        cx.editor(|editor, _, _| {
+            assert!(
+                editor
+                    .addon::<LivePreviewAddon>()
+                    .unwrap()
+                    .reveal_requires_focus
+            )
+        });
+        cx.update(|_, cx| cx.set_global(DisplaySyncs::default()));
+        cx.update_buffer(|buffer, cx| buffer.set_language(None, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.display_text(), cx.buffer_text());
+        cx.editor(|editor, _, cx| {
+            assert_eq!(cx.global::<DisplaySyncs>().0.get(), 1);
+            assert!(editor.addon::<LivePreviewAddon>().is_none());
+            assert_eq!(
+                editor.completion_provider().as_ref().map(Rc::as_ptr),
+                completion.as_ref().map(Rc::as_ptr)
+            );
+            assert_eq!(
+                editor.semantics_provider().as_ref().map(Rc::as_ptr),
+                semantics.as_ref().map(Rc::as_ptr)
+            );
+        });
+    }
 }
 
 #[gpui::test]
@@ -4507,18 +4598,31 @@ async fn markdown_vault_test_context<'a>(
     Arc<project::FakeFs>,
     &'a mut gpui::VisualTestContext,
 ) {
+    markdown_vault_at(cx, Path::new("/vault"), files, open).await
+}
+
+async fn markdown_vault_at<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+    files: &[(&str, &str)],
+    open: &str,
+) -> (
+    Entity<Editor>,
+    Arc<project::FakeFs>,
+    &'a mut gpui::VisualTestContext,
+) {
     use project::Fs as _;
 
     init_test(cx);
     let fs = project::FakeFs::new(cx.executor());
-    fs.create_dir("/vault".as_ref())
+    fs.create_dir(root)
         .await
         .expect("failed to create the vault");
     for (path, content) in files {
-        fs.insert_file(format!("/vault/{path}"), content.as_bytes().to_vec())
+        fs.insert_file(root.join(path), content.as_bytes().to_vec())
             .await;
     }
-    let project = project::Project::test(fs.clone(), ["/vault".as_ref()], cx).await;
+    let project = project::Project::test(fs.clone(), [root], cx).await;
 
     let registry = project.read_with(cx, |project, _| project.languages().clone());
     registry.add(language::markdown_lang());
@@ -4526,7 +4630,7 @@ async fn markdown_vault_test_context<'a>(
 
     let buffer = project
         .update(cx, |project, cx| {
-            project.open_local_buffer(format!("/vault/{open}"), cx)
+            project.open_local_buffer(root.join(open), cx)
         })
         .await
         .expect("failed to open the note");
@@ -4538,6 +4642,35 @@ async fn markdown_vault_test_context<'a>(
     });
     cx.run_until_parked();
     (editor, fs, cx)
+}
+
+#[gpui::test]
+async fn pasting_a_picture_still_saves_it_with_preview_off(cx: &mut TestAppContext) {
+    // The paste action writes the attachment directly to disk.
+    let vault = tempfile::tempdir().unwrap();
+    let (editor, _fs, cx) =
+        markdown_vault_at(cx, vault.path(), &[("Note.md", "")], "Note.md").await;
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.dispatch_action(ToggleLivePreview);
+    let bytes = vec![1, 2, 3, 4];
+    cx.update(|window, cx| {
+        let addon = editor.read(cx).addon::<LivePreviewAddon>().unwrap();
+        assert!(!is_enabled(addon, cx));
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes.clone());
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        window.draw(cx).clear(cx);
+    });
+    cx.dispatch_action(editor::actions::Paste);
+    let text = editor.read_with(cx, |editor, cx| editor.text(cx));
+    let path = text
+        .trim()
+        .strip_prefix("![](")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    assert!(path.starts_with("attachments/pasted-image-") && path.ends_with(".png"));
+    assert_eq!(std::fs::read(vault.path().join(path)).unwrap(), bytes);
 }
 
 /// The markdown a transclusion widget is currently drawing, or the state it is
@@ -5455,6 +5588,28 @@ async fn test_deleting_a_bib_file_flags_its_keys(cx: &mut TestAppContext) {
         vec!["@doomed2021"],
         "the deleted bib's key flags red"
     );
+}
+
+#[gpui::test]
+async fn bibliography_changes_skip_notes_without_citations(cx: &mut TestAppContext) {
+    let (editor, fs, cx) =
+        markdown_vault_test_context(cx, &[("Note.md", "Just **prose**.\n")], "Note.md").await;
+    let index = editor.read_with(cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .providers
+            .as_ref()
+            .unwrap()
+            .bibliography
+            .clone()
+    });
+    cx.update(|_, cx| cx.set_global(DisplaySyncs::default()));
+    fs.insert_file("/vault/new.bib", b"@book{new, title={New}}".to_vec())
+        .await;
+    cx.run_until_parked();
+    assert!(index.read_with(cx, |index, _| index.contains_key("new")));
+    assert_eq!(cx.update(|_, cx| cx.global::<DisplaySyncs>().0.get()), 0);
 }
 
 /// A `.bib` created after the project opened is discovered through the

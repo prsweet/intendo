@@ -176,8 +176,7 @@ impl CitationPicker {
             (format, worktree.read(cx).abs_path().to_path_buf())
         };
         let library_path = root.join(&CitationsSettings::get_global(cx).library);
-        let bibliography = Bibliography::global(cx);
-        Bibliography::ensure_project(&bibliography, &project, cx);
+        let bibliography = Bibliography::for_project(&project, cx);
         let workspace_handle = cx.entity().downgrade();
         let editor = editor.downgrade();
         workspace.toggle_modal(window, cx, move |window, cx| {
@@ -471,7 +470,9 @@ impl CitationPickerDelegate {
             }
             if library_changed {
                 cx.update(|_, cx| {
-                    Bibliography::reload_paths(&bibliography, &project, vec![library_path], cx)
+                    bibliography.update(cx, |index, cx| {
+                        index.library_written(library_path, &project, cx)
+                    })
                 })?;
             }
             let text = format.citation_text(&keys);

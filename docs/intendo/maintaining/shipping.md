@@ -89,9 +89,10 @@ The dev channel installs no crash handler (`should_install_crash_handler` is fal
 upstream's fallback prints a panic to stderr and exits. A Dock launch has no stderr, and
 session restore then reopens whatever caused the panic, which is how one bad file turned
 into an app that quit a fraction of a second after every launch. `intendo_recovery`
-replaces that fallback: the panic and backtrace go into `Intendo.log` (`~/Library/Logs/Intendo/` on macOS), and a small
-`intendo-recovery.json` in the data dir records the file most recently activated in any
-pane. A panic within 30 seconds of that activation blames the file. On the next launch a
+replaces that fallback. It remembers the latest pane activation in memory. Only the panic
+hook writes it to `intendo-recovery.json` in the data directory, then logs the panic and
+backtrace in `Intendo.log` (`~/Library/Logs/Intendo/` on macOS). The next launch consumes the
+record. A panic within 30 seconds of that activation blames the file. On the next launch a
 blamed file opens with live preview off (strike one); after two consecutive crashing
 launches it is left out of session restore (strike two). A launch that ends without a panic
 clears all strikes. The suspect is recorded from a `Pane` observer, which subscribes ahead

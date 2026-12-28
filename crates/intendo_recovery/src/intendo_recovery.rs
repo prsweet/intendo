@@ -24,11 +24,13 @@
 //! map synchronously inside that handler, which is where a layout panic fires.
 
 use anyhow::{Context as _, Result};
+use arc_swap::ArcSwapOption;
 use gpui::{App, AppContext as _, Context, DismissEvent, Global, Window};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use util::ResultExt as _;
@@ -71,6 +73,53 @@ struct Suspect {
 pub struct Blamed {
     pub path: PathBuf,
     pub strikes: u32,
+}
+
+// The hook can run on any worker, even while the UI is publishing a new suspect.
+// It must never wait for a lock held by the panicking code.
+static RECOVERY: OnceLock<Recovery> = OnceLock::new();
+
+struct Recovery {
+    suspect: ArcSwapOption<Suspect>,
+    strikes: BTreeMap<PathBuf, u32>,
+}
+
+impl Recovery {
+    fn start(path: &Path, now: u64) -> (Self, Option<Blamed>) {
+        let mut file = read_file(path);
+        let recorded =
+            file.panicked_at.is_some() || file.suspect.is_some() || !file.strikes.is_empty();
+        let blamed = settle(&mut file, now);
+        // Consume the panic record so an exit without a panic, including
+        // a power loss, cannot repeat the previous strike.
+        if recorded {
+            std::fs::remove_file(path)
+                .with_context(|| format!("consuming {}", path.display()))
+                .log_err();
+        }
+        (
+            Self {
+                suspect: ArcSwapOption::empty(),
+                strikes: file.strikes,
+            },
+            blamed,
+        )
+    }
+
+    fn activated(&self, path: PathBuf, now: u64) {
+        self.suspect.store(Some(Arc::new(Suspect {
+            path,
+            noted_at: now,
+        })));
+    }
+
+    fn at_panic(&self, now: u64) -> RecoveryFile {
+        RecoveryFile {
+            suspect: self.suspect.load_full().as_deref().cloned(),
+            panicked_at: Some(now),
+            strikes: self.strikes.clone(),
+        }
+    }
 }
 
 struct GlobalRecovery {
@@ -122,21 +171,22 @@ fn write_file(path: &Path, file: &RecoveryFile) -> Result<()> {
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        let path = recovery_path();
-        let mut file = read_file(&path);
+        let file = RECOVERY.get().map(|recovery| recovery.at_panic(unix_now()));
+        if let Some(file) = &file {
+            let path = recovery_path();
+            if let Err(error) = write_file(&path, file) {
+                eprintln!("could not record the panic in {}: {error}", path.display());
+            }
+        }
+
         let suspect = file
-            .suspect
             .as_ref()
+            .and_then(|file| file.suspect.as_ref())
             .map(|suspect| format!(" (last activated file: {})", suspect.path.display()))
             .unwrap_or_default();
+        let backtrace = std::backtrace::Backtrace::force_capture();
         log::error!("Intendo panicked{suspect}: {info}\n{backtrace}");
         zlog::flush();
-
-        file.panicked_at = Some(unix_now());
-        if let Err(error) = write_file(&path, &file) {
-            eprintln!("could not record the panic in {}: {error}", path.display());
-        }
 
         // The rest mirrors `crashes::force_backtrace`: a terminal launch still
         // gets the backtrace on stderr, and exiting keeps macOS from raising
@@ -178,20 +228,9 @@ fn settle(file: &mut RecoveryFile, now: u64) -> Option<Blamed> {
     })
 }
 
-fn note_suspect(path: &Path, suspect: &Path, now: u64) {
-    let mut file = read_file(path);
-    file.suspect = Some(Suspect {
-        path: suspect.to_path_buf(),
-        noted_at: now,
-    });
-    write_file(path, &file).log_err();
-}
-
 pub fn init(cx: &mut App) {
-    let path = recovery_path();
-    let mut file = read_file(&path);
-    let blamed = settle(&mut file, unix_now());
-    write_file(&path, &file).log_err();
+    let (recovery, blamed) = Recovery::start(&recovery_path(), unix_now());
+    let recovery = RECOVERY.get_or_init(|| recovery);
 
     if let Some(blamed) = &blamed {
         log::warn!(
@@ -207,8 +246,8 @@ pub fn init(cx: &mut App) {
     });
 
     cx.observe_new(
-        |_: &mut Pane, _window: Option<&mut Window>, cx: &mut Context<Pane>| {
-            cx.subscribe_self(|pane, event: &PaneEvent, cx| {
+        move |_: &mut Pane, _window: Option<&mut Window>, cx: &mut Context<Pane>| {
+            cx.subscribe_self(move |pane, event: &PaneEvent, cx| {
                 let item = match event {
                     PaneEvent::AddItem { item } => item.boxed_clone(),
                     PaneEvent::ActivateItem { .. } => match pane.active_item() {
@@ -218,7 +257,7 @@ pub fn init(cx: &mut App) {
                     _ => return,
                 };
                 if let Some(abs_path) = abs_path_of(cx.entity_id(), item.as_ref(), cx) {
-                    note_suspect(&recovery_path(), &abs_path, unix_now());
+                    recovery.activated(abs_path, unix_now());
                 }
             })
             .detach();
@@ -399,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn the_recovery_file_round_trips_and_tolerates_absence() {
+    fn only_panics_persist_activations_and_a_clean_restart_clears_strikes() {
         let dir = std::env::temp_dir().join(format!(
             "intendo-recovery-test-{}-{}",
             std::process::id(),
@@ -410,13 +449,34 @@ mod tests {
 
         assert_eq!(read_file(&path), RecoveryFile::default());
 
-        note_suspect(&path, Path::new("/notes/a.md"), 100);
-        let mut file = read_file(&path);
-        assert_eq!(file.suspect, suspect("/notes/a.md", 100));
-
-        file.panicked_at = Some(101);
+        let (recovery, blamed) = Recovery::start(&path, 100);
+        assert_eq!(blamed, None);
+        recovery.activated("/notes/earlier.md".into(), 101);
+        let previous = recovery.suspect.load();
+        recovery.activated("/notes/a.md".into(), 102);
+        assert!(!path.exists());
+        let file = recovery.at_panic(103);
+        assert_eq!(file.suspect, suspect("/notes/a.md", 102));
+        assert_eq!(
+            previous.as_deref().unwrap().path,
+            Path::new("/notes/earlier.md")
+        );
         write_file(&path, &file).unwrap();
         assert_eq!(read_file(&path), file);
+
+        let (recovery, blamed) = Recovery::start(&path, 104);
+        assert_eq!(blamed.unwrap().strikes, 1);
+        assert!(!path.exists());
+        recovery.activated("/notes/a.md".into(), 105);
+        recovery.activated("/notes/a.md".into(), 150);
+        write_file(&path, &recovery.at_panic(151)).unwrap();
+        let (recovery, blamed) = Recovery::start(&path, 152);
+        assert_eq!(blamed.unwrap().strikes, 2);
+        recovery.activated("/notes/a.md".into(), 153);
+        assert!(!path.exists());
+        let (next, blamed) = Recovery::start(&path, 154);
+        assert_eq!(blamed, None);
+        assert_eq!(next.at_panic(155).strikes.len(), 0);
 
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(read_file(&path), RecoveryFile::default());

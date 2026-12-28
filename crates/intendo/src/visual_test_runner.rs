@@ -2746,19 +2746,19 @@ fn run_citation_pipeline_visual_tests(
     let item = opened.context("Failed to open citations.md")?;
     cx.run_until_parked();
 
-    // The bibliography loads off the real filesystem on a detached task the
-    // test dispatcher cannot see the end of; poll it with parking allowed.
+    // INTENDO: wait for this vault's bibliography, which loads from the real filesystem.
+    let bibliography = cx.update(|cx| Bibliography::for_project(&project, cx));
     cx.background_executor.allow_parking();
     for _ in 0..200 {
         cx.run_until_parked();
-        let ready = cx.update(|cx| Bibliography::global(cx).read(cx).has_entries());
+        let ready = cx.update(|cx| bibliography.read(cx).has_entries());
         if ready {
             break;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
     cx.background_executor.forbid_parking();
-    let ready = cx.update(|cx| Bibliography::global(cx).read(cx).has_entries());
+    let ready = cx.update(|cx| bibliography.read(cx).has_entries());
     anyhow::ensure!(ready, "bibliography never indexed refs.bib");
     cx.run_until_parked();
 

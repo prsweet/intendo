@@ -288,8 +288,7 @@ fn apply_note_font(editor: &mut Editor, rendering: bool, cx: &mut Context<Editor
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    // Every full editor gets this addon, so leave alone the refinement of
-    // one this font never touched.
+    // Leave alone a refinement this font never touched.
     if addon.note_font_family == family {
         return;
     }
@@ -309,6 +308,49 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
         return;
     }
 
+    let multibuffer = editor.buffer().clone();
+    if !multibuffer.read(cx).is_singleton() {
+        return;
+    }
+    // A note's language can arrive after its editor, including in a notebook.
+    cx.subscribe_in(&multibuffer, window, |editor, _, event, window, cx| {
+        if matches!(event, multi_buffer::Event::LanguageChanged(..)) {
+            follow_language(editor, window, cx);
+        }
+    })
+    .detach();
+    follow_language(editor, window, cx);
+}
+
+fn markdown_buffer(editor: &Editor, cx: &App) -> Option<Entity<language::Buffer>> {
+    editor.buffer().read(cx).as_singleton().filter(|buffer| {
+        buffer
+            .read(cx)
+            .language()
+            .is_some_and(|language| language.name() == LanguageName::new(MARKDOWN))
+    })
+}
+
+fn follow_language(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let markdown = markdown_buffer(editor, cx).is_some();
+    match (markdown, editor.addon::<LivePreviewAddon>().is_some()) {
+        (true, false) => attach(editor, window, cx),
+        (false, true) => {
+            set_markers(editor, None, cx);
+            editor.clear_row_highlights::<ImageDropTarget>();
+            if let Some(providers) = editor
+                .addon_mut::<LivePreviewAddon>()
+                .and_then(|addon| addon.providers.take())
+            {
+                providers.restore(editor);
+            }
+            editor.unregister_addon::<LivePreviewAddon>();
+        }
+        _ => {}
+    }
+}
+
+fn attach(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     // A file blamed for the previous launch's panic opens with live preview
     // off, since this crate's rendering is the likeliest home of a
     // file-specific panic; `ToggleLivePreview` turns it back on for a retry.
@@ -571,36 +613,11 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
     // cache lets a change on disk drop just that entry, and lets closing the
     // editor release every image it decoded.
     let image_cache = RetainAllImageCache::new(cx);
+    let mut providers = None;
     if let Some(project) = editor.project().cloned() {
-        let bibliography = Bibliography::global(cx);
-        Bibliography::ensure_project(&bibliography, &project, cx);
-        // Recompute when a `.bib` finishes parsing, so keys resolve (or stop
-        // resolving) and the reference list re-renders without waiting for
-        // the next edit.
-        subscriptions.push(cx.observe(&bibliography, |editor, _, cx| {
-            recompute(editor, cx);
-        }));
-        // A `.csl` file a note points at loads asynchronously; rendering
-        // switches from APA to it the moment it arrives.
-        let style_files = citations::StyleFiles::global(cx);
-        subscriptions.push(cx.observe(&style_files, |editor, _, cx| {
-            recompute(editor, cx);
-        }));
-        editor.set_completion_provider(Some(Rc::new(CitationCompletionProvider::new(
-            project.clone(),
-            cx,
-        ))));
-        // Hovering a resolved cite key shows the reference card; wrapping
-        // (rather than replacing) keeps LSP hovers and the rest of the
-        // semantics surface working.
-        if let Some(semantics) = editor.semantics_provider() {
-            editor.set_semantics_provider(Some(Rc::new(CitationSemanticsProvider::new(
-                semantics, cx,
-            ))));
-        }
+        providers = Some(CitationProviders::install(editor, project.clone(), cx));
         subscriptions.push(cx.subscribe_in(&project, window, {
             let image_cache = image_cache.clone();
-            let bibliography = bibliography.clone();
             move |editor, project, event, window, cx| {
                 let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event else {
                     return;
@@ -608,20 +625,11 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                 let Some(worktree) = project.read(cx).worktree_for_id(*worktree_id, cx) else {
                     return;
                 };
-                let (
-                    changed_images,
-                    changed_notes,
-                    note_created,
-                    changed_bibs,
-                    removed_bibs,
-                    changed_styles,
-                ) = {
+                let (changed_images, changed_notes, note_created, changed_styles) = {
                     let worktree = worktree.read(cx);
                     let mut images = Vec::new();
                     let mut notes = Vec::new();
                     let mut created = false;
-                    let mut bibs = Vec::new();
-                    let mut removed_bibs = Vec::new();
                     let mut styles = Vec::new();
                     for (path, _, change) in changes.iter() {
                         // A style file edited or dropped in is read again
@@ -630,20 +638,6 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                             && *change != PathChange::Loaded
                         {
                             styles.push(worktree.absolutize(path));
-                            continue;
-                        }
-                        // Unlike images and notes below, `.bib` files do want
-                        // the initial scan's `Loaded`: a worktree that
-                        // finishes scanning after the editor opened is how its
-                        // bibliography gets discovered at all, and reparsing
-                        // one already indexed is idempotent.
-                        if path.extension().is_some_and(|extension| extension == "bib") {
-                            let absolute = worktree.absolutize(path);
-                            if *change == PathChange::Removed {
-                                removed_bibs.push(absolute);
-                            } else {
-                                bibs.push(absolute);
-                            }
                             continue;
                         }
                         // `Loaded` is the initial scan reporting what was
@@ -655,8 +649,8 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                         let Some(extension) = path.extension() else {
                             continue;
                         };
-                        let absolute = worktree.absolutize(path);
                         if is_image_extension(extension) {
+                            let absolute = worktree.absolutize(path);
                             // Matches how `resolve_image_source` keys the
                             // cache. A just-deleted file cannot be
                             // canonicalized; fall back to the literal path so
@@ -665,23 +659,17 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
                         } else if is_note_extension(extension) {
                             created |=
                                 matches!(change, PathChange::Added | PathChange::AddedOrUpdated);
-                            notes.push(absolute);
+                            notes.push(worktree.absolutize(path));
                         }
                     }
-                    (images, notes, created, bibs, removed_bibs, styles)
+                    (images, notes, created, styles)
                 };
 
-                if !changed_bibs.is_empty() {
-                    Bibliography::reload_paths(&bibliography, project, changed_bibs, cx);
-                }
                 if !changed_styles.is_empty() {
                     let style_files = citations::StyleFiles::global(cx);
                     for path in changed_styles {
                         citations::StyleFiles::forget(&style_files, &path, cx);
                     }
-                }
-                for path in removed_bibs {
-                    Bibliography::remove_path(&bibliography, &path, cx);
                 }
 
                 if !changed_images.is_empty() {
@@ -710,6 +698,7 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
     }
 
     editor.register_addon(LivePreviewAddon {
+        providers,
         enabled_override: quarantined.then_some(false),
         note_font_family: None,
         code_font_family: None,
@@ -748,7 +737,60 @@ fn register_editor(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Co
     });
 }
 
+struct CitationProviders {
+    bibliography: Entity<Bibliography>,
+    rendering: Option<[Subscription; 2]>,
+    completion: Rc<dyn editor::CompletionProvider>,
+    previous_completion: Option<Rc<dyn editor::CompletionProvider>>,
+    semantics: Option<Rc<dyn editor::SemanticsProvider>>,
+    previous_semantics: Option<Rc<dyn editor::SemanticsProvider>>,
+}
+
+impl CitationProviders {
+    fn install(editor: &mut Editor, project: Entity<Project>, cx: &mut App) -> Self {
+        let bibliography = Bibliography::for_project(&project, cx);
+        let previous_completion = editor.completion_provider();
+        let previous_semantics = editor.semantics_provider();
+        let completion: Rc<dyn editor::CompletionProvider> =
+            Rc::new(CitationCompletionProvider::new(project, cx));
+        editor.set_completion_provider(Some(completion.clone()));
+        let semantics = previous_semantics.as_ref().map(|previous| {
+            let provider: Rc<dyn editor::SemanticsProvider> = Rc::new(
+                CitationSemanticsProvider::new(previous.clone(), bibliography.clone()),
+            );
+            editor.set_semantics_provider(Some(provider.clone()));
+            provider
+        });
+        Self {
+            bibliography,
+            rendering: None,
+            completion,
+            previous_completion,
+            semantics,
+            previous_semantics,
+        }
+    }
+
+    fn restore(self, editor: &mut Editor) {
+        // Another feature may have replaced a provider since the note opened.
+        if editor
+            .completion_provider()
+            .is_some_and(|current| Rc::ptr_eq(&current, &self.completion))
+        {
+            editor.set_completion_provider(self.previous_completion);
+        }
+        if let Some(installed) = self.semantics
+            && editor
+                .semantics_provider()
+                .is_some_and(|current| Rc::ptr_eq(&current, &installed))
+        {
+            editor.set_semantics_provider(self.previous_semantics);
+        }
+    }
+}
+
 struct LivePreviewAddon {
+    providers: Option<CitationProviders>,
     /// Per-editor override set by the toggle action; falls back to the setting.
     enabled_override: Option<bool>,
     /// Cache backing every local image this editor renders, so a file changed
@@ -1464,7 +1506,7 @@ pub fn is_live_preview_enabled(editor: &Editor, cx: &App) -> bool {
 ///
 /// Live preview attaches to an editor only after the editor's constructor has
 /// returned, so this defers itself and may be called from that constructor.
-/// It does nothing for an editor live preview is not attached to.
+/// A cell can receive its Markdown language after that first deferred call.
 pub fn reveal_source_only_while_focused(
     editor: &Entity<Editor>,
     window: &mut Window,
@@ -1474,16 +1516,26 @@ pub fn reveal_source_only_while_focused(
     window.defer(cx, move |window, cx| {
         editor
             .update(cx, |editor, cx| {
-                let focused = editor.focus_handle(cx).is_focused(window);
-                let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-                    return;
-                };
-                addon.reveal_requires_focus = true;
-                addon.focused = focused;
-                apply_decorations(editor, cx);
+                let buffer = editor.buffer().clone();
+                cx.subscribe_in(&buffer, window, |editor, _, event, window, cx| {
+                    if matches!(event, multi_buffer::Event::LanguageChanged(..)) {
+                        follow_focus(editor, window, cx);
+                    }
+                })
+                .detach();
+                follow_focus(editor, window, cx);
             })
             .ok();
     });
+}
+
+fn follow_focus(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let focused = editor.focus_handle(cx).is_focused(window);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reveal_requires_focus = true;
+        addon.focused = focused;
+        apply_decorations(editor, cx);
+    }
 }
 
 fn is_enabled(addon: &LivePreviewAddon, cx: &App) -> bool {
@@ -1507,14 +1559,45 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         None
     };
 
+    set_markers(editor, markers, cx);
+}
+
+fn set_markers(editor: &mut Editor, markers: Option<Arc<MarkerSet>>, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    if markers.is_none() && addon.markers.is_none() {
+        return;
+    }
+    if let Some(providers) = &mut addon.providers {
+        // A note without citations needs completions but nothing to restyle.
+        if markers.as_ref().is_some_and(|markers| {
+            !markers.citations.is_empty() || !markers.bare_citations.is_empty()
+        }) {
+            providers.rendering.get_or_insert_with(|| {
+                let styles = citations::StyleFiles::global(cx);
+                [
+                    cx.observe(&providers.bibliography, |editor, _, cx| {
+                        recompute(editor, cx)
+                    }),
+                    cx.observe(&styles, |editor, _, cx| recompute(editor, cx)),
+                ]
+            });
+        } else {
+            providers.rendering = None;
+        }
+    }
     addon.markers = markers.clone();
     apply_note_font(editor, markers.is_some(), cx);
     apply_emphasis_highlights(editor, markers.as_deref(), cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
-    apply_decorations(editor, cx);
+    if markers.is_some() {
+        apply_decorations(editor, cx);
+    } else if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.markdown_blocks.clear();
+        let applied = std::mem::take(&mut addon.applied_blocks);
+        clear_decorations(editor, applied, cx);
+    }
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
@@ -1565,15 +1648,17 @@ fn apply_emphasis_highlights(
     // a submitted paper pays for, so it gets diagnostic styling. Only once
     // the project has a bibliography with entries, though: someone writing
     // `[@handle]` in a vault with no `.bib` is not citing anything.
-    let bibliography = Bibliography::global(cx);
     let mut resolved_citations = markers.map(|markers| markers.citations.clone());
     let mut unknown_citations = markers.map(|_| Vec::new());
     if let Some(markers) = markers
         && (!markers.citations.is_empty() || !markers.bare_citations.is_empty())
-        && bibliography.read(cx).has_entries()
+        && let Some(providers) = editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.providers.as_ref())
+        && providers.bibliography.read(cx).has_entries()
     {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let bibliography = bibliography.read(cx);
+        let bibliography = providers.bibliography.read(cx);
         let resolves = |range: &Range<Anchor>| {
             let text: String = snapshot.text_for_range(range.clone()).collect();
             let key = text.strip_prefix('@').unwrap_or(&text);
@@ -1904,17 +1989,15 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    let markers = addon.markers.clone();
+    let Some(markers) = addon.markers.clone() else {
+        return;
+    };
     let image_cache = addon.image_cache.clone();
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let Some(markers) = markers else {
-        clear_decorations(editor, applied_blocks, cx);
-        return;
-    };
 
     let markdown_ranges = markers
         .blocks
@@ -2087,7 +2170,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             });
         }
     }
-    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
+    set_preview_concealments(editor, concealments, cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math = concealed_math;
     }
@@ -2698,12 +2781,22 @@ fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+fn set_preview_concealments(
+    editor: &mut Editor,
+    concealments: Vec<Concealment>,
+    cx: &mut Context<Editor>,
+) {
+    #[cfg(test)]
+    tests::record_display_sync(cx);
+    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), concealments, cx);
+}
+
 fn clear_decorations(
     editor: &mut Editor,
     applied_blocks: Vec<AppliedBlock>,
     cx: &mut Context<Editor>,
 ) {
-    editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), Vec::new(), cx);
+    set_preview_concealments(editor, Vec::new(), cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.concealed_math.clear();
     }
@@ -8772,8 +8865,8 @@ fn block_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
 // --- Marker extraction ---
 
 fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
+    let buffer = markdown_buffer(editor, cx)?;
     let multibuffer = editor.buffer().read(cx);
-    let buffer = multibuffer.as_singleton()?;
     // Extraction reads tree-sitter's byte offsets, which are buffer-relative,
     // and anchors them as multibuffer offsets. An expanded diff hunk splices
     // the deleted rows into the multibuffer's coordinate space, so the two
@@ -8787,12 +8880,8 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         return None;
     }
     let buffer = buffer.read(cx);
-    let language = buffer.language()?;
-    if language.name() != LanguageName::new(MARKDOWN) {
-        return None;
-    }
     let buffer_snapshot = buffer.snapshot();
-    let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
+    let multibuffer_snapshot = multibuffer.snapshot(cx);
     let text = buffer_snapshot.text();
 
     let mut extraction = Extraction {
@@ -10821,8 +10910,13 @@ fn attach_citation_rendering(markers: &mut MarkerSet, editor: &Editor, cx: &mut 
     };
     let style = resolved.style;
     let style_problem = resolved.problem;
-    let bibliography = Bibliography::global(cx);
-    let bibliography = bibliography.read(cx);
+    let Some(providers) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.providers.as_ref())
+    else {
+        return;
+    };
+    let bibliography = providers.bibliography.read(cx);
 
     // Every group in document order, bracketed and bare alike.
     let mut groups: Vec<(Range<Anchor>, bool)> = markers

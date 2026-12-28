@@ -43,10 +43,11 @@ pub struct WordCount {
     document: Option<usize>,
     selection: Option<usize>,
     active_editor: Option<WeakEntity<Editor>>,
-    _editor_subscription: Option<Subscription>,
+    _language_subscription: Option<Subscription>,
+    editor_subscription: Option<Subscription>,
     _settings_subscription: Subscription,
-    document_task: Task<()>,
-    selection_task: Task<()>,
+    document_task: Option<Task<()>>,
+    selection_task: Option<Task<()>>,
 }
 
 impl WordCount {
@@ -55,21 +56,49 @@ impl WordCount {
             document: None,
             selection: None,
             active_editor: None,
-            _editor_subscription: None,
-            _settings_subscription: cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
-            document_task: Task::ready(()),
-            selection_task: Task::ready(()),
+            _language_subscription: None,
+            editor_subscription: None,
+            _settings_subscription: cx.observe_global::<SettingsStore>(Self::follow_note),
+            document_task: None,
+            selection_task: None,
         }
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
-        self.document = None;
+    fn stop_counting(&mut self, cx: &mut Context<Self>) {
+        self.editor_subscription = None;
+        self.document_task = None;
+        self.selection_task = None;
         self.selection = None;
-        self.active_editor = None;
-        self._editor_subscription = None;
-        self.document_task = Task::ready(());
-        self.selection_task = Task::ready(());
-        cx.notify();
+        if self.document.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn follow_note(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .active_editor
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .filter(|editor| {
+                WordCountSettings::get_global(cx).enabled && crate::is_markdown(editor.read(cx), cx)
+            })
+        else {
+            self.stop_counting(cx);
+            return;
+        };
+        if self.editor_subscription.is_some() {
+            return;
+        }
+        self.editor_subscription = Some(cx.subscribe(
+            &editor,
+            |this, editor, event: &EditorEvent, cx| match event {
+                EditorEvent::BufferEdited => this.recount_document(&editor, RECOUNT_DELAY, cx),
+                EditorEvent::SelectionsChanged { .. } => this.recount_selection(&editor, cx),
+                _ => {}
+            },
+        ));
+        self.recount_document(&editor, Duration::ZERO, cx);
+        self.recount_selection(&editor, cx);
     }
 
     fn recount_document(
@@ -78,64 +107,73 @@ impl WordCount {
         delay: Duration,
         cx: &mut Context<Self>,
     ) {
-        let editor = editor.read(cx);
-        // Checked on every recount rather than once: a note's language is
-        // often detected only after its editor is already on screen.
-        let buffer = editor.buffer().read(cx).as_singleton();
-        let Some(buffer) = buffer.filter(|_| crate::is_markdown(editor, cx)) else {
-            self.document = None;
-            self.selection = None;
-            cx.notify();
+        let Some(buffer) = editor.read(cx).buffer().read(cx).as_singleton() else {
             return;
         };
-        let snapshot = buffer.read(cx).snapshot();
-        self.document_task = cx.spawn(async move |this, cx| {
+        self.document_task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
+            let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
             let words = cx
                 .background_spawn(async move { count_words(&snapshot.text()) })
                 .await;
             this.update(cx, |this, cx| {
-                this.document = Some(words);
-                cx.notify();
+                if this.document.replace(words) != Some(words) {
+                    cx.notify();
+                }
             })
             .ok();
-        });
+        }));
     }
 
     fn recount_selection(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let selections = &editor.read(cx).selections;
+        if selections
+            .disjoint_anchors()
+            .iter()
+            .chain(selections.pending_anchor())
+            .all(|selection| selection.start == selection.end)
+        {
+            self.selection_task = None;
+            if self.selection.take().is_some() && self.document.is_some() {
+                cx.notify();
+            }
+            return;
+        }
         let editor = editor.downgrade();
-        self.selection_task = cx.spawn(async move |this, cx| {
+        self.selection_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SELECTION_DELAY).await;
-            let Ok(selected) = editor.update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let Ok((snapshot, selections)) = editor.update(cx, |editor, cx| {
                 let display = editor.display_snapshot(cx);
-                let mut selected = String::new();
-                for selection in editor.selections.all::<MultiBufferOffset>(&display) {
-                    if selection.start != selection.end {
-                        selected.extend(snapshot.text_for_range(selection.start..selection.end));
-                        selected.push('\n');
-                    }
-                }
-                selected
+                let selections = editor.selections.all::<MultiBufferOffset>(&display);
+                (editor.buffer().read(cx).snapshot(cx), selections)
             }) else {
                 return;
             };
-            let words = if selected.is_empty() {
-                None
-            } else {
-                Some(
-                    cx.background_spawn(async move { count_words(&selected) })
-                        .await,
-                )
-            };
+            let words = cx
+                .background_spawn(async move {
+                    let mut selected = String::new();
+                    for selection in selections {
+                        if selection.start != selection.end {
+                            selected
+                                .extend(snapshot.text_for_range(selection.start..selection.end));
+                            selected.push('\n');
+                        }
+                    }
+                    (!selected.is_empty()).then(|| count_words(&selected))
+                })
+                .await;
             this.update(cx, |this, cx| {
-                this.selection = words;
-                cx.notify();
+                if this.selection != words {
+                    this.selection = words;
+                    if this.document.is_some() {
+                        cx.notify();
+                    }
+                }
             })
             .ok();
-        });
+        }));
     }
 }
 
@@ -167,28 +205,25 @@ impl StatusItemView for WordCount {
     fn set_active_pane_item(
         &mut self,
         active_pane_item: Option<&dyn ItemHandle>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = active_pane_item.and_then(|item| item.downcast::<Editor>()) else {
-            self.clear(cx);
+        let editor = active_pane_item.and_then(|item| item.downcast::<Editor>());
+        let active = editor.as_ref().map(Entity::downgrade);
+        if self.active_editor == active {
             return;
-        };
-        self.active_editor = Some(editor.downgrade());
-        self._editor_subscription = Some(cx.subscribe_in(
-            &editor,
-            window,
-            |this, editor, event: &EditorEvent, _window, cx| match event {
-                EditorEvent::BufferEdited | EditorEvent::Reparsed(_) => {
-                    this.recount_document(editor, RECOUNT_DELAY, cx)
+        }
+        self.stop_counting(cx);
+        self.active_editor = active;
+        self._language_subscription = editor.map(|editor| {
+            let buffer = editor.read(cx).buffer().clone();
+            cx.subscribe(&buffer, |this, _, event, cx| {
+                if matches!(event, multi_buffer::Event::LanguageChanged(..)) {
+                    this.follow_note(cx);
                 }
-                EditorEvent::SelectionsChanged { .. } => this.recount_selection(editor, cx),
-                _ => {}
-            },
-        ));
-        self.selection = None;
-        self.recount_document(&editor, Duration::ZERO, cx);
-        self.recount_selection(&editor, cx);
+            })
+        });
+        self.follow_note(cx);
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
@@ -627,6 +662,87 @@ mod tests {
             word_count.read_with(&cx.cx, |count, _| count.selection),
             None
         );
+    }
+
+    #[gpui::test]
+    async fn hidden_counts_code_and_empty_selections_stay_idle(cx: &mut gpui::TestAppContext) {
+        use gpui::UpdateGlobal as _;
+        use std::{cell::Cell, rc::Rc};
+
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let mut cx = editor::test::editor_test_context::EditorTestContext::new(cx).await;
+        let editor = cx.editor.clone();
+        let redraws = Rc::new(Cell::new(0));
+        let (count, _observer) = cx.update(|window, cx| {
+            let count = cx.new(WordCount::new);
+            let redraws = redraws.clone();
+            let observer = cx.observe(&count, move |_, _| redraws.set(redraws.get() + 1));
+            count.update(cx, |count, cx| {
+                count.set_active_pane_item(Some(&editor), window, cx)
+            });
+            (count, observer)
+        });
+        let show = |cx: &mut editor::test::editor_test_context::EditorTestContext, enabled| {
+            cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content
+                            .markdown_live_preview
+                            .get_or_insert_default()
+                            .word_count = Some(enabled);
+                    });
+                })
+            });
+            cx.run_until_parked();
+        };
+        cx.set_state("«plain textˇ»");
+        cx.run_until_parked();
+        count.read_with(&cx.cx, |count, _| {
+            assert!(count.document_task.is_none() && count.selection_task.is_none());
+        });
+        show(&mut cx, false);
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::markdown_lang()), cx));
+        cx.set_state("«one twoˇ» three");
+        cx.run_until_parked();
+        count.read_with(&cx.cx, |count, _| {
+            assert!(count.document_task.is_none() && count.selection_task.is_none());
+        });
+        assert_eq!(redraws.get(), 0);
+
+        show(&mut cx, true);
+        cx.executor().advance_clock(RECOUNT_DELAY);
+        cx.run_until_parked();
+        count.read_with(&cx.cx, |count, _| {
+            assert_eq!((count.document, count.selection), (Some(3), Some(2)));
+        });
+        cx.update_editor(|editor, window, cx| {
+            editor.move_right(&editor::actions::MoveRight, window, cx)
+        });
+        cx.run_until_parked();
+        redraws.set(0);
+        cx.update_editor(|editor, window, cx| {
+            editor.move_right(&editor::actions::MoveRight, window, cx)
+        });
+        cx.run_until_parked();
+        count.read_with(&cx.cx, |count, _| {
+            assert!(count.selection_task.is_none());
+            assert_eq!(count.selection, None);
+        });
+        assert_eq!(redraws.get(), 0);
+
+        cx.set_state("«a new selectionˇ»");
+        show(&mut cx, false);
+        cx.executor().advance_clock(RECOUNT_DELAY);
+        cx.run_until_parked();
+        count.read_with(&cx.cx, |count, _| {
+            assert_eq!((count.document, count.selection), (None, None));
+            assert!(count.document_task.is_none() && count.selection_task.is_none());
+        });
     }
 
     #[gpui::test]

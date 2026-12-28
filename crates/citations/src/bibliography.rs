@@ -1,29 +1,18 @@
-//! Bibliography index backing Pandoc-style `[@key]` citations.
-//!
-//! Every `.bib` file in the project's worktrees is parsed (off the main
-//! thread, via `biblatex`) into a process-wide [`Bibliography`] entity. Two
-//! consumers hang off it: [`CitationCompletionProvider`] serves cite-key
-//! completions when the cursor sits in an `@key` context, and
-//! `apply_emphasis_highlights` styles keys that resolve to no entry as
-//! unresolved — but only once at least one entry exists, so vaults that never
-//! use a bibliography see no red ink.
-//!
-//! The index is global rather than per-editor because `.bib` files are shared
-//! state: every open markdown editor should agree on whether a key resolves,
-//! and a file should be parsed once, not once per editor.
+//! Notes and citation pickers in one project share the same bibliography.
+//! Other projects may use the same keys for different sources.
 
-use std::{
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{path::PathBuf, rc::Rc};
 
 use collections::{HashMap, HashSet};
 use editor::{CompletionProvider, Editor, RenameTarget, SemanticsProvider};
-use gpui::{App, AppContext as _, Context, Entity, EntityId, SharedString, Task, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, SharedString, Subscription, Task, WeakEntity,
+    Window,
+};
 use language::{Buffer, CodeLabel, LanguageName, LanguageServerId, ToOffset as _};
 use project::{
-    Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource, Project,
-    lsp_store::CompletionDocumentation,
+    Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource, PathChange,
+    Project, lsp_store::CompletionDocumentation,
 };
 use settings::Settings as _;
 use util::ResultExt as _;
@@ -78,45 +67,71 @@ impl BibEntry {
     }
 }
 
-pub struct Bibliography {
-    /// Parsed entries per absolute `.bib` path. A file that fails to parse
-    /// holds an empty list, which also serves as its tombstone on deletion.
-    files: HashMap<PathBuf, Vec<BibEntry>>,
-    /// The same files parsed by hayagriva, for rendering formatted
-    /// citations. Kept apart from `files` because hayagriva's parser is the
-    /// stricter of the two: an entry it rejects still resolves and completes,
-    /// it just falls back to the plain card.
-    libraries: HashMap<PathBuf, hayagriva::Library>,
-    /// Every key across `files`. The highlight pass resolves each citation
-    /// in a note on every keystroke, so membership has to be O(1) rather
-    /// than a scan over what may be a Zotero-sized library.
-    keys: HashSet<SharedString>,
-    /// Projects whose worktrees have already been walked, so each is scanned
-    /// once; later changes arrive through `WorktreeUpdatedEntries`.
-    scanned_projects: HashSet<EntityId>,
+#[derive(Default, PartialEq)]
+struct IndexedFile {
+    // Hayagriva is stricter. A key it rejects can still complete and show a plain card.
+    entries: Vec<BibEntry>,
+    library: hayagriva::Library,
 }
 
-struct GlobalBibliography(Entity<Bibliography>);
+pub struct Bibliography {
+    files: HashMap<PathBuf, IndexedFile>,
+    keys: HashSet<SharedString>,
+    pending: HashSet<PathBuf>,
+    loader: Option<Task<()>>,
+    _subscription: Subscription,
+    #[cfg(test)]
+    loads: usize,
+}
 
-impl gpui::Global for GlobalBibliography {}
+#[derive(Default)]
+struct Bibliographies(HashMap<EntityId, WeakEntity<Bibliography>>);
+
+impl gpui::Global for Bibliographies {}
 
 impl Bibliography {
-    pub fn global(cx: &mut App) -> Entity<Bibliography> {
-        if let Some(global) = cx.try_global::<GlobalBibliography>() {
-            return global.0.clone();
+    pub fn for_project(project: &Entity<Project>, cx: &mut App) -> Entity<Self> {
+        let id = project.entity_id();
+        if let Some(index) = cx
+            .try_global::<Bibliographies>()
+            .and_then(|indexes| indexes.0.get(&id))
+            .and_then(WeakEntity::upgrade)
+        {
+            return index;
         }
-        let bibliography = cx.new(|_| Bibliography {
-            files: HashMap::default(),
-            libraries: HashMap::default(),
-            keys: HashSet::default(),
-            scanned_projects: HashSet::default(),
+        let index = cx.new(|cx: &mut Context<Self>| {
+            let owner = cx.entity_id();
+            cx.on_release(move |_, cx| {
+                // A new note can reopen the project before the old index is released.
+                let indexes = &mut cx.default_global::<Bibliographies>().0;
+                if indexes
+                    .get(&id)
+                    .is_some_and(|index| index.entity_id() == owner)
+                {
+                    indexes.remove(&id);
+                }
+            })
+            .detach();
+            let mut index = Self {
+                files: HashMap::default(),
+                keys: HashSet::default(),
+                pending: HashSet::default(),
+                loader: None,
+                _subscription: cx.subscribe(project, Self::project_changed),
+                #[cfg(test)]
+                loads: 0,
+            };
+            index.scan(project, cx);
+            index
         });
-        cx.set_global(GlobalBibliography(bibliography.clone()));
-        bibliography
+        cx.default_global::<Bibliographies>()
+            .0
+            .insert(id, index.downgrade());
+        index
     }
 
     pub fn has_entries(&self) -> bool {
-        self.files.values().any(|entries| !entries.is_empty())
+        !self.keys.is_empty()
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -129,107 +144,177 @@ impl Bibliography {
 
     /// The full entry, for rendering in a CSL style.
     pub fn entry_for_rendering(&self, key: &str) -> Option<&hayagriva::Entry> {
-        self.libraries.values().find_map(|library| library.get(key))
+        self.files.values().find_map(|file| file.library.get(key))
     }
 
-    fn rebuild_keys(&mut self) {
-        self.keys = self
-            .files
-            .values()
-            .flatten()
-            .map(|entry| entry.key.clone())
-            .collect();
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        let keys = self.entries().map(|entry| entry.key.clone()).collect();
+        self.keys = keys;
+        cx.notify();
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &BibEntry> {
-        self.files.values().flatten()
+        self.files.values().flat_map(|file| &file.entries)
     }
 
-    /// Walks the project's worktrees for `.bib` files the first time this
-    /// project is seen and queues them for parsing.
-    pub fn ensure_project(
-        bibliography: &Entity<Bibliography>,
-        project: &Entity<Project>,
-        cx: &mut App,
-    ) {
-        let newly_seen = bibliography.update(cx, |bibliography, _| {
-            bibliography.scanned_projects.insert(project.entity_id())
-        });
-        if !newly_seen {
-            return;
-        }
-        let library = crate::CitationsSettings::get_global(cx).library.clone();
-        let mut paths = Vec::new();
+    fn scan(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
+        let library = &crate::CitationsSettings::get_global(cx).library;
+        let mut paths = HashSet::default();
         for worktree in project.read(cx).worktrees(cx) {
             let worktree = worktree.read(cx);
             for entry in worktree.entries(false, 0) {
-                if entry
-                    .path
-                    .extension()
-                    .is_some_and(|extension| extension == "bib")
-                {
-                    paths.push(worktree.absolutize(&entry.path));
+                if entry.path.extension() == Some("bib") {
+                    paths.insert(worktree.absolutize(&entry.path));
                 }
             }
-            // The walk above skips gitignored entries, and a vault that
-            // ignores `refs/` for its PDFs would lose its library with them.
-            // The configured library is loaded by path regardless.
-            let configured = worktree.abs_path().join(&library);
-            if !paths.contains(&configured) {
-                paths.push(configured);
+            // The configured library may be in an ignored folder.
+            paths.insert(worktree.abs_path().join(library));
+        }
+        let before = self.files.len();
+        self.files.retain(|path, _| paths.contains(path));
+        self.pending.retain(|path| paths.contains(path));
+        if self.files.len() != before {
+            self.changed(cx);
+        }
+        for path in paths {
+            if !self.files.contains_key(&path) {
+                self.reload(path, project, cx);
             }
         }
-        Self::reload_paths(bibliography, project, paths, cx);
     }
 
-    /// Loads and parses the given `.bib` paths off the main thread, then
-    /// publishes the results so observers restyle. Paths that no longer load
-    /// (deleted, unreadable) drop their entries instead.
-    pub fn reload_paths(
-        bibliography: &Entity<Bibliography>,
-        project: &Entity<Project>,
-        paths: Vec<PathBuf>,
-        cx: &mut App,
+    fn project_changed(
+        &mut self,
+        project: Entity<Project>,
+        event: &project::Event,
+        cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() {
+        let (id, changes) = match event {
+            project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
+                self.scan(&project, cx);
+                return;
+            }
+            project::Event::WorktreeUpdatedEntries(id, changes) => (id, changes),
+            _ => return,
+        };
+        let Some(worktree) = project.read(cx).worktree_for_id(*id, cx) else {
+            return;
+        };
+        let mut removed = false;
+        for (relative, _, change) in changes.iter() {
+            if relative.extension() != Some("bib") {
+                continue;
+            }
+            let path = worktree.read(cx).absolutize(relative);
+            match change {
+                PathChange::Removed => {
+                    self.pending.remove(&path);
+                    removed |= self.files.remove(&path).is_some();
+                }
+                // The initial scan may already have queued this exact file.
+                PathChange::Loaded if self.files.contains_key(&path) => {}
+                _ => self.reload(path, &project, cx),
+            }
+        }
+        if removed {
+            self.changed(cx);
+        }
+    }
+
+    pub(crate) fn library_written(
+        &mut self,
+        path: PathBuf,
+        project: &Entity<Project>,
+        cx: &mut Context<Self>,
+    ) {
+        // A tracked file arrives through project_changed. An ignored directory
+        // may never be scanned, even after the first Zotero import.
+        let watched = project
+            .read(cx)
+            .find_worktree(&path, cx)
+            .is_some_and(|(tree, relative)| {
+                relative.extension() == Some("bib")
+                    && tree
+                        .read(cx)
+                        .entry_for_path(&relative)
+                        .is_some_and(|entry| !entry.is_ignored)
+            });
+        if !watched {
+            self.reload(path, project, cx);
+        }
+    }
+
+    fn reload(&mut self, path: PathBuf, project: &Entity<Project>, cx: &mut Context<Self>) {
+        self.files.entry(path.clone()).or_default();
+        self.pending.insert(path);
+        if self.loader.is_some() {
             return;
         }
         let fs = project.read(cx).fs().clone();
-        let bibliography = bibliography.clone();
-        cx.spawn(async move |cx| {
-            let mut results = Vec::with_capacity(paths.len());
-            for path in paths {
-                let (entries, library) = match fs.load(&path).await {
-                    Ok(source) => {
-                        cx.background_spawn(
-                            async move { (parse_bib(&source), parse_library(&source)) },
-                        )
-                        .await
-                    }
-                    Err(_) => (Vec::new(), hayagriva::Library::new()),
-                };
-                results.push((path, entries, library));
-            }
-            bibliography.update(cx, |bibliography, cx| {
-                for (path, entries, library) in results {
-                    bibliography.files.insert(path.clone(), entries);
-                    bibliography.libraries.insert(path, library);
+        self.loader = Some(cx.spawn(async move |this, cx| {
+            while let Ok(paths) = this.update(cx, |index, _| {
+                #[cfg(test)]
+                {
+                    index.loads += index.pending.len();
                 }
-                bibliography.rebuild_keys();
-                cx.notify();
-            })
-        })
-        .detach();
-    }
-
-    pub fn remove_path(bibliography: &Entity<Bibliography>, path: &Path, cx: &mut App) {
-        bibliography.update(cx, |bibliography, cx| {
-            bibliography.libraries.remove(path);
-            if bibliography.files.remove(path).is_some() {
-                bibliography.rebuild_keys();
-                cx.notify();
+                std::mem::take(&mut index.pending)
+            }) {
+                let fs = fs.clone();
+                let results = cx
+                    .background_spawn(async move {
+                        let mut results = Vec::with_capacity(paths.len());
+                        for path in paths {
+                            let parsed = match fs.load(&path).await {
+                                Ok(source) => Some(IndexedFile {
+                                    entries: parse_bib(&source),
+                                    library: parse_library(&source),
+                                }),
+                                Err(error) => {
+                                    // The configured library need not exist yet.
+                                    log::debug!("reading {}: {error:#}", path.display());
+                                    None
+                                }
+                            };
+                            results.push((path, parsed));
+                        }
+                        results
+                    })
+                    .await;
+                let more = this.update(cx, |index, cx| {
+                    let mut changed = false;
+                    for (path, result) in results {
+                        // A later update or deletion wins even if parsing was still running.
+                        if index.pending.contains(&path) || !index.files.contains_key(&path) {
+                            continue;
+                        }
+                        match result {
+                            Some(file) if index.files.get(&path) != Some(&file) => {
+                                index.files.insert(path, file);
+                                changed = true;
+                            }
+                            None => {
+                                changed |= index
+                                    .files
+                                    .remove(&path)
+                                    .is_some_and(|old| !old.entries.is_empty());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if changed {
+                        index.changed(cx);
+                    }
+                    if index.pending.is_empty() {
+                        index.loader = None;
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
             }
-        });
+        }));
     }
 }
 
@@ -334,8 +419,8 @@ pub struct CitationCompletionProvider {
 impl CitationCompletionProvider {
     pub fn new(project: Entity<Project>, cx: &mut App) -> Self {
         Self {
+            bibliography: Bibliography::for_project(&project, cx),
             inner: Rc::new(project),
-            bibliography: Bibliography::global(cx),
         }
     }
 }
@@ -575,10 +660,10 @@ pub struct CitationSemanticsProvider {
 }
 
 impl CitationSemanticsProvider {
-    pub fn new(inner: Rc<dyn SemanticsProvider>, cx: &mut App) -> Self {
+    pub fn new(inner: Rc<dyn SemanticsProvider>, bibliography: Entity<Bibliography>) -> Self {
         Self {
             inner,
-            bibliography: Bibliography::global(cx),
+            bibliography,
         }
     }
 }
@@ -824,6 +909,68 @@ mod ignored_library_tests {
     use settings::SettingsStore;
 
     #[gpui::test]
+    async fn notes_share_one_load_and_release_it_with_the_last_reader(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/first",
+            json!({"refs": {"refs.bib": "@book{first, title={First}}"}}),
+        )
+        .await;
+        fs.insert_tree(
+            "/second",
+            json!({"refs": {"refs.bib": "@book{second, title={Second}}"}}),
+        )
+        .await;
+        let first = Project::test(fs.clone(), ["/first".as_ref()], cx).await;
+        let second = Project::test(fs.clone(), ["/second".as_ref()], cx).await;
+        cx.run_until_parked();
+        let note = cx.update(|cx| Bibliography::for_project(&first, cx));
+        let picker = cx.update(|cx| Bibliography::for_project(&first, cx));
+        let other = cx.update(|cx| Bibliography::for_project(&second, cx));
+        cx.run_until_parked();
+        assert_eq!(note.entity_id(), picker.entity_id());
+        note.read_with(cx, |index, _| {
+            assert_eq!(index.loads, 1);
+            assert!(index.contains_key("first"));
+            assert!(!index.contains_key("second"));
+        });
+        let path = PathBuf::from("/first/refs/refs.bib");
+        fs.insert_file(&path, b"@book{updated, title={Updated}}".to_vec())
+            .await;
+        note.update(cx, |index, cx| index.library_written(path, &first, cx));
+        cx.run_until_parked();
+        note.read_with(cx, |index, _| {
+            assert_eq!(index.loads, 2);
+            assert!(index.contains_key("updated"));
+            assert!(!index.contains_key("first"));
+        });
+        let old = note.downgrade();
+        drop(note);
+        fs.insert_file("/first/revised.bib", b"@book{new, title={New}}".to_vec())
+            .await;
+        cx.run_until_parked();
+        picker.read_with(cx, |index, _| {
+            assert_eq!(index.loads, 3);
+            assert!(index.contains_key("new"));
+        });
+        other.read_with(cx, |index, _| {
+            assert_eq!(index.loads, 1);
+            assert!(index.contains_key("second"));
+            assert!(!index.contains_key("new"));
+        });
+        drop(picker);
+        cx.run_until_parked();
+        assert!(old.upgrade().is_none());
+        let reopened = cx.update(|cx| Bibliography::for_project(&first, cx));
+        cx.run_until_parked();
+        assert!(reopened.read_with(cx, |index, _| index.contains_key("new")));
+    }
+
+    #[gpui::test]
     async fn a_gitignored_library_is_still_indexed(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
@@ -843,13 +990,18 @@ mod ignored_library_tests {
         .await;
         let project = Project::test(fs.clone(), ["/vault".as_ref()], cx).await;
         cx.run_until_parked();
-        let bibliography = cx.update(Bibliography::global);
-        cx.update(|cx| Bibliography::ensure_project(&bibliography, &project, cx));
+        let bibliography = cx.update(|cx| Bibliography::for_project(&project, cx));
         cx.run_until_parked();
         assert!(
             bibliography.read_with(cx, |bibliography, _| bibliography
                 .contains_key("hidden2020")),
             "the configured library resolves even when git ignores its folder"
         );
+        let path = PathBuf::from("/vault/refs/refs.bib");
+        fs.insert_file(&path, b"@book{imported, title={Imported}}".to_vec())
+            .await;
+        bibliography.update(cx, |index, cx| index.library_written(path, &project, cx));
+        cx.run_until_parked();
+        assert!(bibliography.read_with(cx, |index, _| index.contains_key("imported")));
     }
 }

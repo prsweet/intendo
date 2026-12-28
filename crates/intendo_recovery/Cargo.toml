@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+arc-swap.workspace = true
 gpui.workspace = true
 log.workspace = true
 paths.workspace = true
