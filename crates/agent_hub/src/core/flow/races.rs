@@ -5,6 +5,19 @@ use agent_hub_client::Tell;
 use super::*;
 
 #[test]
+fn a_running_plan_needs_the_hub_while_herdr_is_gone() {
+    let mut world = World::new();
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![writes("api", None)])])
+        .unwrap();
+    world.approve(plan);
+    assert_eq!(world.step_state(plan, "pr-1", "api"), StepState::Working);
+    assert!(world.core.is_all_saved());
+    world.core.herdr_disconnected();
+    assert!(world.core.is_needed());
+}
+
+#[test]
 fn a_hub_replaced_during_any_job_does_it_again() {
     let jobs: [(&str, fn(&Job) -> bool); 8] = [
         ("start of the branch", |job| {

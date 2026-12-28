@@ -227,23 +227,29 @@ impl Core {
         Ticket(self.last_ticket)
     }
 
-    /// Whether somebody still waits for something.
+    /// Whether the hub still has work even without clients.
     pub fn is_needed(&self) -> bool {
-        !self.jobs.is_empty()
-            || !self.starting.is_empty()
-            || self.plans.values().any(|saved| saved.is_active())
-            || self
-                .requests
-                .values()
-                .any(|saved| saved.request.outcome.is_open() || saved.answer_later)
+        if self.has_work_in_progress() || self.plans.values().any(SavedPlan::is_active) {
+            return true;
+        }
+        // Without Herdr, queued messages cannot be delivered. Keep them through
+        // a restart, but don't let them keep an abandoned hub alive forever.
+        self.is_connected
+            && (!self.terminals.values().all(Terminal::is_all_saved)
+                || self
+                    .requests
+                    .values()
+                    .any(|saved| saved.request.outcome.is_open() || saved.answer_later))
+    }
+
+    fn has_work_in_progress(&self) -> bool {
+        !self.jobs.is_empty() || !self.starting.is_empty()
     }
 
     /// Whether another hub could go on from what is saved. It would not know of a
     /// message on its way, nor of what a new agent is to be told.
     pub fn is_all_saved(&self) -> bool {
-        self.jobs.is_empty()
-            && self.starting.is_empty()
-            && self.terminals.values().all(Terminal::is_all_saved)
+        !self.has_work_in_progress() && self.terminals.values().all(Terminal::is_all_saved)
     }
 
     pub fn plan(&self, id: PlanId) -> Result<&Plan> {

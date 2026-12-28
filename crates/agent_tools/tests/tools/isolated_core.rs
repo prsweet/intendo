@@ -168,7 +168,7 @@ impl IsolatedCore {
 
 impl Drop for IsolatedCore {
     fn drop(&mut self) {
-        self.stop_hub();
+        // Tools in a live terminal would start another hub as soon as this one left.
         let stop = self.run_hc(&["server", "stop"]);
         if !stop.status.success() {
             eprintln!(
@@ -177,6 +177,7 @@ impl Drop for IsolatedCore {
                 String::from_utf8_lossy(&stop.stderr)
             );
         }
+        self.stop_hub();
         if let Err(err) = std::fs::remove_dir_all(&self.root) {
             eprintln!("warning: failed to remove {}: {err}", self.root.display());
         }

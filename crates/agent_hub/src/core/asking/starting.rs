@@ -3,6 +3,29 @@
 use super::*;
 
 #[test]
+fn a_queued_introduction_does_not_keep_the_hub_alive_while_herdr_is_gone() {
+    let mut world = World::new(&[("t1", "orc")]);
+    world.save_agent("reviewer", "You review.");
+    world.ask("t1", "reviewer", "Review a").unwrap();
+    world.launch("t2");
+    assert!(!world.core.is_all_saved());
+    assert!(world.core.is_needed());
+    let records = world
+        .core
+        .terminals
+        .values()
+        .map(|terminal| terminal.record.clone())
+        .collect();
+    world.core.herdr_disconnected();
+    assert!(!world.core.is_needed());
+    world.core.herdr_connected(records, world.now_ms);
+    assert!(world.core.is_needed());
+    world.core.tools_connected("t2", world.now_ms);
+    world.stops("t2");
+    assert!(world.typed_text().starts_with("You review.\n\nReview a"));
+}
+
+#[test]
 fn a_saved_agent_is_started_once_and_gets_its_role_first() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "other")]);
     world.save_agent("reviewer", "You review.");

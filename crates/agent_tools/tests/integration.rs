@@ -5,6 +5,7 @@ mod isolated_core;
 #[path = "tools/mcp_client.rs"]
 mod mcp_client;
 
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -378,6 +379,24 @@ fn an_answer_that_nobody_waits_for_any_more_comes_as_a_message() {
     assert!(!is_error);
     worker.call_tool("reply", json!({ "id": 1, "text": "Done by now" }));
     core.wait_received("orc", "worker answered request 1:\n\nDone by now");
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn teardown_ends_herdr_before_asking_the_hub_to_leave() {
+    let core = IsolatedCore::start();
+    let herdr = core.socket_path();
+    std::fs::create_dir_all(core.hub().directory()).unwrap();
+    let hub = UnixListener::bind(core.hub().socket()).unwrap();
+    let stopped = std::thread::spawn(move || {
+        let (_client, _) = hub.accept().unwrap();
+        UnixStream::connect(herdr).is_err()
+    });
+    drop(core);
+    assert!(
+        stopped.join().unwrap(),
+        "a terminal could start another hub"
+    );
 }
 
 #[test]
