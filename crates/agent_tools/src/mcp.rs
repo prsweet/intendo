@@ -260,14 +260,12 @@ impl Server {
         let program = self.program.clone();
         let connected = tools.hub().start(self.program.clone(), {
             let tools = tools.clone();
-            move |project| {
+            move |project, publish| {
                 tools.update_role(project);
                 let current = list(&tools, project, &program, None);
-                let mut listed = lock(&listed);
-                if listed.as_ref().is_some_and(|listed| *listed != current) {
-                    *listed = Some(current);
+                update_list(&listed, current, publish, || {
                     notify("notifications/tools/list_changed", json!({}));
-                }
+                });
             }
         });
         if let Err(error) = connected {
@@ -423,6 +421,21 @@ fn list(tools: &Tools, project: &ProjectState, program: &str, conversation: Opti
     }
 }
 
+fn update_list(
+    listed: &Mutex<Option<Value>>,
+    current: Value,
+    publish: impl FnOnce(),
+    changed: impl FnOnce(),
+) {
+    let mut listed = lock(listed);
+    // The CLI can ask for the list as soon as the notification reaches stdout.
+    publish();
+    if listed.as_ref().is_some_and(|listed| *listed != current) {
+        *listed = Some(current);
+        changed();
+    }
+}
+
 fn failure(code: i32, message: &str) -> Value {
     json!({ "code": code, "message": message })
 }
@@ -447,4 +460,28 @@ fn write(message: &Value) {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[test]
+fn only_a_changed_list_is_announced_and_it_is_readable_by_then() {
+    use std::cell::Cell;
+
+    let listed = Mutex::new(None);
+    let published = Cell::new(0);
+    let mut notices = Vec::new();
+    let before = json!(["maker"]);
+    let after = json!(["maker", "careful"]);
+    for (number, current) in [(1, &before), (2, &before), (3, &after), (4, &after)] {
+        update_list(
+            &listed,
+            current.clone(),
+            || published.set(number),
+            || notices.push(published.get()),
+        );
+        if number == 1 {
+            *lock(&listed) = Some(before.clone());
+        }
+    }
+    assert_eq!(notices, [3]);
+    assert_eq!(published.get(), 4);
 }

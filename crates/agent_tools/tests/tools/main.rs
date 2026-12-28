@@ -305,6 +305,7 @@ fn the_tools_only_change_when_what_can_be_chosen_did() {
     let hub = FakeHub::start(project(), Some(Seat::ProjectManager));
     let mut manager = tools(&hub, Some(Role::ProjectManager));
     let before = manager.call("tools/list", json!({}));
+    assert!(manager.notifications.is_empty());
 
     let change = |change| ProjectChange {
         project: "shop".into(),
@@ -335,6 +336,11 @@ fn the_tools_only_change_when_what_can_be_chosen_did() {
     assert!(!before.to_string().contains("careful"));
     assert!(after.to_string().contains("careful"));
     assert!(!after.to_string().contains("checker"));
+    // A second real change puts any extra notice from the first batch ahead of its reply.
+    hub.change(saves(Vec::new()));
+    manager.wait_notification("notifications/tools/list_changed");
+    let restored = manager.call("tools/list", json!({}));
+    assert_eq!(restored["result"], before["result"]);
     assert_eq!(manager.notifications, [Value::Null; 0]);
 }
 

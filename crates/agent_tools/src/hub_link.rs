@@ -215,12 +215,11 @@ impl HubLink {
         }
     }
 
-    /// Connects and stays connected. `on_change` is called whenever something
-    /// in the project changed.
+    /// Publish the project once the caller's role is known and before telling the CLI.
     pub fn start(
         &self,
         program: String,
-        on_change: impl Fn(&ProjectState) + Send + 'static,
+        on_change: impl Fn(&ProjectState, &dyn Fn()) + Send + 'static,
     ) -> Result<()> {
         if std::mem::replace(&mut self.shared.state().is_started, true) {
             return Ok(());
@@ -343,7 +342,7 @@ async fn follow(
     client: HubClient,
     mut events: HubEvents,
     program: Option<&str>,
-    on_change: &impl Fn(&ProjectState),
+    on_change: &impl Fn(&ProjectState, &dyn Fn()),
 ) -> Result<()> {
     let mut project = client.call(WatchProject { directory: None }).await?;
     let mut agents_changed = true;
@@ -358,11 +357,12 @@ async fn follow(
                 .await?;
             shared.state().terminals = terminals;
         }
-        on_change(&project);
-        shared.update(|state| {
-            state.client = Some(client.clone());
-            state.project = Some(project.clone());
-            state.error = None;
+        on_change(&project, &|| {
+            shared.update(|state| {
+                state.client = Some(client.clone());
+                state.project = Some(project.clone());
+                state.error = None;
+            });
         });
         let Some(HubEvent::ProjectChanged(change)) = events.next().await else {
             break;
