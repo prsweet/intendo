@@ -16,6 +16,9 @@ use super::news::{News, Told};
 use super::terminals::Startup;
 use super::{Answer, Caller, Core, Effect, Ticket, seats};
 
+/// The CLI an agent was launched on. What shows in the foreground can change while it leaves.
+pub(super) const CLI_LABEL: &str = "intendo.cli";
+
 const RETRY_MS: u64 = 1_000;
 
 /// A program to start in Herdr.
@@ -323,8 +326,12 @@ impl Core {
         launch.message = (!first.is_empty()).then(|| first.parts.join("\n\n"));
         launch.goes_on_with = goes_on_with;
         launch.labels = self.seat_labels(&seat);
-        if let Some(model) = self.runs_on(&project, &choice).model {
+        let runs_on = self.runs_on(&project, &choice);
+        if let Some(model) = runs_on.model {
             launch.labels.insert(seats::MODEL_LABEL.into(), model);
+        }
+        if let Some(cli) = runs_on.cli {
+            launch.labels.insert(CLI_LABEL.into(), cli);
         }
         launch.after_a_crash = AfterACrash::HubStartsIt;
         let mut starting = Starting::new(now_ms);
