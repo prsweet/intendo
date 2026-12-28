@@ -127,6 +127,29 @@ impl Core {
         };
         Some(format!("You are called {name} here.{part}{leader}"))
     }
+
+    /// Who whoever leads can give work to, as the user said it.
+    pub(super) fn team_of(&self, address: &str) -> Option<String> {
+        if self.seat_of(address) != Some(Seat::ProjectManager) {
+            return None;
+        }
+        let project = self.terminals.get(address)?.project.as_ref();
+        let others = self.terminals.iter().filter(|(other, terminal)| {
+            *other != address && terminal.is_live() && terminal.project.as_ref() == project
+        });
+        let named = others.filter_map(|(_, terminal)| {
+            let part = terminal.part();
+            let part = part.map_or_else(String::new, |part| format!(": {part}"));
+            Some(format!("- {}{part}", terminal.given_name()?))
+        });
+        let named = named.collect::<Vec<_>>();
+        (!named.is_empty()).then(|| {
+            format!(
+                "Chats of the user's own that know this project and that you can ask by name:\n{}",
+                named.join("\n")
+            )
+        })
+    }
 }
 
 fn in_one_line(text: &str, max_chars: usize, what: &str) -> Result<String> {

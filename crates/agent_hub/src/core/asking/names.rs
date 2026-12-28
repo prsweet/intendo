@@ -79,6 +79,10 @@ fn whoever_leads_gives_a_chat_the_name_that_the_user_said() {
         ),
         "{work}"
     );
+    assert!(!work.contains("ask by name"), "{work}");
+    let work = world.my_work("t1");
+    let team = "ask by name:\n- bug fixer: Fixes what others find";
+    assert!(work.ends_with(team), "{work}");
     let [project] = world.core.running().try_into().unwrap();
     let RunningIn { root, agents } = project;
     assert_eq!(root, Path::new(PROJECT));
@@ -87,6 +91,7 @@ fn whoever_leads_gives_a_chat_the_name_that_the_user_said() {
     assert_eq!(purposes, [None, Some("Fixes what others find"), None]);
 
     world.name(&lead, "bug fixer", "", "").unwrap();
+    assert_eq!(world.my_work("t1"), "");
     assert!(world.ask("t3", "bug fixer", "Fix it").is_err());
     assert!(world.ask("t3", "t2", "Fix it").is_ok());
 }
