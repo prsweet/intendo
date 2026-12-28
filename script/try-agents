@@ -1,42 +1,83 @@
 #!/usr/bin/env bash
-# Tries AI mode as a user would: the real app with real agents, but without a window.
-# It reads one line at a time, such as `click 240 90` or `picture plan`, does it and
-# answers `ok` or `error`. Herdr, the hub and `~/.intendo` are its own, in <folder>,
-# where the pictures go too. INTENDO_TRY_SETTINGS can name a file with settings.
-#
-#   ./script/try-agents <a throwaway repository> <folder>
+# Try the real Intendo window off screen, offline and sandboxed by default.
+#   ./script/try-agents [--with-agents] <throwaway project> <trial folder>
+# --with-agents allows real logins and network access without a sandbox.
+# INTENDO_TRY_SETTINGS names an optional settings file copied into the trial.
+# Type help for commands. Pictures go in <trial folder>/pictures.
 
 set -euo pipefail
-
+mode=closed
+if [[ ${1:-} == --with-agents ]]; then
+    mode=with-agents
+    shift
+fi
 if [[ $# -ne 2 ]]; then
-    sed -n '2,7s/^# \{0,1\}//p' "$0"
+    sed -n '2,6s/^# \{0,1\}//p' "$0"
     exit 2
 fi
-project=$(cd "$1" && pwd)
-mkdir -p "$2"/{run,state,config,intendo,hub,pictures}
-folder=$(cd "$2" && pwd)
-cd "$(dirname "$0")/.."
-
-cargo build -p intendo --bin intendo-visual-test-runner --features visual-tests
-cargo build -p agent_tools
-
-# Whoever runs this may be in a terminal of Herdr, which says so in the environment.
+if [[ $mode == closed && ! -x /usr/bin/sandbox-exec ]]; then
+    echo 'This trial requires /usr/bin/sandbox-exec.' >&2
+    exit 1
+fi
+real_home=$(cd "$HOME" && pwd -P)
+project=$(cd "$1" && pwd -P)
 settings=${INTENDO_TRY_SETTINGS:-}
+if [[ -n $settings && $settings != /* ]]; then
+    settings=$PWD/$settings
+fi
+(
+    cd "$(dirname "$0")/.."
+    if [[ $mode == closed ]]; then
+        export CARGO_NET_OFFLINE=true
+    fi
+    cargo build -p intendo --bin intendo-visual-test-runner --features visual-tests
+    cargo build -p agent_tools
+)
+
+# A closed run must never reconnect to an unsandboxed Herdr from a previous trial.
+umask 077
+mkdir -p "$2"
+folder=$(cd "$2" && pwd -P)
+cd "$(dirname "$0")/.."
+trial=$folder
+if [[ $mode == closed ]]; then
+    trial=$(mktemp -d "$folder/closed.XXXXXXXX")
+    mkdir "$trial"/{cache,data}
+    export XDG_CACHE_HOME=$trial/cache XDG_DATA_HOME=$trial/data
+fi
+mkdir -p "$trial"/{run,state,config,intendo,hub} "$folder/pictures"
+home=$(mktemp -d "$trial/home.XXXXXXXX")
+
+# A terminal of Herdr can pass on its own socket and the paths of its agents.
 while read -r name; do
     unset "$name"
 done < <(compgen -e | grep -E '^(HC|INTENDO)_')
 export HC_SESSION=try
-export XDG_RUNTIME_DIR=$folder/run XDG_STATE_HOME=$folder/state XDG_CONFIG_HOME=$folder/config
-export INTENDO_HOME=$folder/intendo INTENDO_AGENTS_DIR=$folder/hub
+export XDG_RUNTIME_DIR=$trial/run XDG_STATE_HOME=$trial/state XDG_CONFIG_HOME=$trial/config
+export INTENDO_HOME=$trial/intendo INTENDO_AGENTS_DIR=$trial/hub
+export INTENDO_TRY_PROJECT=$project INTENDO_TRY_REAL_HOME=$real_home
+export VISUAL_TEST_ONLY=agents_by_hand VISUAL_TEST_OUTPUT_DIR=$folder/pictures
 if [[ -n $settings ]]; then
     export INTENDO_TRY_SETTINGS=$settings
 fi
 
 stop() {
-    hc server stop || true
-    pkill -f "intendo-agents hub .*$folder" || true
+    if [[ -S $XDG_RUNTIME_DIR/herdr-core/try.sock ]]; then
+        hc server stop || true
+    fi
+    # The trial path is literal even if its name contains regular expression characters.
+    local directory
+    directory=$(printf '%s' "$INTENDO_AGENTS_DIR" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
+    pkill -f "intendo-agents hub .* --directory $directory/hub-[0-9a-f]{16}$" || true
 }
 trap stop EXIT
 
-VISUAL_TEST_ONLY=agents_by_hand VISUAL_TEST_OUTPUT_DIR=$folder/pictures INTENDO_TRY_PROJECT=$project \
-    target/debug/intendo-visual-test-runner
+runner=${CARGO_TARGET_DIR:-target}/debug/intendo-visual-test-runner
+if [[ $mode == with-agents ]]; then
+    HOME=$home "$runner" --with-agents
+else
+    export HOME=$home CFFIXED_USER_HOME=$home TMPDIR=$home/tmp
+    mkdir "$TMPDIR"
+    /usr/bin/sandbox-exec -D "REAL_HOME=$real_home" -D "TRIAL=$trial" \
+        -f script/try-agents.sb "$runner"
+fi

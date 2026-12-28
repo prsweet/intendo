@@ -1,39 +1,54 @@
+//! Drive a real project off screen. Each line on stdin gets an ok or error reply.
+
+mod hidden;
+mod startup;
+mod trial;
+
 use std::io::BufRead as _;
 use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Instant;
 
-use gpui::{MouseButton, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, UpdateGlobal as _};
-use settings::SettingsStore;
+use gpui::{MouseButton, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
+use util::paths::PathWithPosition;
 
 use super::*;
+use crate::intendo;
 
-const HELP: &str = "one of: click <x> <y> | move <x> <y> | drag <x> <y> <to x> <to y> | \
-     scroll <x> <y> <by> | pinch <x> <y> <by> | key <keystrokes> | type <text> | action <name> | \
-     wait <seconds> | picture <name> | quit";
+pub(crate) use hidden::platform;
+pub(crate) use trial::{prepare, requested};
 
-/// Opens the project in `INTENDO_TRY_PROJECT` with real agents, and does what the
-/// lines on stdin say. Each is answered with a line that begins with `ok` or `error`.
-/// This way the whole app can be tried from a shell.
-///
-/// Herdr, the hub and `~/.intendo` are those of the environment. `script/try-agents`
-/// gives it its own. The user's settings are those in the file `INTENDO_TRY_SETTINGS`,
-/// if there is one.
-pub fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
-    let folder = std::env::var("INTENDO_TRY_PROJECT").context("INTENDO_TRY_PROJECT is not set")?;
-    cx.update(|cx| {
-        hc_terminal::init(cx);
-        agent_hub_store::init(cx);
-        agent_connect::init(cx);
-    });
-    if let Ok(path) = std::env::var("INTENDO_TRY_SETTINGS") {
-        let settings = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
-        cx.update(|cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings(&settings, cx).result()
-            })
-        })?;
-    }
-    let app = OpenApp::open(&PathBuf::from(folder).canonicalize()?, WIDE, app_state, cx)?;
+const HELP: &str = "one of: open <path>[:line] | size <width> <height> | appearance light|dark | \
+    click <x> <y> | move <x> <y> | drag <x> <y> <to x> <to y> | scroll <x> <y> <by> | \
+    pinch <x> <y> <by> | key <keystrokes> | type <text> | action <name> [json] | \
+    wait <seconds> | picture <name> | help | quit";
+
+struct Trial {
+    window: WindowHandle<MultiWorkspace>,
+    project_path: PathBuf,
+    pictures: PathBuf,
+}
+
+pub(crate) fn stdout_is_a_pty() -> bool {
+    // The trial has no log file to open.
+    true
+}
+
+pub(crate) fn handle_open_request(_: intendo::OpenRequest, _: Arc<AppState>, _: &mut App) {
+    eprintln!("error external open requests are disabled in the trial");
+}
+
+pub(crate) async fn restore_or_create_workspace(
+    _: Arc<AppState>,
+    _: &mut gpui::AsyncApp,
+) -> Result<()> {
+    anyhow::bail!("workspace restoration is disabled in the trial")
+}
+
+pub(crate) fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
+    cx.background_executor.allow_parking();
+    let app = startup::open(app_state, cx)?;
+    cx.background_executor.forbid_parking();
+    settle(cx);
     let (sender, lines) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -56,19 +71,103 @@ pub fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> R
         }
         let passed = last.elapsed();
         last = Instant::now();
-        pass_time(Duration::from_millis(10), passed, cx);
+        pass_frame(Duration::from_millis(10), passed, cx);
     }
 }
 
-impl OpenApp {
+/// Nothing asks the hidden window for frames, so what waits for its next one is run here.
+/// A menu takes the keyboard that way.
+fn pass_frame(real: Duration, shown: Duration, cx: &mut VisualTestAppContext) {
+    pass_time(real, shown, cx);
+    for window in cx.read(|cx| cx.windows()) {
+        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .log_err();
+    }
+}
+
+impl Trial {
+    fn open_file(&self, input: &str, cx: &mut VisualTestAppContext) -> Result<()> {
+        let target = PathWithPosition::parse_str(input);
+        let path = self
+            .project_path
+            .join(target.path)
+            .canonicalize()
+            .with_context(|| format!("opening {input}"))?;
+        anyhow::ensure!(
+            path.starts_with(&self.project_path) && path.is_file(),
+            "expected a file inside the project"
+        );
+        let workspace = self
+            .window
+            .read_with(cx, |root, _| root.workspace().clone())?;
+        let open = cx.update_window(self.window.into(), |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+            })
+        })?;
+        cx.background_executor.allow_parking();
+        let item = cx.foreground_executor.block_test(open);
+        cx.background_executor.forbid_parking();
+        let item = item?;
+        if let Some(line) = target.row {
+            let editor = item
+                .downcast::<editor::Editor>()
+                .context("line numbers require a text file")?;
+            cx.update_window(self.window.into(), |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    let buffer = editor
+                        .buffer()
+                        .read(cx)
+                        .as_singleton()
+                        .context("expected a single file")?;
+                    let snapshot = buffer.read(cx).snapshot();
+                    let point = snapshot.point_from_external_input(line.saturating_sub(1), 0);
+                    editor.go_to_singleton_buffer_point(point, window, cx);
+                    anyhow::Ok(())
+                })
+            })??;
+        }
+        Ok(())
+    }
+
     fn obey(&self, line: &str, cx: &mut VisualTestAppContext) -> Result<()> {
-        let window = self.window.into();
+        let window = cx.read(|cx| {
+            cx.windows()
+                .into_iter()
+                .find(|window| window.downcast::<SettingsWindow>().is_some())
+                .unwrap_or_else(|| self.window.into())
+        });
         let (command, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let numbers = || {
             let numbers = rest.split_whitespace().map(str::parse::<f32>);
             numbers.collect::<Result<Vec<_>, _>>().context(HELP)
         };
         match command {
+            "help" => println!("{HELP}"),
+            "open" => self.open_file(rest, cx)?,
+            "size" => {
+                let dimensions = numbers()?;
+                let [width, height] = dimensions.as_slice() else {
+                    anyhow::bail!("size <width> <height>");
+                };
+                anyhow::ensure!(
+                    width.is_finite() && *width > 0. && height.is_finite() && *height > 0.,
+                    "expected positive dimensions"
+                );
+                hidden::resize(window, size(px(*width), px(*height)), cx)?;
+            }
+            "appearance" => {
+                let appearance = match rest.trim() {
+                    "light" => theme::Appearance::Light,
+                    "dark" => theme::Appearance::Dark,
+                    _ => anyhow::bail!("appearance light|dark"),
+                };
+                cx.update(|cx| {
+                    theme::SystemAppearance::global_mut(cx).0 = appearance;
+                    theme_settings::reload_theme(cx);
+                    theme_settings::reload_icon_theme(cx);
+                });
+            }
             "click" => {
                 let position = position(&numbers()?)?;
                 cx.simulate_mouse_move(window, position, None, Modifiers::default());
@@ -123,12 +222,23 @@ impl OpenApp {
                 let end = Instant::now() + Duration::try_from_secs_f32(seconds)?;
                 let step = Duration::from_millis(20);
                 while Instant::now() < end {
-                    pass_time(step, step, cx);
+                    pass_frame(step, step, cx);
                 }
             }
-            "picture" => self.picture(rest, cx)?,
+            "picture" => {
+                anyhow::ensure!(!rest.is_empty() && !rest.contains('/'), "picture <name>");
+                cx.update_window(window, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let path = self.pictures.join(format!("{rest}.png"));
+                screenshot::capture(window, cx)?.save(&path)?;
+                println!("{}", path.display());
+            }
             "action" => cx.update_window(window, |_, window, cx| {
-                let action = cx.build_action(rest, None)?;
+                let (name, data) = match rest.trim().split_once(char::is_whitespace) {
+                    Some((name, json)) => (name, Some(serde_json::from_str(json)?)),
+                    None => (rest.trim(), None),
+                };
+                let action = cx.build_action(name, data)?;
                 window.dispatch_action(action, cx);
                 anyhow::Ok(())
             })??,

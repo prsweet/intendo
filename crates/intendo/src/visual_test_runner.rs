@@ -44,6 +44,15 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // INTENDO: check the sandbox and redirect paths before any app globals or threads exist.
+    #[cfg(not(test))]
+    if by_hand::requested()
+        && let Err(error) = by_hand::prepare()
+    {
+        eprintln!("Cannot start the trial: {error:#}");
+        std::process::exit(1);
+    }
+
     // Set INTENDO_STATELESS early to prevent file system access to real config directories
     // This must be done before any code accesses intendo_env_vars::INTENDO_STATELESS
     // SAFETY: We're at the start of main(), before any threads are spawned
@@ -95,9 +104,18 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod screenshot;
 
-// INTENDO
+// INTENDO: begin. Only the interactive trial needs the app's workspace observers.
 #[cfg(target_os = "macos")]
 mod agent_visual_tests;
+
+#[cfg(all(target_os = "macos", not(test)))]
+#[allow(dead_code)] // The normal binary also uses this module for startup and CLI requests.
+mod intendo;
+#[cfg(all(target_os = "macos", not(test)))]
+use agent_visual_tests::by_hand::{
+    self, handle_open_request, restore_or_create_workspace, stdout_is_a_pty,
+};
+// INTENDO: end
 
 #[cfg(target_os = "macos")]
 use {
@@ -169,10 +187,16 @@ use constants::*;
 fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> {
     // Create the visual test context with deterministic task scheduling
     // Use real Assets so that SVG icons render properly
-    let mut cx = VisualTestAppContext::with_asset_source(
-        gpui_platform::current_platform(false),
-        Arc::new(Assets),
-    );
+    // INTENDO: begin. Settings and other secondary windows must be hidden too.
+    let platform = gpui_platform::current_platform(false);
+    #[cfg(not(test))]
+    let platform = by_hand::platform(platform);
+    let mut cx = VisualTestAppContext::with_asset_source(platform, Arc::new(Assets));
+    #[cfg(not(test))]
+    if by_hand::requested() {
+        cx.set_global(db::AppDatabase::test_new());
+    }
+    // INTENDO: end
 
     // Load embedded fonts (IBM Plex Sans, Lilex, etc.) so UI renders with correct fonts
     cx.update(|cx| {
@@ -264,6 +288,12 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
         );
     });
 
+    // INTENDO: the interactive trial supplies the full set of bundled grammars.
+    #[cfg(not(test))]
+    if by_hand::requested() {
+        return by_hand::try_by_hand(app_state, &mut cx);
+    }
+
     // The citation pipeline test renders live preview, which needs both real
     // markdown grammars. Registered after init so no earlier test's file
     // (main.rs, panels) picks up a language it did not have when its
@@ -281,11 +311,9 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // Run until all initialization tasks complete
     cx.run_until_parked();
 
-    // INTENDO: these two have to be asked for, and nothing else runs then.
-    match std::env::var("VISUAL_TEST_ONLY").as_deref() {
-        Ok("agents") => return agent_visual_tests::take_pictures(app_state, &mut cx),
-        Ok("agents_by_hand") => return agent_visual_tests::try_by_hand(app_state, &mut cx),
-        _ => {}
+    // INTENDO: made-up pictures only run when asked for.
+    if std::env::var("VISUAL_TEST_ONLY").as_deref() == Ok("agents") {
+        return agent_visual_tests::take_pictures(app_state, &mut cx);
     }
 
     // Open workspace window

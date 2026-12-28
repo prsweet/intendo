@@ -1,15 +1,14 @@
-//! INTENDO: AI mode in a window that nobody sees. `pictures` shows made-up agents,
-//! `by_hand` opens a real project with real ones.
+//! INTENDO: `pictures` shows made-up agents. `by_hand` opens the full app off screen.
 
 mod branch;
-mod by_hand;
+#[cfg(not(test))]
+pub(crate) mod by_hand;
 mod pictures;
 
 use super::*;
 use agent_ui::AgentPanel;
 use intendo_modes::Mode;
 
-pub use by_hand::try_by_hand;
 pub use pictures::take_pictures;
 
 const WIDE: (f32, f32) = (1440., 900.);

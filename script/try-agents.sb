@@ -1,0 +1,19 @@
+(version 1)
+(allow default)
+
+(define (in-home path) (string-append (param "REAL_HOME") path))
+(deny file-read* file-write*
+    (subpath (in-home "/.intendo"))
+    (subpath (in-home "/.config/intendo"))
+    (subpath (in-home "/.config/herdr-core"))
+    (prefix (in-home "/.local/share/intendo"))
+    (prefix (in-home "/.local/state/intendo"))
+    (prefix (in-home "/.local/state/Intendo"))
+    (prefix (in-home "/Library/Application Support/Intendo"))
+    (prefix (in-home "/Library/Caches/Intendo"))
+    (prefix (in-home "/Library/Logs/Intendo")))
+
+(deny network*)
+(allow network-bind network-inbound (local unix-socket (subpath (param "TRIAL"))))
+(allow network-outbound (remote unix-socket (subpath (param "TRIAL"))))
+(deny mach-lookup (global-name "com.apple.dnssd.service"))
