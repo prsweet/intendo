@@ -74,7 +74,12 @@ pub(super) fn open(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> R
         onboarding::init(cx);
         keymap_editor::init(cx);
         cx.clear_key_bindings();
-        intendo::load_default_keymap(cx);
+        let (keymap, watcher) = settings::watch_config_file(
+            cx.background_executor(),
+            app_state.fs.clone(),
+            paths::keymap_file().clone(),
+        );
+        intendo::handle_keymap_file_changes(keymap, watcher, cx);
         intendo::initialize_workspace(app_state.clone(), cx);
     });
 
