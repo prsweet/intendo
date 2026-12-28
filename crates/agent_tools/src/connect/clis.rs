@@ -4,9 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use agent_launch::AgentCli;
+use agent_launch::{AgentCli, CLI_TIMEOUT, cli_output};
 use anyhow::{Context as _, Result, bail};
-use util::command::{Stdio, new_command};
+use util::command::new_command;
 
 use super::replies::Replies;
 use super::servers::Servers;
@@ -85,7 +85,6 @@ impl Env {
             .with_context(|| format!("could not find {program} on PATH"))?;
         let mut command = new_command(&exe);
         command.args(args);
-        command.stdin(Stdio::null());
         command.env("PATH", &self.path);
         if let Some(home) = &self.home {
             command.env("HOME", home);
@@ -99,7 +98,7 @@ impl Env {
         if let Some(xdg) = &self.xdg_config_home {
             command.env("XDG_CONFIG_HOME", xdg);
         }
-        let output = smol::block_on(command.output())
+        let output = smol::block_on(cli_output(&mut command, CLI_TIMEOUT))
             .with_context(|| format!("failed to run {program} {}", args.join(" ")))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

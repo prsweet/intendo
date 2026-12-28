@@ -672,6 +672,7 @@ dependencies = [
  "anyhow",
  "futures 0.3.34",
  "hc_client",
+ "libc",
  "log",
  "rustix",
  "schemars 1.0.4",

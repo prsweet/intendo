@@ -169,7 +169,9 @@ impl Recipe for OpenCode {
     }
 
     fn has_kept(&self, conversation: &str, _folder: &Path) -> bool {
-        answers(conversation, None).is_ok_and(|page| !page.data.is_empty())
+        answers(conversation, None)
+            .inspect_err(|error| log::warn!("checking whether OpenCode can resume: {error:#}"))
+            .is_ok_and(|page| !page.data.is_empty())
     }
 }
 
@@ -218,7 +220,8 @@ fn answers(conversation: &str, cursor: Option<&str>) -> Result<Answers> {
     }
     let mut command = new_command(CLI.program);
     command.args(["api", "--standalone", "GET", &path]);
-    let output = smol::block_on(command.output()).context("asking what was used")?;
+    let output = smol::block_on(crate::cli_output(&mut command, crate::CLI_TIMEOUT))
+        .context("asking what was used")?;
     if !output.status.success() {
         bail!(
             "it did not say what was used: {}",

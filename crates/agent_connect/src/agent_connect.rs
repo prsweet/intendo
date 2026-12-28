@@ -5,10 +5,9 @@
 #[cfg(all(test, unix))]
 mod tests;
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use agent_launch::{Connection, ConnectionState};
+use agent_launch::{CLI_TIMEOUT, Connection, ConnectionState, cli_output};
 use anyhow::{Context as _, Result, bail};
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render,
@@ -17,7 +16,7 @@ use gpui::{
 use picker::{Picker, PickerDelegate};
 use ui::{Divider, KeyBinding, ListItem, ListItemSpacing, SpinnerLabel, prelude::*};
 use util::ResultExt;
-use util::command::{Stdio, new_command};
+use util::command::new_command;
 use util::paths::PathExt;
 use workspace::{ModalView, Workspace};
 
@@ -236,25 +235,19 @@ async fn make(program: &Path, change: &Change) -> Result<()> {
         true => "connect",
         false => "disconnect",
     };
-    say(program, [what, "--only", change.id.as_str()]).await?;
+    say(program, &[what, "--only", change.id.as_str()]).await?;
     Ok(())
 }
 
 async fn look(program: &Path) -> Result<Vec<Connection>> {
-    let answer = say(program, ["status", "--json"]).await?;
+    let answer = say(program, &["status", "--json"]).await?;
     serde_json::from_str(&answer).context("reading which CLIs are connected")
 }
 
-async fn say(
-    program: &Path,
-    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> Result<String> {
-    let output = new_command(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .output()
+async fn say(program: &Path, arguments: &[&str]) -> Result<String> {
+    let output = cli_output(new_command(program).args(arguments), CLI_TIMEOUT)
         .await
-        .with_context(|| format!("starting {}", program.display()))?;
+        .with_context(|| format!("running `{} {}`", program.display(), arguments.join(" ")))?;
     if !output.status.success() {
         let words = String::from_utf8_lossy(&output.stderr);
         // It says first which CLI it was, for whoever asked about several.

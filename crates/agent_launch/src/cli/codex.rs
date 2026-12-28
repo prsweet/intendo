@@ -225,8 +225,7 @@ fn configured_servers(assignment: &Assignment) -> Result<Vec<String>> {
     struct Server {
         name: String,
     }
-    // `start` is not async, and this takes a few milliseconds.
-    let output = smol::block_on(
+    let output = smol::block_on(crate::cli_output(
         new_command(CLI.program)
             .args([
                 "mcp",
@@ -237,9 +236,9 @@ fn configured_servers(assignment: &Assignment) -> Result<Vec<String>> {
                 "--disable",
                 "apps",
             ])
-            .current_dir(assignment.folder)
-            .output(),
-    )
+            .current_dir(assignment.folder),
+        crate::CLI_TIMEOUT,
+    ))
     .context("asking which tool servers are set up")?;
     if !output.status.success() {
         bail!(

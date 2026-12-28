@@ -6,6 +6,7 @@ mod connection;
 mod hook;
 mod lock;
 mod models;
+mod output;
 #[cfg(test)]
 mod recipe_tests;
 mod shell;
@@ -19,6 +20,7 @@ pub use connection::{Connection, ConnectionState};
 pub use hook::{Hook, answer_hook, read_hook};
 pub use lock::{has_tool, is_usable, program_arguments, program_uses_own_lock};
 pub use models::{Offer, offer};
+pub use output::{CLI_TIMEOUT, cli_output};
 pub use spent::{Conversation, Usage, conversations, note_conversation, usage};
 pub use start::{
     Assignment, Start, ToolServer, can_go_on, is_suited, rules_path, standing, start, with_facts,

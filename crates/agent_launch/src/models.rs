@@ -1,18 +1,13 @@
 //! What a command line agent offers, from the CLI itself: its models, and how much
 //! of the user's limits is left. None of the questions uses any tokens.
 
-use std::time::Duration;
-
 use agent_hub_client::{Account, Model};
 use anyhow::{Context as _, Result, bail};
 use smol::future::FutureExt as _;
 use smol::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use util::command::{Stdio, new_command};
 
-use crate::AgentCli;
-
-/// Some start slowly, and some ask their server first.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::{AgentCli, CLI_TIMEOUT, cli_output};
 
 /// What is known about a CLI once it was asked.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,16 +62,7 @@ pub async fn offer(cli: &AgentCli) -> Result<Offer> {
 
 async fn ask(cli: &AgentCli, question: &Question) -> Result<String> {
     let words = question.arguments.join(" ");
-    let late = async {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "it is asked by the hub, which has no executor of GPUI"
-        )]
-        smol::Timer::after(PATIENCE).await;
-        bail!("no answer to `{words}`")
-    };
     converse(cli, question)
-        .or(late)
         .await
         .with_context(|| format!("`{} {words}`", cli.program))
 }
@@ -86,18 +72,24 @@ async fn converse(cli: &AgentCli, question: &Question) -> Result<String> {
     command
         .args(question.arguments)
         // Not in a project, whose settings it would read.
-        .current_dir(std::env::temp_dir())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true);
+        .current_dir(std::env::temp_dir());
     let Some(input) = &question.input else {
-        let output = command.stdin(Stdio::null()).output().await?;
+        let output = cli_output(&mut command, CLI_TIMEOUT).await?;
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             bail!("it failed: {}", said.trim());
         }
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     };
+    exchange(command, input)
+        .or(crate::output::late(CLI_TIMEOUT))
+        .await
+}
+
+async fn exchange(mut command: util::command::Command, input: &Input) -> Result<String> {
     let mut process = command
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;

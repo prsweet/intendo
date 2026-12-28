@@ -34,6 +34,56 @@ fn run_bin(temp: &Path, bin_dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn connect_finishes_when_the_window_blocks_sigchld() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin)?;
+    std::fs::create_dir(root.join("codex-home"))?;
+    write_script(
+        &bin,
+        "codex",
+        r#"exec >/dev/null 2>&1
+printf '[mcp_servers.intendo]\ncommand = "%s"\n' "$5" > "$CODEX_HOME/config.toml"
+/bin/chmod 600 "$CODEX_HOME/config.toml""#,
+    );
+    // Start Connect with the mask it inherits from a dispatch worker,
+    // without changing the signal mask of the test runner.
+    let mut command = util::command::new_command("python3");
+    command
+        .env_clear()
+        .env("HOME", root)
+        .env("CODEX_HOME", root.join("codex-home"))
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            r#"
+import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+os.environ["PATH"] = sys.argv[1]
+os.execv(sys.argv[2], sys.argv[2:])
+"#,
+        ])
+        .arg(&bin)
+        .arg(env!("CARGO_BIN_EXE_intendo-agents"))
+        .args(["connect", "--only", "codex"]);
+    let output = smol::block_on(agent_launch::cli_output(
+        &mut command,
+        Duration::from_secs(3),
+    ))?;
+    assert!(root.join("codex-home/config.toml").is_file());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[test]
 fn cli_status_connect_idempotent_and_disconnect_with_isolated_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path();
