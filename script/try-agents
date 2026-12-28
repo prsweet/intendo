@@ -2,7 +2,7 @@
 # Tries AI mode as a user would: the real app with real agents, but without a window.
 # It reads one line at a time, such as `click 240 90` or `picture plan`, does it and
 # answers `ok` or `error`. Herdr, the hub and `~/.intendo` are its own, in <folder>,
-# where the pictures go too.
+# where the pictures go too. INTENDO_TRY_SETTINGS can name a file with settings.
 #
 #   ./script/try-agents <a throwaway repository> <folder>
 
@@ -21,12 +21,16 @@ cargo build -p intendo --bin intendo-visual-test-runner --features visual-tests
 cargo build -p agent_tools
 
 # Whoever runs this may be in a terminal of Herdr, which says so in the environment.
+settings=${INTENDO_TRY_SETTINGS:-}
 while read -r name; do
     unset "$name"
 done < <(compgen -e | grep -E '^(HC|INTENDO)_')
 export HC_SESSION=try
 export XDG_RUNTIME_DIR=$folder/run XDG_STATE_HOME=$folder/state XDG_CONFIG_HOME=$folder/config
 export INTENDO_HOME=$folder/intendo INTENDO_AGENTS_DIR=$folder/hub
+if [[ -n $settings ]]; then
+    export INTENDO_TRY_SETTINGS=$settings
+fi
 
 stop() {
     hc server stop || true

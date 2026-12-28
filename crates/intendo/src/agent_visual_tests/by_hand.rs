@@ -2,7 +2,8 @@ use std::io::BufRead as _;
 use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Instant;
 
-use gpui::{MouseButton, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase};
+use gpui::{MouseButton, PinchEvent, ScrollDelta, ScrollEvent, TouchPhase, UpdateGlobal as _};
+use settings::SettingsStore;
 
 use super::*;
 
@@ -15,7 +16,8 @@ const HELP: &str = "one of: click <x> <y> | move <x> <y> | drag <x> <y> <to x> <
 /// This way the whole app can be tried from a shell.
 ///
 /// Herdr, the hub and `~/.intendo` are those of the environment. `script/try-agents`
-/// gives it its own.
+/// gives it its own. The user's settings are those in the file `INTENDO_TRY_SETTINGS`,
+/// if there is one.
 pub fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
     let folder = std::env::var("INTENDO_TRY_PROJECT").context("INTENDO_TRY_PROJECT is not set")?;
     cx.update(|cx| {
@@ -23,6 +25,14 @@ pub fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> R
         agent_hub_store::init(cx);
         agent_connect::init(cx);
     });
+    if let Ok(path) = std::env::var("INTENDO_TRY_SETTINGS") {
+        let settings = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.set_user_settings(&settings, cx).result()
+            })
+        })?;
+    }
     let app = OpenApp::open(&PathBuf::from(folder).canonicalize()?, WIDE, app_state, cx)?;
     let (sender, lines) = channel();
     std::thread::spawn(move || {
