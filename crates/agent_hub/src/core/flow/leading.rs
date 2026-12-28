@@ -313,6 +313,26 @@ fn a_single_display_still_needs_a_yes_and_belongs_to_that_chat_alone() {
     assert_eq!(identity(&mut world, "one"), from_chat("one"));
 }
 
+#[test]
+fn whoever_led_before_an_update_still_does() {
+    let mut world = World::new();
+    display(&mut world, "t2", "Cases");
+    world
+        .core
+        .terminal_updated("t2", world.now_ms, |r| r.created_ms = 7);
+    lead(&mut world, None);
+    allow(&mut world, "t2");
+    // As it was written down before other chats than those that lead were known.
+    let mut saved = serde_json::to_value(&world.core.hub).unwrap();
+    let link = saved["chats"]["t2"].as_object_mut().unwrap();
+    assert!(link.remove("created_ms").is_some());
+    world.core.hub = serde_json::from_value(saved).unwrap();
+    world.replace_hub();
+    let caller = identity(&mut world, "one");
+    assert_eq!(caller, Caller::Agent("t2".into()));
+    assert!(world.core.adopted_manager(&caller));
+}
+
 fn identity(world: &mut World, name: &str) -> Caller {
     world
         .core
