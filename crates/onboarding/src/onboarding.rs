@@ -229,6 +229,11 @@ impl Onboarding {
         );
 
         cx.new(|cx| {
+            // INTENDO: Setup needs the registry even when no agent is configured yet.
+            if let Some(registry) = project::AgentRegistryStore::try_global(cx) {
+                cx.observe(&registry, |_, _, cx| cx.notify()).detach();
+                registry.update(cx, |store, cx| store.refresh(cx));
+            }
             cx.spawn(async move |this, cx| {
                 font_family_cache.prefetch(cx).await;
                 this.update(cx, |_, cx| {

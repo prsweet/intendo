@@ -335,13 +335,12 @@ impl AgentServerStore {
             .get::<AllAgentServersSettings>(None)
             .clone();
 
-        // If we don't have agents from the registry loaded yet, trigger a
-        // refresh, which will cause this function to be called again
+        // INTENDO: A project can open before the saved registry has finished loading.
         let registry_store = AgentRegistryStore::try_global(cx);
         if new_settings.has_registry_agents()
             && let Some(registry) = registry_store.as_ref()
         {
-            registry.update(cx, |registry, cx| registry.refresh_if_stale(cx));
+            registry.update(cx, |registry, cx| registry.refresh_if_missing(cx));
         }
 
         let registry_agents_by_id = registry_store

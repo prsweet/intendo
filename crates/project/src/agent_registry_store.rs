@@ -118,7 +118,9 @@ struct GlobalAgentRegistryStore(Entity<AgentRegistryStore>);
 
 impl Global for GlobalAgentRegistryStore {}
 
+// INTENDO: begin. Wait for the saved registry before deciding whether a configured agent needs a fetch.
 pub struct AgentRegistryStore {
+    loading_cache: bool,
     fs: Arc<dyn Fs>,
     http_client: Arc<dyn HttpClient>,
     agents: Vec<RegistryAgent>,
@@ -131,8 +133,7 @@ pub struct AgentRegistryStore {
 impl AgentRegistryStore {
     /// Initialize the global AgentRegistryStore.
     ///
-    /// This loads the cached registry from disk. If the cache is empty but there
-    /// are registry agents configured in settings, it will trigger a network fetch.
+    /// Fetch only if the saved list lacks a configured registry agent.
     /// Otherwise, call `refresh()` explicitly when you need fresh data
     /// (e.g., when opening the Agent Registry page).
     pub fn init_global(
@@ -147,13 +148,21 @@ impl AgentRegistryStore {
         let store = cx.new(|cx| Self::new(fs, http_client, cx));
         cx.set_global(GlobalAgentRegistryStore(store.clone()));
 
-        store.update(cx, |store, cx| {
-            if store.agents.is_empty() {
-                store.refresh(cx);
-            }
-        });
-
         store
+    }
+
+    pub(crate) fn refresh_if_missing(&mut self, cx: &mut Context<Self>) {
+        use crate::agent_server_store::{
+            AllAgentServersSettings, CustomAgentServerSettings::Registry,
+        };
+
+        let settings = AllAgentServersSettings::get_global(cx);
+        let missing = settings.iter().any(|(id, setting)| {
+            matches!(setting, Registry { .. }) && self.agent(&AgentId::new(id.clone())).is_none()
+        });
+        if missing && !self.loading_cache {
+            self.refresh_if_stale(cx);
+        }
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -172,6 +181,7 @@ impl AgentRegistryStore {
             fs,
             http_client: http_client::FakeHttpClient::with_404_response(),
             agents,
+            loading_cache: false,
             is_fetching: false,
             fetch_error: None,
             pending_refresh: None,
@@ -248,6 +258,8 @@ impl AgentRegistryStore {
                 this.is_fetching = false;
                 match result {
                     Ok(agents) => {
+                        // Even an empty response supersedes an unfinished read from disk.
+                        this.loading_cache = false;
                         this.agents = agents;
                         this.fetch_error = None;
                     }
@@ -282,6 +294,7 @@ impl AgentRegistryStore {
             fs: fs.clone(),
             http_client,
             agents: Vec::new(),
+            loading_cache: false,
             is_fetching: false,
             fetch_error: None,
             pending_refresh: None,
@@ -303,10 +316,12 @@ impl AgentRegistryStore {
             return;
         }
 
-        cx.spawn(async move |this, cx| -> Result<()> {
+        self.loading_cache = true;
+        let executor = cx.background_executor().clone();
+        let cached = async move {
             let cache_path = registry_cache_path();
             if !fs.is_file(&cache_path).await {
-                return Ok(());
+                return Ok(Vec::new());
             }
 
             let bytes = fs
@@ -316,12 +331,18 @@ impl AgentRegistryStore {
             let index: RegistryIndex =
                 serde_json::from_slice(&bytes).context("parsing cached registry")?;
 
-            let executor = cx.background_executor().clone();
-            let agents =
-                build_registry_agents(fs, http_client, index, bytes, false, &executor).await?;
+            build_registry_agents(fs, http_client, index, bytes, false, &executor).await
+        };
+        cx.spawn(async move |this, cx| -> Result<()> {
+            let agents = cached.await.log_err().unwrap_or_default();
 
             this.update(cx, |this, cx| {
+                if !this.loading_cache {
+                    return;
+                }
+                this.loading_cache = false;
                 this.agents = agents;
+                this.refresh_if_missing(cx);
                 cx.notify();
             })?;
 
@@ -330,6 +351,7 @@ impl AgentRegistryStore {
         .detach_and_log_err(cx);
     }
 }
+// INTENDO: end
 
 struct RegistryFetchResult {
     index: RegistryIndex,
