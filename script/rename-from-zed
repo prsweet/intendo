@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gives Zed's tree our names: in the text, and in the names of files and folders.
 
-    script/rename-from-zed [folder]
+    script/rename-from-zed [--check | --no-cargo] [folder]
 
 Intendo is built on Zed and goes on merging from it. If its names were changed by hand,
 every merge would be thousands of conflicts. So this script changes them, always in the
@@ -14,6 +14,7 @@ It works on the files that git knows and on new ones that are not ignored. Runni
 changes nothing. At the end it prints which old names are left, and formats the code.
 """
 
+import argparse
 import collections
 import os
 import re
@@ -50,7 +51,7 @@ KEEP = [
     r"zed_dot_dev|ZedDotDev",
     r"EditPredictionProvider::Zed\b|edit_predictions\.zed\b|(?<=\"provider\": )\"zed\"",
     r"LanguageModelProviderName::new\(\"Zed\"\)",
-    # Its telemetry. We send none, and what is sent does not help Intendo.
+    # Only the two exact onboarding messages below change their account of who receives data.
     r"(?<=Help improve )Zed|(?<=Help fix )Zed",
     # What its servers read, and others that ask for the name of the program.
     r"[Xx]-[Zz]ed-[\w-]+",
@@ -100,10 +101,13 @@ KEEP_IN = {
     r"crates/\w+/resources/windows/\w+\.iss": r"(?<=UrlScheme )\"zed\"",
     # A container that a project describes, also for colleagues who use Zed.
     r"crates/dev_container/": r"\"zed\"",
-    # GitHub, OpenAI, OpenRouter and Zed's telemetry know the program under this name.
+    # This is the source of the import, not the destination.
+    r"crates/onboarding/src/basics_page\.rs": r'"Zed"(?=\.into\(\),\s*&intendo_migration::ImportZedSettings)',
+    # Only the exact app title below changes, not other names in provider data.
+    r"crates/open_router/": r'"Zed"',
+    # GitHub, OpenAI and Zed's telemetry know the program under this name.
     r"crates/copilot/src/copilot\.rs": r"(?<=name: )\"zed(?:-copilot)?\"",
     r"crates/openai_subscribed/": r"\"zed\"",
-    r"crates/open_router/": r"\"Zed\"",
     r"crates/client/src/telemetry\.rs": r"\"zed\"",
 }
 
@@ -156,6 +160,155 @@ DROPPED_LINES = {
     ".cargo/config.toml": r"(?m)^xtask = .*\n",
     ".config/nextest.toml": r"(?m)^\[\[profile\.default\.overrides\]\]\nfilter = 'package\(collab\).*\n.*\n\n",
 }
+
+
+# After normalizing the name and path, match the same text on upstream and on main.
+# These descriptions apply to Intendo's defaults, even in generated settings help.
+METRICS = "Send usage data and identifiers to the configured server (zed.dev by default)."
+DIAGNOSTICS = "Fetch crash reports from remote computers. Uploads require a separately configured destination."
+REPORTING = "Control usage and crash reporting."
+SERVER = "Server for accounts, extensions and usage reports. The default is https://zed.dev."
+OLD_METRICS = "Send anonymized usage data like what languages you're using Intendo with."
+OLD_SERVER = "The URL of the Intendo server to connect to."
+DENSITY = "Note: This setting is still experimental."
+TRACKER = " See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)"
+ABOUT_LABEL = '''Label::new("Version")
+                                    .color(Color::Muted)
+                                    .size(LabelSize::XSmall),
+                            )
+                            .child(Label::new(self.full_version.clone()).size(LabelSize::Small))'''
+
+CORRECTIONS = {
+    "crates/onboarding/src/basics_page.rs": [
+        ("Help improve Zed by sending anonymous usage data", METRICS),
+        ("Help fix Zed by sending crash reports so we can fix critical issues fast", DIAGNOSTICS),
+    ],
+    "crates/settings_ui/src/page_data.rs": [
+        ("Send debug information like crash reports.", DIAGNOSTICS),
+        (OLD_METRICS, METRICS),
+        (OLD_SERVER, SERVER),
+    ],
+    "crates/settings_content/src/settings_content.rs": [
+        (OLD_SERVER, SERVER),
+        ("Control what info is collected by Intendo.", REPORTING, 2),
+        ("Send debug info like crash reports.\n    ///\n    /// Default: true",
+         DIAGNOSTICS + "\n    ///\n    /// Default: false"),
+        (OLD_METRICS + "\n    ///\n    /// Default: true", METRICS + "\n    ///\n    /// Default: false"),
+    ],
+    "assets/settings/default.json": [
+        ("Control what info is collected by Intendo.", REPORTING),
+        ("Send debug info like crash reports.", DIAGNOSTICS),
+        (OLD_METRICS, METRICS),
+    ],
+    "assets/settings/initial_user_settings.json": [
+        ("For information on how to configure Intendo, see the Intendo",
+         "For settings shared with the upstream editor, see its"),
+    ],
+    "assets/keymaps/initial.json": [
+        ("For information on binding keys, see the Intendo", "For shared key binding syntax, see the upstream editor's"),
+    ],
+    "assets/keymaps/macos/sublime_text.json": [
+        ("Currently busted: https://github.com/zed-industries/feedback/issues/898",
+         "This shortcut does not work yet."),
+    ],
+    **{f"crates/{path}.rs": [(DENSITY + TRACKER, "This display density setting is experimental.")]
+       for path in ("settings_content/src/theme", "theme_settings/src/settings", "theme/src/ui_density")},
+    "crates/edit_prediction/src/zeta.rs": [
+        ('ErrorAction::link("Update Intendo", "https://zed.dev/releases")', "ErrorAction::dismiss()"),
+    ],
+    "crates/intendo/src/main.rs": [
+        ("zed://agent received but the AgentPanel is not registered", "An agent link arrived without an active agent panel"),
+        (("URLs can either be `file://` or `zed://` scheme, or relative to <https://zed.dev>.",
+          "URLs can either be `file://` or `intendo://` scheme, or relative to <https://zed.dev>."),
+         "Use file:// or intendo:// links, or a channel link on the configured server."),
+    ],
+    "crates/intendo/src/intendo/open_url_modal.rs": [
+        ('editor.set_placeholder_text("zed://...", window, cx);',
+         'editor.set_placeholder_text("intendo://...", window, cx);'),
+    ],
+    "crates/intendo_actions/src/lib.rs": [
+        ("Opens a zed:// URL within the application.", "Opens an intendo:// link within the application."),
+    ],
+    "crates/install_cli/src/register_intendo_scheme.rs": [
+        ("Registers the zed:// URL scheme handler.", "Registers Intendo to open intendo:// links."),
+    ],
+    "crates/intendo/src/intendo.rs": [
+        ("Error registering zed:// scheme", "Could not register intendo:// links"),
+        (r'"{}\nCommit: {}\nVersion: {}"', r'"{}\nCommit: {}\nEditor build: {}"'),
+        (r'"{}\nVersion: {}", self.message, self.full_version',
+         r'"{}\nEditor build: {}", self.message, self.full_version'),
+        (ABOUT_LABEL, ABOUT_LABEL.replace('"Version"', '"Editor build"')),
+    ],
+    "crates/util/src/util.rs": [
+        ("};\n\npub fn truncate(s: &str, max_chars: usize) -> &str {", '''};
+
+// INTENDO: Registration and both share commands must use the same scheme.
+pub const INTENDO_URL_SCHEME: &str = "intendo";
+pub const SKILL_SHARE_LINK_HOST: &str = "skill";
+
+pub fn intendo_setting_link(path: &str) -> String {
+    format!("{INTENDO_URL_SCHEME}://settings/{path}")
+}
+
+pub fn truncate(s: &str, max_chars: usize) -> &str {'''),
+    ],
+    "crates/client/src/client.rs": [
+        ('/// prefix for the zed:// url scheme\npub const INTENDO_URL_SCHEME: &str = "zed";',
+         '// INTENDO: Only our own scheme can be registered with the operating system.\n'
+         'pub use util::INTENDO_URL_SCHEME;'),
+    ],
+    "crates/agent_skills/agent_skills.rs": [
+        ('''/// The `zed://` scheme used by share links.
+const SKILL_SHARE_LINK_SCHEME: &str = "zed";
+/// The host (the part after `zed://`) that identifies a skill share link.
+const SKILL_SHARE_LINK_HOST: &str = "skill";''', '''// INTENDO: Share skills with the same scheme as settings.
+use util::{INTENDO_URL_SCHEME as SKILL_SHARE_LINK_SCHEME, SKILL_SHARE_LINK_HOST};'''),
+        ("The `zed://` deep-link prefix", "The `intendo://` deep-link prefix"),
+        ("Build a shareable `zed://skill?data=…", "Build a shareable `intendo://skill?data=…"),
+        ("embedded in a `zed://skill?data=…", "embedded in an `intendo://skill?data=…"),
+        ('.strip_prefix("zed://skill?data=")', '.strip_prefix("intendo://skill?data=")'),
+    ],
+    "crates/settings_ui/src/settings_ui.rs": [
+        ('format!("zed://settings/{}", path)', 'util::intendo_setting_link(path)'),
+    ],
+    "crates/terminal/src/alacritty/hyperlinks.rs": [
+        ("|ftp://|zed://)", "|ftp://|intendo://|zed://)"),
+    ],
+    "crates/open_router/src/open_router.rs": [
+        ('const OPEN_ROUTER_APP_TITLE: &str = "Zed";', 'const OPEN_ROUTER_APP_TITLE: &str = "Intendo";'),
+        ('''let mut headers = Vec::with_capacity(extra_headers.iter().len() + 2);
+    headers.push((
+        http::HeaderName::from_static("http-referer"),
+        http::HeaderValue::from_static("https://zed.dev"),
+    ));''', "let mut headers = Vec::with_capacity(extra_headers.iter().len() + 1);"),
+        ('''.header("Authorization", format!("Bearer {}", api_key))
+        .header("HTTP-Referer", "https://zed.dev")
+        .header("X-Title", OPEN_ROUTER_APP_TITLE)''', '''.header("Authorization", format!("Bearer {}", api_key))
+        .header("X-Title", OPEN_ROUTER_APP_TITLE)'''),
+        ('assert_eq!(headers["http-referer"], "https://zed.dev");',
+         'assert!(!headers.contains_key("http-referer"));'),
+        ('assert_eq!(headers["x-title"], OPEN_ROUTER_APP_TITLE);', 'assert_eq!(headers["x-title"], "Intendo");'),
+    ],
+    "crates/git/src/repository.rs": [
+        (f'("GIT_{role}_EMAIL".to_string(), "hi@zed.dev".to_string())',
+         f'(\n            "GIT_{role}_EMAIL".to_string(),\n            "checkpoint@intendo.invalid".to_string(),\n        )')
+        for role in ("AUTHOR", "COMMITTER")
+    ],
+}
+
+
+def correct(text, name):
+    for old, new, *counts in CORRECTIONS.get(name, ()):
+        expected = counts[0] if counts else 1
+        originals = (old,) if isinstance(old, str) else old
+        before, after = sum(text.count(original) for original in originals), text.count(new)
+        if (before, after) == (expected, 0):
+            for original in originals:
+                text = text.replace(original, new)
+        elif (before, after) != (0, expected):
+            sys.exit(f"{name}: expected {expected} old or corrected occurrence(s) of {old!r}, "
+                     f"found {before} old and {after} corrected")
+    return text
 
 
 def git(folder, *arguments):
@@ -362,11 +515,16 @@ def print_what_is_left(texts):
 
 
 def main():
-    folder = git(sys.argv[1] if len(sys.argv) > 1 else ".", "rev-parse", "--show-toplevel").strip()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", nargs="?", default=".")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="fail on pending changes without writing or running Cargo")
+    mode.add_argument("--no-cargo", action="store_true", help="only apply the file transformations")
+    args = parser.parse_args()
+    folder = git(args.folder, "rev-parse", "--show-toplevel").strip()
     names = files_in(folder)
     dropped = [name for name in names if DROPPED.match(name)]
     unused = taken_from_workspace(folder, dropped)
-    drop(folder, dropped)
     names = [name for name in names if name not in dropped]
     unused -= taken_from_workspace(folder, names)
     on_disk = read_all(folder, names)
@@ -374,17 +532,32 @@ def main():
     packages = re.findall(r'(?m)^name = "(.*)"\nversion = .*\nsource = ', texts.get("Cargo.lock", ""))
     rules = Rules(sorted({name for name in packages if re.search(r"(?<![a-z])zed(?![a-z])", name)}))
 
-    new_texts = {}
-    for name, text in texts.items():
-        new_text = rules.apply(text, name) if re.search("zed", text, re.IGNORECASE) else text
-        if new_text != on_disk[name]:
-            new_texts[name] = sort_lock_file(new_text) if name == "Cargo.lock" else new_text
     # A path is not a sentence, so what stays in our sentences does not stay in it.
     may_move = lambda name: not STAYS.match(name) or MOVES_WITH_ITS_CRATE.match(name)
     moves = {name: rules.apply(name, "") for name in names if may_move(name)}
     moves = {old: new for old, new in moves.items() if old != new}
+
+    new_texts = {}
+    missing = set(CORRECTIONS)
+    for name, text in texts.items():
+        new_text = rules.apply(text, name) if re.search("zed", text, re.IGNORECASE) else text
+        target = moves.get(name, name)
+        missing.discard(target)
+        new_text = correct(new_text, target)
+        if new_text != on_disk[name]:
+            new_texts[name] = sort_lock_file(new_text) if name == "Cargo.lock" else new_text
     refuse_taken_names(texts, new_texts, moves, set(names))
 
+    if missing:
+        sys.exit("Missing files for rename rules: " + ", ".join(sorted(missing)))
+    if args.check:
+        pending = sorted(set(dropped) | set(new_texts) | set(moves))
+        if pending:
+            sys.exit("Pending renames:\n  " + "\n  ".join(pending))
+        print("No pending renames.")
+        return
+
+    drop(folder, dropped)
     for name, text in new_texts.items():
         with open(os.path.join(folder, name), "w", newline="") as file:
             file.write(text)
@@ -395,6 +568,8 @@ def main():
     )
     print_what_is_left({**texts, **new_texts})
     sys.stdout.flush()
+    if args.no_cargo:
+        return
     # This takes what only the dropped crates needed out of `Cargo.lock`.
     metadata = ["cargo", "metadata", "--format-version", "1"]
     subprocess.run(metadata, cwd=folder, stdout=subprocess.DEVNULL, check=True)

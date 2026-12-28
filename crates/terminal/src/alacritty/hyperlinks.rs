@@ -19,7 +19,7 @@ use util::paths::{PathStyle, UrlExt};
 
 use crate::Range;
 
-const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file://|git://|ssh:|ftp://|zed://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>"\s{-}\^⟨⟩`']+"#;
+const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|https://|http://|news:|file://|git://|ssh:|ftp://|intendo://|zed://)[^\u{0000}-\u{001F}\u{007F}-\u{009F}<>"\s{-}\^⟨⟩`']+"#;
 const WIDE_CHAR_SPACERS: Flags =
     Flags::from_bits(Flags::LEADING_WIDE_CHAR_SPACER.bits() | Flags::WIDE_CHAR_SPACER.bits())
         .unwrap();
@@ -552,6 +552,22 @@ mod tests {
             "open zed://channel/the-channel and zed://settings/theme now",
             vec!["zed://channel/the-channel", "zed://settings/theme"],
         );
+    }
+
+    // INTENDO: A truncated query would lose the shared skill.
+    #[test]
+    fn shared_links_keep_their_full_path_and_query() {
+        for link in [
+            "intendo://file/src/main.rs:12:4",
+            "zed://file/src/main.rs:12:4",
+            "intendo://settings/theme",
+            "zed://settings/theme",
+            "intendo://skill?data=YWJj",
+            "zed://skill?data=YWJj",
+        ] {
+            re_test(URL_REGEX, &format!("open {link} now"), vec![link]);
+            assert!(util::intendo_links::SharedLink::parse(link).is_some());
+        }
     }
 
     #[test]

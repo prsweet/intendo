@@ -1,6 +1,6 @@
 // Intendo keymap
 //
-// For information on binding keys, see the Intendo
+// For shared key binding syntax, see the upstream editor's
 // documentation: https://zed.dev/docs/key-bindings
 //
 // To see the default key bindings run `intendo: open default keymap`

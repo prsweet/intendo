@@ -673,7 +673,7 @@ fn handle_api_response<T>(
                             ErrorSeverity::Critical
                         }
                         fn primary_action(&self) -> ErrorAction {
-                            ErrorAction::link("Update Intendo", "https://zed.dev/releases")
+                            ErrorAction::dismiss()
                         }
                     }
 

@@ -61,7 +61,7 @@ pub enum OpenRequestKind {
         external_source_prompt: Option<ExternalSourcePrompt>,
     },
     InstallSkill {
-        /// Full `SKILL.md` contents embedded in a `zed://skill` share link.
+        /// Full `SKILL.md` contents embedded in an `intendo://skill` share link.
         content: String,
     },
     DockMenuAction {
@@ -169,8 +169,6 @@ impl OpenRequest {
                 });
             } else if let Some(file) = url.strip_prefix("file://") {
                 this.parse_local_file_path(file)
-            } else if let Some(file) = url.strip_prefix("zed://file") {
-                this.parse_local_file_path(file)
             } else if let Some(file) = url.strip_prefix("zed://ssh") {
                 let ssh_url = "ssh:/".to_string() + file;
                 this.parse_ssh_file_path(&ssh_url, cx)?
@@ -178,8 +176,6 @@ impl OpenRequest {
                 this.kind = Some(OpenRequestKind::Extension {
                     extension_id: extension_id.to_string(),
                 });
-            } else if url.starts_with(agent_skills::SKILL_SHARE_LINK_PREFIX) {
-                this.parse_skill_install_url(&url)?
             } else if let Some(agent_path) = url.strip_prefix("zed://agent") {
                 this.parse_agent_url(agent_path)
             } else if url == "zed://" || url == "zed://open" || url == "zed://open/" {
@@ -187,12 +183,6 @@ impl OpenRequest {
             } else if let Some(schema_path) = url.strip_prefix("zed://schemas/") {
                 this.kind = Some(OpenRequestKind::BuiltinJsonSchema {
                     schema_path: schema_path.to_string(),
-                });
-            } else if url == "zed://settings" || url == "zed://settings/" {
-                this.kind = Some(OpenRequestKind::Setting { setting_path: None });
-            } else if let Some(setting_path) = url.strip_prefix("zed://settings/") {
-                this.kind = Some(OpenRequestKind::Setting {
-                    setting_path: Some(setting_path.to_string()),
                 });
             } else if let Some(clone_path) = url.strip_prefix("zed://git/clone") {
                 this.parse_git_clone_url(clone_path)?
@@ -202,6 +192,18 @@ impl OpenRequest {
                 this.parse_ssh_file_path(&url, cx)?
             } else if let Some(intendo_link) = parse_intendo_link(&url, cx) {
                 match intendo_link {
+                    // INTENDO: Use the same link recognition as the palette and terminal.
+                    IntendoLink::Shared(link) => match link {
+                        util::intendo_links::SharedLink::File(file) => {
+                            this.parse_local_file_path(&file)
+                        }
+                        util::intendo_links::SharedLink::Setting(setting_path) => {
+                            this.kind = Some(OpenRequestKind::Setting { setting_path });
+                        }
+                        util::intendo_links::SharedLink::Skill => {
+                            this.parse_skill_install_url(&url)?
+                        }
+                    },
                     IntendoLink::Channel { channel_id } => {
                         this.join_channel = Some(channel_id);
                     }
@@ -247,7 +249,7 @@ impl OpenRequest {
     }
 
     fn parse_skill_install_url(&mut self, url: &str) -> Result<()> {
-        // Format: zed://skill?data=<base64url of SKILL.md contents>
+        // Format: intendo://skill?data=<base64url of SKILL.md contents>
         let content = agent_skills::decode_skill_share_link(url)?;
         self.kind = Some(OpenRequestKind::InstallSkill { content });
         Ok(())
@@ -1803,11 +1805,32 @@ mod tests {
             parse("intendo://", cx).kind,
             Some(OpenRequestKind::FocusApp)
         ));
-        match parse("intendo://settings/theme", cx).kind {
-            Some(OpenRequestKind::Setting { setting_path }) => {
-                assert_eq!(setting_path.as_deref(), Some("theme"))
-            }
-            kind => panic!("expected a setting request, got {kind:?}"),
+        let setting = util::intendo_setting_link("theme");
+        let skill = agent_skills::encode_skill_share_link("abc");
+        assert_eq!(setting, "intendo://settings/theme");
+        assert_eq!(skill, "intendo://skill?data=YWJj");
+        for prefix in ["intendo://", "zed://"] {
+            let file = parse(&format!("{prefix}file/C:/src/my%20file.rs:12:4"), cx);
+            let encoded = parse(
+                &format!("{prefix}file%2FC%3A%2Fsrc%2Fmy%20file.rs:12:4"),
+                cx,
+            );
+            assert_eq!(encoded.open_paths, file.open_paths);
+            assert_eq!(
+                file.open_paths,
+                vec![url_path_to_path(
+                    "/C:/src/my file.rs:12:4",
+                    PathStyle::local()
+                )]
+            );
+            assert!(matches!(
+                parse(&setting.replacen("intendo://", prefix, 1), cx).kind,
+                Some(OpenRequestKind::Setting { setting_path: Some(path) }) if path == "theme"
+            ));
+            assert!(matches!(
+                parse(&skill.replacen("intendo://", prefix, 1), cx).kind,
+                Some(OpenRequestKind::InstallSkill { content }) if content == "abc"
+            ));
         }
     }
 

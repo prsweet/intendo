@@ -2861,7 +2861,7 @@ impl Terminal {
         }
     }
 
-    pub fn mouse_up(&mut self, e: &MouseUpEvent, mode: MouseInputMode, cx: &Context<Self>) {
+    pub fn mouse_up(&mut self, e: &MouseUpEvent, mode: MouseInputMode, cx: &mut Context<Self>) {
         let setting = TerminalSettings::get_global(cx);
 
         let position = e.position - self.last_content.terminal_bounds.bounds.origin;
@@ -2920,7 +2920,14 @@ impl Terminal {
                     .get(mouse_cell_index)
                     .and_then(|cell| cell.hyperlink())
                 {
-                    cx.open_url(link.uri());
+                    // INTENDO: Plain clicks on OSC 8 links bypass the modifier-click handler.
+                    if util::intendo_links::SharedLink::parse(link.uri()).is_some() {
+                        cx.emit(Event::Open(MaybeNavigationTarget::Url(
+                            link.uri().to_owned(),
+                        )));
+                    } else {
+                        cx.open_url(link.uri());
+                    }
                 } else if e.modifiers.secondary(cx) {
                     self.events
                         .push_back(InternalEvent::FindHyperlink(position, true));
@@ -5506,6 +5513,23 @@ mod tests {
             ($terminal:ident, $event:pat) => {
                 $terminal.events.iter().any(|event| matches!(event, $event))
             };
+        }
+
+        // INTENDO: An embedded link can hide the old scheme behind a label.
+        #[gpui::test]
+        fn plain_click_on_a_shared_link_opens_it_in_the_editor(cx: &mut TestAppContext) {
+            let terminal =
+                init_terminal_test(cx, b"\x1b]8;;zed://settings/theme\x07Theme\x1b]8;;\x07");
+            let mut events = cx.events(&terminal);
+            terminal.update(cx, |terminal, cx| {
+                let position = point(px(2.0), px(2.0));
+                left_mouse_down_at(terminal, position, cx);
+                left_mouse_up_at(terminal, position, cx);
+            });
+            assert_eq!(
+                events.try_recv().unwrap(),
+                Event::Open(MaybeNavigationTarget::Url("zed://settings/theme".into()))
+            );
         }
 
         #[gpui::test]

@@ -4339,9 +4339,15 @@ fn parse_upstream_track(upstream_track: &str) -> Result<UpstreamTracking> {
 fn checkpoint_author_envs() -> HashMap<String, String> {
     HashMap::from_iter([
         ("GIT_AUTHOR_NAME".to_string(), "Intendo".to_string()),
-        ("GIT_AUTHOR_EMAIL".to_string(), "hi@zed.dev".to_string()),
+        (
+            "GIT_AUTHOR_EMAIL".to_string(),
+            "checkpoint@intendo.invalid".to_string(),
+        ),
         ("GIT_COMMITTER_NAME".to_string(), "Intendo".to_string()),
-        ("GIT_COMMITTER_EMAIL".to_string(), "hi@zed.dev".to_string()),
+        (
+            "GIT_COMMITTER_EMAIL".to_string(),
+            "checkpoint@intendo.invalid".to_string(),
+        ),
     ])
 }
 
@@ -4578,6 +4584,19 @@ mod tests {
         );
 
         (remote_directory, clone_directory)
+    }
+
+    // INTENDO: New checkpoints must not impersonate a real mailbox.
+    #[test]
+    fn checkpoints_use_a_non_deliverable_identity() {
+        let env = checkpoint_author_envs();
+        for role in ["AUTHOR", "COMMITTER"] {
+            assert_eq!(env[&format!("GIT_{role}_NAME")], "Intendo");
+            assert_eq!(
+                env[&format!("GIT_{role}_EMAIL")],
+                "checkpoint@intendo.invalid"
+            );
+        }
     }
 
     fn test_commit_envs() -> HashMap<String, String> {

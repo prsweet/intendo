@@ -19,6 +19,7 @@ pub mod shell_builder;
 pub mod shell_env;
 
 pub mod disambiguate;
+pub mod intendo_links; // INTENDO: The terminal and skill encoder cannot depend on the client.
 pub mod markdown;
 pub mod path_list;
 pub mod paths;
@@ -53,6 +54,14 @@ pub use util_macros::{line_endings, path, uri};
 pub use self::shell::{
     get_default_system_shell, get_default_system_shell_preferring_bash, get_system_shell,
 };
+
+// INTENDO: Registration and both share commands must use the same scheme.
+pub const INTENDO_URL_SCHEME: &str = "intendo";
+pub const SKILL_SHARE_LINK_HOST: &str = "skill";
+
+pub fn intendo_setting_link(path: &str) -> String {
+    format!("{INTENDO_URL_SCHEME}://settings/{path}")
+}
 
 pub fn truncate(s: &str, max_chars: usize) -> &str {
     match s.char_indices().nth(max_chars) {

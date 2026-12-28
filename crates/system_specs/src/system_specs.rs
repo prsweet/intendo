@@ -108,7 +108,7 @@ impl Display for SystemSpecs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let os_information = format!("OS: {} {}", self.os_name, self.os_version);
         let app_version_information = format!(
-            "Intendo: v{} (Zed {}, {}) {}{}", // INTENDO: ours, and what it is built on
+            "Intendo: v{} (editor build {}, {}) {}{}", // INTENDO: ours, and what it is built on
             intendo_update::INTENDO_VERSION,
             self.app_version,
             match &self.commit_sha {

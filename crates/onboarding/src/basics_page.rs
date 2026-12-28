@@ -252,7 +252,7 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
             SwitchField::new(
                 "onboarding-telemetry-metrics",
                 None::<&str>,
-                Some("Help improve Zed by sending anonymous usage data".into()),
+                Some("Send usage data and identifiers to the configured server (zed.dev by default).".into()),
                 if TelemetrySettings::get_global(cx).metrics {
                     ui::ToggleState::Selected
                 } else {
@@ -292,7 +292,7 @@ fn render_telemetry_section(tab_index: &mut isize, cx: &App) -> impl IntoElement
                 "onboarding-telemetry-crash-reports",
                 None::<&str>,
                 Some(
-                    "Help fix Zed by sending crash reports so we can fix critical issues fast"
+                    "Fetch crash reports from remote computers. Uploads require a separately configured destination."
                         .into(),
                 ),
                 if TelemetrySettings::get_global(cx).diagnostics {
@@ -509,7 +509,7 @@ fn render_import_settings_section(tab_index: &mut isize, cx: &mut App) -> impl I
     // INTENDO: begin. A Zed import, since Intendo no longer shares Zed's settings.
     let imports: [(SharedString, &dyn Action, bool); 3] = [
         (
-            "Intendo".into(),
+            "Zed".into(),
             &intendo_migration::ImportZedSettings { skip_prompt: false },
             intendo_migration::zed_settings_imported(cx),
         ),

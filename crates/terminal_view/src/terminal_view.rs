@@ -1250,6 +1250,17 @@ fn subscribe_for_terminal_events(
                 }
 
                 Event::Open(maybe_navigation_target) => match maybe_navigation_target {
+                    // INTENDO: An old link must not send the user to another installed editor.
+                    MaybeNavigationTarget::Url(url)
+                        if util::intendo_links::SharedLink::parse(url).is_some() =>
+                    {
+                        window.dispatch_action(
+                            Box::new(intendo_actions::OpenIntendoUrl {
+                                url: url.as_str().into(),
+                            }),
+                            cx,
+                        );
+                    }
                     MaybeNavigationTarget::Url(url) => cx.open_url(url),
                     MaybeNavigationTarget::PathLike(path_like_target) => open_path_like_target(
                         &workspace,

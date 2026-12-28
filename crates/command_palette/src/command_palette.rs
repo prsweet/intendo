@@ -1423,6 +1423,43 @@ mod tests {
         }
     }
 
+    // INTENDO: Pasted links should open inside this editor, including older links.
+    #[gpui::test]
+    async fn shared_links_select_the_internal_open_action(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(Toggle);
+        let palette = workspace.update(cx, |workspace, cx| {
+            workspace.active_modal::<CommandPalette>(cx).unwrap()
+        });
+        let picker = palette.read_with(cx, |palette, _| palette.picker.clone());
+
+        for link in [
+            "intendo://file/src/main.rs:12:4",
+            "zed://file/src/main.rs:12:4",
+            "intendo://settings/theme",
+            "zed://settings/theme",
+            "intendo://skill?data=YWJj",
+            "zed://skill?data=YWJj",
+        ] {
+            palette.update_in(cx, |palette, window, cx| {
+                palette.set_query(link, window, cx)
+            });
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, _| {
+                let command = picker.delegate.selected_command().unwrap();
+                assert!(
+                    command
+                        .action
+                        .partial_eq(&OpenIntendoUrl { url: link.into() })
+                );
+            });
+        }
+    }
+
     #[gpui::test]
     async fn test_selected_command_none_when_no_matches(cx: &mut TestAppContext) {
         let app_state = init_test(cx);

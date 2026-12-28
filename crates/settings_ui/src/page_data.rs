@@ -429,7 +429,7 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("Privacy"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Telemetry Diagnostics",
-                description: "Send debug information like crash reports.",
+                description: "Fetch crash reports from remote computers. Uploads require a separately configured destination.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("telemetry.diagnostics"),
@@ -451,7 +451,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Telemetry Metrics",
-                description: "Send anonymized usage data like what languages you're using Intendo with.",
+                description: "Send usage data and identifiers to the configured server (zed.dev by default).",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("telemetry.metrics"),
@@ -9695,7 +9695,7 @@ fn network_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Server URL",
-                description: "The URL of the Intendo server to connect to.",
+                description: "Server for accounts, extensions and usage reports. The default is https://zed.dev.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("server_url"),

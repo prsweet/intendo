@@ -724,7 +724,7 @@
     "show_worktree_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
-    // INTENDO: disable Zed onboarding banners and title-bar sign-in button by default.
+    // INTENDO: Hide setup banners and the sign-in button by default.
     // Whether to show onboarding banners in the titlebar.
     "show_onboarding_banner": false,
     // Whether to show user picture in the titlebar.
@@ -1328,7 +1328,7 @@
     // Maximum content width in pixels when limit_content_width is enabled.
     // Content will be centered within the panel.
     "max_content_width": 850,
-    // INTENDO: no default model pointing at Zed's hosted provider.
+    // INTENDO: Let people choose their own model.
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
     // from the last entry in this list that matches the model's provider and name. In each entry, both provider
     // and model are optional, so that you can specify parameters for either one.
@@ -1846,15 +1846,13 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Control what info is collected by Intendo.
+  // Control usage and crash reporting.
   "telemetry": {
-    // INTENDO: begin. Off by default: these go to Zed's servers, which
-    // Intendo's maintainers never see, so they would only send an Intendo user's
-    // data to a third party. Intendo collects no telemetry of its own.
+    // INTENDO: begin. Sharing is off because the default server belongs to Zed.
     //
-    // Send debug info like crash reports.
+    // Fetch crash reports from remote computers. Uploads require a separately configured destination.
     "diagnostics": false,
-    // Send anonymized usage data like what languages you're using Intendo with.
+    // Send usage data and identifiers to the configured server (zed.dev by default).
     "metrics": false,
     // INTENDO: end
     // Allow sending requests to Anthropic models that cannot be offered with
@@ -2091,7 +2089,7 @@
   "edit_predictions": {
     // Whether to show the edit prediction button in the status bar.
     "button": true,
-    // INTENDO: default to no edit prediction provider instead of Zed's hosted service.
+    // INTENDO: Leave edit predictions off until a provider is chosen.
     // Which edit prediction provider to use.
     "provider": "none",
     // Disable edit predictions for files matching these glob patterns.

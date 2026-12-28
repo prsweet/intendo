@@ -1915,14 +1915,17 @@ impl ProtoClient for Client {
     }
 }
 
-/// prefix for the zed:// url scheme
-pub const INTENDO_URL_SCHEME: &str = "zed";
+// INTENDO: Only our own scheme can be registered with the operating system.
+pub use util::INTENDO_URL_SCHEME;
 
 /// A parsed Intendo link that can be handled internally by the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntendoLink {
+    Shared(util::intendo_links::SharedLink),
     /// Join a channel: `zed.dev/channel/channel-name-123` or `zed://channel/channel-name-123`
-    Channel { channel_id: u64 },
+    Channel {
+        channel_id: u64,
+    },
     /// Open channel notes: `zed.dev/channel/channel-name-123/notes` or with heading `notes#heading`
     ChannelNotes {
         channel_id: u64,
@@ -1936,14 +1939,15 @@ pub enum IntendoLink {
 /// that should be handled internally by the application.
 /// Returns [`None`] for links that should be opened in the browser.
 pub fn parse_intendo_link(link: &str, cx: &App) -> Option<IntendoLink> {
+    // INTENDO: The palette and editor must handle shared links without opening another app.
+    if let Some(shared) = util::intendo_links::SharedLink::parse(link) {
+        return Some(IntendoLink::Shared(shared));
+    }
     let server_url = &ClientSettings::get_global(cx).server_url;
     let path = link
         .strip_prefix(server_url)
         .and_then(|result| result.strip_prefix('/'))
-        .or_else(|| {
-            link.strip_prefix(INTENDO_URL_SCHEME)
-                .and_then(|result| result.strip_prefix("://"))
-        })?;
+        .or_else(|| util::intendo_links::path(link))?;
 
     let mut parts = path.split('/');
 

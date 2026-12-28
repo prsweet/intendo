@@ -651,7 +651,7 @@
     },
   },
   // INTENDO: formatting shortcuts writers expect in a note. They win over
-  // Zed's cmd-b (toggle left dock) and cmd-i (signature help) only inside
+  // cmd-b (toggle left dock) and cmd-i (signature help) only inside
   // markdown editors. Headings take Google Docs' cmd-alt digits, since
   // Typora's cmd digits switch panes here.
   {

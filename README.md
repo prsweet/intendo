@@ -26,8 +26,8 @@ code yourself, a full editor is one key away.
 - **Agents you keep.** Save an agent with its instructions and it remembers what it learned
   about your project. Save a whole team and use it again.
 - **Work that lasts.** Agents go on after you close the window.
-- **Editor** — everything Zed's editor does, plus live-preview Markdown, Typst,
-  LaTeX, PDFs and notebooks.
+- **Editor.** Write code, preview Markdown, Typst and LaTeX as you type,
+  read PDFs and work with notebooks.
 
 All you install besides Intendo is the CLI of an agent that you already use.
 

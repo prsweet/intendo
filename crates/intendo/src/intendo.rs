@@ -1278,7 +1278,7 @@ fn register_actions(
         .register_action(|_, _: &install_cli::RegisterIntendoScheme, window, cx| {
             cx.spawn_in(window, async move |workspace, cx| {
                 // INTENDO: Intendo claims its own scheme; zed:// stays with Zed.
-                cx.update(|_, cx| cx.register_url_scheme("intendo"))?.await?;
+                install_cli::register_intendo_scheme(cx).await?;
                 workspace.update_in(cx, |workspace, _, cx| {
                     struct RegisterIntendoScheme;
 
@@ -1296,7 +1296,7 @@ fn register_actions(
                 Ok(())
             })
             .detach_and_prompt_err(
-                "Error registering zed:// scheme",
+                "Could not register intendo:// links",
                 window,
                 cx,
                 |_, _, _| None,
@@ -1569,19 +1569,14 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let full_version: SharedString = AppVersion::global(cx).to_string().into();
-            let version = env!("CARGO_PKG_VERSION");
-
+            // INTENDO: Keep the editor build for support, separate from our release.
             let debug = if cfg!(debug_assertions) {
-                "(debug)"
+                " (debug)"
             } else {
                 ""
             };
-            // INTENDO: our own version, and the version of the Zed that it is built on.
-            let message: SharedString = format!(
-                "Intendo {} (Zed {version}) {debug}", // INTENDO: see above
-                intendo_update::INTENDO_VERSION
-            )
-            .into();
+            let message: SharedString =
+                format!("Intendo {}{debug}", intendo_update::INTENDO_VERSION).into();
             let commit = AppCommitSha::try_global(cx)
                 .map(|sha| sha.full())
                 .filter(|commit| !commit.is_empty())
@@ -1602,11 +1597,11 @@ fn open_about_window(cx: &mut App) {
             let content = match self.commit.as_ref() {
                 Some(commit) => {
                     format!(
-                        "{}\nCommit: {}\nVersion: {}",
+                        "{}\nCommit: {}\nEditor build: {}",
                         self.message, commit, self.full_version
                     )
                 }
-                None => format!("{}\nVersion: {}", self.message, self.full_version),
+                None => format!("{}\nEditor build: {}", self.message, self.full_version),
             };
             cx.write_to_clipboard(ClipboardItem::new_string(content));
             window.remove_window();
@@ -1650,7 +1645,7 @@ fn open_about_window(cx: &mut App) {
                                 .child(Label::new(commit).size(LabelSize::Small))
                             })
                             .child(
-                                Label::new("Version")
+                                Label::new("Editor build")
                                     .color(Color::Muted)
                                     .size(LabelSize::XSmall),
                             )

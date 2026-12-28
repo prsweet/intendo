@@ -472,7 +472,7 @@ pub struct SettingsContent {
     /// Default: off
     pub reduce_motion: Option<ReduceMotionMode>,
 
-    /// The URL of the Intendo server to connect to.
+    /// Server for accounts, extensions and usage reports. The default is https://zed.dev.
     pub server_url: Option<String>,
 
     /// The URL used as the key for credential storage.
@@ -484,7 +484,7 @@ pub struct SettingsContent {
 
     /// Configuration for session-related features
     pub session: Option<SessionSettingsContent>,
-    /// Control what info is collected by Intendo.
+    /// Control usage and crash reporting.
     pub telemetry: Option<TelemetrySettingsContent>,
 
     /// Configuration of the terminal in Intendo.
@@ -793,17 +793,17 @@ impl From<Option<String>> for AudioOutputDeviceName {
     }
 }
 
-/// Control what info is collected by Intendo.
+/// Control usage and crash reporting.
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Debug, MergeFrom)]
 pub struct TelemetrySettingsContent {
-    /// Send debug info like crash reports.
+    /// Fetch crash reports from remote computers. Uploads require a separately configured destination.
     ///
-    /// Default: true
+    /// Default: false
     pub diagnostics: Option<bool>,
-    /// Send anonymized usage data like what languages you're using Intendo with.
+    /// Send usage data and identifiers to the configured server (zed.dev by default).
     ///
-    /// Default: true
+    /// Default: false
     pub metrics: Option<bool>,
     /// Allow sending requests to Anthropic models that cannot be offered with
     /// Zero Data Retention.
