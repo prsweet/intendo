@@ -64,7 +64,9 @@ pub fn init(client: Arc<Client>, workspace_store: Entity<WorkspaceStore>, cx: &m
             return;
         };
         remote_client.update(cx, |remote_client, cx| {
-            if !client.telemetry().diagnostics_enabled() {
+            // INTENDO: The server deletes the reports that it hands over, so without a place for
+            // them they stay where they are.
+            if !client.telemetry().diagnostics_enabled() || MINIDUMP_ENDPOINT.is_none() {
                 return;
             }
             let request = remote_client
