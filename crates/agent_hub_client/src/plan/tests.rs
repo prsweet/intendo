@@ -260,7 +260,7 @@ fn a_step_reads_as_one_object() {
     assert_eq!(json["state"]["step"], "in_review");
     assert!(json.get("advice").is_none());
     assert_eq!(serde_json::from_value::<Step>(json).unwrap(), step);
-    step.draft.advice = Some(crate::RequestId(17));
+    step.draft.advice = Some(crate::Advice::Answer(crate::RequestId(17)));
     let json = serde_json::to_value(&step).unwrap();
     assert_eq!(json["advice"], 17);
     assert_eq!(serde_json::from_value::<Step>(json).unwrap(), step);

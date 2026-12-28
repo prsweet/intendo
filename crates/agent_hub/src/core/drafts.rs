@@ -101,7 +101,10 @@ impl Core {
             if draft.title.trim().is_empty() || draft.task.trim().is_empty() {
                 mistakes.push(format!("{name} needs a title and a task"));
             }
-            if let Some(id) = draft.advice
+            if let Some(id) = draft
+                .advice
+                .as_ref()
+                .and_then(|advice| advice.request(None))
                 && let Err(error) = self.advice(project, id)
             {
                 mistakes.push(format!("{name}: {error}"));

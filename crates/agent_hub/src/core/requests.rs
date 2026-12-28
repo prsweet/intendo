@@ -3,7 +3,9 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{Ask, Chat, Outcome, Party, Reply, Request, RequestId, RequestNumber, Seat};
+use agent_hub_client::{
+    Ask, Chat, Outcome, Party, Plan, PlanId, Reply, Request, RequestId, RequestNumber, Seat,
+};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -12,21 +14,12 @@ use super::delivery::{BEGIN_LIMIT_MS, Message, STOPPED_GRACE_MS};
 use super::terminals::{Activity, Terminal};
 use super::{Caller, Core, Delivery, Effect, SavedPlan, TerminalId};
 
-impl SavedPlan {
-    pub(crate) fn advice(&self) -> impl Iterator<Item = RequestId> {
-        let current = self.plan.branches.iter().flat_map(|branch| &branch.steps);
-        let proposed = self.plan.change.iter().flat_map(|change| &change.branches);
-        current
-            .map(|step| &step.draft)
-            .chain(proposed.flat_map(|branch| &branch.steps))
-            .filter_map(|draft| draft.advice)
-    }
-}
-
 /// A request with what the hub alone needs to know about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedRequest {
     pub request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_plan: Option<PlanId>,
     // The addresses of these two TerminalIds are already in the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_created_ms: Option<u64>,
@@ -49,7 +42,8 @@ impl SavedRequest {
     pub(crate) const RECENT: usize = 200;
 
     pub(super) fn asked_by(&self, terminal: &Terminal) -> bool {
-        terminal.id().matches_request(
+        matches_request(
+            &terminal.id(),
             &self.request.from,
             self.from_created_ms,
             self.request.asked_ms,
@@ -63,24 +57,26 @@ impl SavedRequest {
         } else {
             self.sent_ms
         };
-        terminal
-            .id()
-            .matches_request(&self.request.to, self.to_created_ms, before)
+        matches_request(&terminal.id(), &self.request.to, self.to_created_ms, before)
     }
 }
 
-impl TerminalId {
-    fn matches_request(&self, party: &Party, created_ms: Option<u64>, before: u64) -> bool {
-        party.address.as_ref() == Some(&self.address)
-            && match created_ms {
-                Some(known) => self.created_ms == known,
-                // An address from an older record can only be reused by a later terminal.
-                None => self.created_ms < before,
-            }
-    }
+fn matches_request(
+    terminal: &TerminalId,
+    party: &Party,
+    created_ms: Option<u64>,
+    before: u64,
+) -> bool {
+    party.address.as_ref() == Some(&terminal.address)
+        && match created_ms {
+            Some(known) => terminal.created_ms == known,
+            // An address from an older record can only be reused by a later terminal.
+            None => terminal.created_ms < before,
+        }
 }
 
 struct Asker {
+    plan: Option<PlanId>,
     party: Party,
     chat: Option<Chat>,
 }
@@ -148,6 +144,7 @@ impl Core {
         }
         self.require_herdr()?;
         let from = Asker {
+            plan: None,
             party: self.party_of(caller)?,
             chat: match caller {
                 Caller::Assistant { chat, .. } => chat.clone(),
@@ -184,6 +181,26 @@ impl Core {
             }
         }
         Ok(request)
+    }
+
+    pub(super) fn ask_for_step(
+        &mut self,
+        plan: &Plan,
+        address: &str,
+        task: &str,
+        now_ms: u64,
+    ) -> Result<RequestId> {
+        let from = Asker {
+            party: Party {
+                address: None,
+                name: format!("plan {}", plan.id),
+            },
+            plan: Some(plan.id),
+            chat: None,
+        };
+        Ok(self
+            .ask_running(&plan.project, from, address, task, now_ms)?
+            .id)
     }
 
     fn ask_running(
@@ -248,6 +265,9 @@ impl Core {
             bail!("request {id} was for {to}, not for you");
         }
         match &request.outcome {
+            Outcome::Waiting if saved.from_plan.is_some() => {
+                bail!("Wait for question {id} before answering it.")
+            }
             Outcome::Waiting | Outcome::Working | Outcome::NoReply { .. } => {}
             Outcome::Answered { .. } => bail!("request {id} has its answer already"),
             Outcome::Failed { reason } => bail!("request {id} is over: {reason}"),
@@ -273,7 +293,13 @@ impl Core {
             text, places, sure, ..
         } = reply;
         self.finish_request(id, Outcome::Answered { text, places, sure }, now_ms);
-        self.news_of_answer(id);
+        if self
+            .requests
+            .get(&id)
+            .is_some_and(|request| request.from_plan.is_none())
+        {
+            self.news_of_answer(id);
+        }
         self.advance(now_ms);
         self.request(id)
             .cloned()
@@ -443,6 +469,7 @@ impl Core {
             outcome: Outcome::Waiting,
         };
         let saved = SavedRequest {
+            from_plan: from.plan,
             from_created_ms: self.terminal_created_ms(&request.from),
             to_created_ms: self.terminal_created_ms(&request.to),
             request: request.clone(),
@@ -562,7 +589,7 @@ impl Core {
 
     /// Whether `to` already waits for `from`, so that asking it would make a
     /// circle in which nobody ever answers.
-    fn would_wait_for_itself(&self, from: &Party, to: &Party) -> bool {
+    pub(super) fn would_wait_for_itself(&self, from: &Party, to: &Party) -> bool {
         let mut waiting = vec![to];
         let mut seen = Vec::new();
         while let Some(party) = waiting.pop() {
@@ -648,6 +675,17 @@ impl Core {
         let Some((id, verdict)) = self.verdict(address, now_ms) else {
             return;
         };
+        // Only an explicit answer counts for a step. What is on the screen of the
+        // user's chat isn't collected.
+        if matches!(verdict, Verdict::ReadScreen)
+            && let Some(saved) = self
+                .requests
+                .get(&id)
+                .filter(|saved| saved.from_plan.is_some())
+        {
+            let reason = format!("{} stopped without answering", saved.request.to.name);
+            return self.finish_request(id, Outcome::Failed { reason }, now_ms);
+        }
         let Some(terminal) = self.terminals.get_mut(address) else {
             return;
         };

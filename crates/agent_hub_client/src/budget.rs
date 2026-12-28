@@ -81,9 +81,11 @@ impl Plan {
 
     /// Whether there is room for one more branch, which those that have begun and did
     /// not get to work yet need themselves.
-    pub fn has_room_for_a_branch(&self) -> bool {
+    pub fn has_room_for_a_branch(&self, waits_for_advice: impl Fn(&Branch) -> bool) -> bool {
         let branches = self.branches.iter();
-        let about_to = branches.filter(|branch| branch.is_about_to_work()).count();
+        let about_to = branches
+            .filter(|branch| branch.is_about_to_work() && !waits_for_advice(branch))
+            .count();
         self.at_work() + (about_to as u32) < self.budget.at_once
     }
 

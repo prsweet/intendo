@@ -30,7 +30,7 @@ impl BranchActions {
                 id.clone(),
                 cx,
             );
-            detail.set_step(&step, cx);
+            detail.set_step(&step, &self.project, cx);
             Some(detail)
         };
         cx.notify();

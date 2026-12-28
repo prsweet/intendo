@@ -1,6 +1,6 @@
 use agent_hub_client::{
-    AgentChoice, Branch, BranchId, Plan, PlanId, Seat, Step, StepId, StepKind, StepState,
-    tokens_in_words,
+    Advice, AdviceStatus, AgentChoice, Branch, BranchId, Outcome, Plan, PlanId, Seat, Step, StepId,
+    StepKind, StepState, tokens_in_words,
 };
 use agent_hub_store::ProjectAgents;
 use agent_picker::AgentOptions;
@@ -77,12 +77,43 @@ impl Detail {
         Self::new(place, actions.into(), None, cx)
     }
 
-    pub(crate) fn set_step(&self, step: &Step, cx: &mut App) {
+    pub(crate) fn set_step(&self, step: &Step, project: &Entity<ProjectAgents>, cx: &mut App) {
         let outcome = match &step.state {
             StepState::Failed { reason } => reason.as_str(),
             state => state.answer().unwrap_or_default(),
         };
-        set_text(&self.task, &step.draft.task, cx);
+        let mut task = String::new();
+        if let Some(Advice::Ask {
+            name,
+            question,
+            chat,
+        }) = &step.draft.advice
+        {
+            // A link or comment in the question must be visible before approval.
+            let name = Markdown::escape(name);
+            let question = Markdown::escape(question);
+            task.push_str(&format!(
+                "Question for {name} ({})\n\n{question}\n\n",
+                chat.address
+            ));
+        }
+        let asked = match &step.advice_status {
+            Some(AdviceStatus::Answered(id)) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = step
+            .draft
+            .advice
+            .as_ref()
+            .and_then(|advice| advice.request(asked))
+            && let Some(state) = project.read(cx).state()
+            && let Some(request) = state.requests.iter().find(|request| request.id == id)
+            && let Outcome::Answered { text, .. } = &request.outcome
+        {
+            task.push_str(&format!("Advice\n\n{text}\n\n"));
+        }
+        task.push_str(&step.draft.task);
+        set_text(&self.task, &task, cx);
         set_text(&self.outcome, outcome, cx);
     }
 
@@ -275,7 +306,7 @@ impl PlanView {
         match &detail.place.step {
             None => set_text(&detail.task, &about(&branch.branch), cx),
             Some(id) => match branch.step(id) {
-                Some(step) => detail.set_step(&step.step, cx),
+                Some(step) => detail.set_step(&step.step, &self.project, cx),
                 None => self.detail = None,
             },
         }

@@ -81,8 +81,18 @@ pub struct Permission {
     pub detail: String,
 }
 
+/// Herdr can give the address to another terminal after a restart.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TerminalId {
+    pub address: String,
+    #[serde(rename = "made_ms")]
+    pub created_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Agent {
+    #[serde(default)]
+    pub created_ms: u64,
     pub address: String,
     pub name: String,
     /// The saved agent it was started from.

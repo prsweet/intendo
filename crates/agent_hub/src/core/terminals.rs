@@ -6,24 +6,15 @@ use std::path::Path;
 use agent_hub_client::{Need, Outcome, Party, RequestId};
 use agent_launch::AgentCli;
 use hc_client::TerminalRecord;
-use serde::{Deserialize, Serialize};
 
 use super::delivery::{BEGIN_LIMIT_MS, Message, TOOLS_GRACE_MS};
 use super::directory::Starter;
 use super::membership::Places;
 use super::news::Told;
 use super::turns::{Turn, Typed};
-use super::{Core, Delivery};
+use super::{Core, Delivery, TerminalId};
 
 const ENDED: &str = "ended before it answered";
-
-/// Herdr can give the address to another terminal after a restart.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TerminalId {
-    pub address: String,
-    #[serde(rename = "made_ms")]
-    pub created_ms: u64,
-}
 
 /// A program that was started and has not been given anything yet.
 #[derive(Clone, Debug)]

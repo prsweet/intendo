@@ -180,7 +180,7 @@ impl BranchActions {
                 .and_then(|id| branch?.step(id))
                 .cloned();
             match step {
-                Some(step) => detail.set_step(&step, cx),
+                Some(step) => detail.set_step(&step, &self.project, cx),
                 None => self.expanded_step = None,
             }
         }

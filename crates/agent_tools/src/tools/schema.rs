@@ -157,7 +157,16 @@ impl Reader<'_> {
     /// `value` as `schema` wants it. Small mistakes that can only mean one thing are
     /// put right, everything else is a problem.
     fn value(&mut self, schema: &Value, value: Value, at: &str) -> Option<Value> {
-        let kind = schema.get("type").and_then(Value::as_str)?;
+        let kind = match schema.get("type")? {
+            Value::Array(types) if types.as_slice() == ["integer", "object"] => {
+                if whole_number(&value).is_some() {
+                    "integer"
+                } else {
+                    "object"
+                }
+            }
+            kind => kind.as_str()?,
+        };
         let value = match (kind, value) {
             // Some models write what is inside of a call as text.
             ("object" | "array", Value::String(text)) => match serde_json::from_str(&text) {

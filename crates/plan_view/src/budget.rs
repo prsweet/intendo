@@ -1,7 +1,9 @@
 //! What the whole plan may use. The user can change it before the plan runs and while it
 //! does.
 
-use agent_hub_client::{BranchState, Budget, PlanState, SetBudget, time_in_words, tokens_in_words};
+use agent_hub_client::{
+    AdviceStatus, BranchState, Budget, PlanState, SetBudget, time_in_words, tokens_in_words,
+};
 use ui::prelude::*;
 
 use crate::PlanView;
@@ -141,7 +143,14 @@ impl PlanView {
             let left = time_in_words(until_ms.saturating_sub(now_ms));
             return Some(format!("{cli} is used up, new in {left}"));
         }
-        (!plan.has_room_for_a_branch()).then(|| "Waits until others are done".into())
+        let waits_for_advice = |branch: &agent_hub_client::Branch| {
+            branch
+                .steps
+                .iter()
+                .any(|step| matches!(step.advice_status, Some(AdviceStatus::Waiting)))
+        };
+        (!plan.has_room_for_a_branch(waits_for_advice))
+            .then(|| "Waits until others are done".into())
     }
 
     fn set_budget(&mut self, call: SetBudget, cx: &mut Context<Self>) {

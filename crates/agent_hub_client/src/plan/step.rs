@@ -6,6 +6,35 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 
+/// An existing answer or a question approved with this step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Advice {
+    Answer(crate::RequestId),
+    Ask {
+        chat: crate::TerminalId,
+        name: String,
+        question: String,
+    },
+}
+
+impl Advice {
+    pub fn request(&self, asked: Option<crate::RequestId>) -> Option<crate::RequestId> {
+        match self {
+            Self::Answer(id) => Some(*id),
+            Self::Ask { .. } => asked,
+        }
+    }
+}
+
+/// Only in the editor's view. The answer itself is kept with the request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdviceStatus {
+    Waiting,
+    Answered(crate::RequestId),
+}
+
 /// What a manager proposes for one step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepDraft {
@@ -14,9 +43,9 @@ pub struct StepDraft {
     pub title: String,
     /// What the employee has to do.
     pub task: String,
-    /// The answer to this request goes with the task as advice.
+    /// Shown to the user before approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advice: Option<crate::RequestId>,
+    pub advice: Option<Advice>,
     pub who: AgentChoice,
     #[serde(flatten)]
     pub kind: StepKind,
@@ -78,6 +107,8 @@ pub struct Step {
     /// From the plan's history, only in the editor's view of an open branch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sent_comments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice_status: Option<AdviceStatus>,
     /// Whether the user chose who does it, which the manager of the branch keeps to.
     #[serde(default)]
     pub is_users_choice: bool,
@@ -155,6 +186,7 @@ impl Step {
             returned: 0,
             attempts: Vec::new(),
             sent_comments: Vec::new(),
+            advice_status: None,
             is_users_choice: false,
             why_later: None,
         }

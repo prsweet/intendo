@@ -40,6 +40,7 @@ Project manager            one per project, plans everything
   they use: everybody more reads the project once more.
 - A branch manager may change its own branch without asking, with as many employees at once as
   the user approved. A change to the plan itself is approved again.
+  A new question to a running chat always needs the user's approval in the chart.
 - Employees can't start agents. Three levels and no more.
 - Every one of them is the real command line agent in a terminal that the user can look at and
   type into.

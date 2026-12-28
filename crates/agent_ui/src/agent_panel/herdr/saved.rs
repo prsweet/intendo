@@ -440,7 +440,9 @@ mod tests {
             id: StepId("code".into()),
             title: "Code".into(),
             task: "Write it".into(),
-            advice: Some(agent_hub_client::RequestId(17)),
+            advice: Some(agent_hub_client::Advice::Answer(
+                agent_hub_client::RequestId(17),
+            )),
             who: AgentChoice::New(new),
             kind: StepKind::Read,
             after: Vec::new(),

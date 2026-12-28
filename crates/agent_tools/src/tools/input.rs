@@ -149,6 +149,23 @@ pub struct PlanBranch {
     pub why: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Advice {
+    Answer(u64),
+    Ask(Question),
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(!default)]
+pub struct Question {
+    /// Name or address of a running chat marked for advice in `list_agents`.
+    pub ask: String,
+    /// What to ask before the employee starts.
+    pub question: String,
+}
+
 /// One job for one agent.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -164,9 +181,12 @@ pub struct Step {
     /// all changes of the branch. So say none of that again. It has a folder of its own, so
     /// name files from the top of the project, such as `src/main.rs`.
     pub task: String,
-    /// The number of an answered request in this project. The employee gets the answer
-    /// as advice from its author. Leave the answer out of `task`.
-    pub advice: Option<u64>,
+    /// Give a request number to reuse its answer in this project.
+    /// Give {ask, question} to ask a running chat when the step is ready.
+    /// The chat only answers and the employee does the work.
+    /// For a new question in `plan_branch`, use `ask_manager` instead.
+    #[schemars(with = "Option<Question>", extend("type" = ["integer", "object"]))]
+    pub advice: Option<Advice>,
     pub agent: Agent,
     /// `write` changes files. `review` says whether what one step wrote is good, before it
     /// goes into the branch. `test` uses what is in the branch as its user would, and says

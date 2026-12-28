@@ -3,6 +3,7 @@
 //! happens comes in through a method with the time it happened, and what has to be
 //! done about it comes out of [`Core::take_effects`].
 
+mod advice;
 mod answer_delivery;
 mod appoint;
 #[cfg(test)]
@@ -60,6 +61,7 @@ use agent_hub_client::{
 };
 use anyhow::{Context as _, Result, bail};
 
+pub use agent_hub_client::TerminalId;
 pub use answer_delivery::Delivery;
 pub use changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT};
 pub use directory::Worker;
@@ -73,7 +75,7 @@ pub use requests::{SavedRequest, Shown};
 pub use same_files::Edits;
 pub use seats::SavedHub;
 pub use starts::{AfterACrash, Launch, Launched, NotLaunched, Program};
-pub use terminals::{End, TerminalId};
+pub use terminals::End;
 pub use usage::SeatStart;
 pub use user_chat::SavedMessage;
 
@@ -353,6 +355,7 @@ impl Core {
             for plan in &mut state.plans {
                 if let Some(saved) = self.plans.get(&plan.id) {
                     saved.show_comments(plan);
+                    self.show_advice(saved, plan);
                 }
             }
         } else {

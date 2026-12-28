@@ -66,6 +66,13 @@ impl Core {
     fn transfer(&self, address: &str, link: Option<Link>, project: Project) -> Result<Transfer> {
         self.require_herdr()?;
         let terminal = self.terminals.get(address).context("this chat is gone")?;
+        if self.requests.values().any(|asked| {
+            asked.from_plan.is_some()
+                && asked.request.outcome.is_open()
+                && self.would_wait_for_itself(&terminal.party(), &asked.request.to)
+        }) {
+            bail!("A plan is waiting for your advice. Answer before taking the lead.");
+        }
         let current = terminal.project.as_deref();
         let joins = current.context("open this chat in a local project")? != project.id();
         if link

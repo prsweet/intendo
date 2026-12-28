@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use agent_hub_client::{
     Branch, BranchId, BranchPlace, BranchWait, Chat, Correction, Party, Plan, PlanId, PlanState,
-    Seat, Step, StepId, StepKind, StepState,
+    RequestId, Seat, Step, StepId, StepKind, StepState,
 };
 use agent_worktrees::{Changed, StepPlace};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,9 @@ pub(super) struct BranchRecord {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct StepRecord {
+    /// A live question belongs to this task, including any corrections to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) asked: Option<RequestId>,
     pub(super) talk: Talk,
     /// Of a step that writes, for as long as it has a folder.
     pub(super) git_branch: Option<String>,

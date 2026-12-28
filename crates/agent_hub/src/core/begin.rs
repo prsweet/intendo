@@ -68,10 +68,15 @@ impl Core {
                 (working.count() as u64) < u64::from(branch.limit)
             }
         };
-        if !is_free || !self.may_begin_step(saved, &step.draft.who, now_ms) {
+        let may_begin = is_free && self.may_begin_step(saved, &step.draft.who, now_ms);
+        // A failed request is still news when another employee has taken the place.
+        if !may_begin && saved.advice_of(id, step).is_none() {
             return;
         }
         let writes = matches!(step.draft.kind, StepKind::Write { .. });
+        if !self.has_advice(saved, id, step_id, now_ms) || !may_begin {
+            return;
+        }
         let needs_joining = saved.record(id).is_some_and(|record| {
             record.needs_joining() && !record.steps.values().any(|step| step.joins)
         });

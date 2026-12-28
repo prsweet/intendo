@@ -120,6 +120,13 @@ What the user wants about who does the work ("let Codex write it") is the branch
 the branch's manager is told, because an employee would take it for its own task. So a branch without
 a manager is refused if it has any.
 
+**Advice for a step** can be an answered request in the project or a question for a running chat.
+Only a plan or change the user approves can add a question. The chat is identified by its address
+and the time its terminal was made. When the step is due, the plan queues a normal request and
+keeps its number with the step. Waiting takes no employee place. A restart or a correction uses
+the same request. A chat that stops without answering is reminded once. If no answer comes, the
+step fails. Dropping the step or stopping the plan withdraws an open question.
+
 **A step starts** when everything in its `after` is done and fewer than `limit` employees of the
 branch are at work, if the [limits of the plan](#limits-of-a-plan) allow it.
 

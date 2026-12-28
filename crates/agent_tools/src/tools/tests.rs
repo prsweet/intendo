@@ -164,6 +164,76 @@ fn propose(value: Value) -> Result<Vec<BranchDraft>, String> {
     }
 }
 
+#[test]
+fn advice_names_one_running_chat_or_an_existing_answer() {
+    let mut project = project();
+    let mira = Agent {
+        name: "Mira".into(),
+        address: "t9".into(),
+        created_ms: 91,
+        has_tools: true,
+        ..Default::default()
+    };
+    let read = |project: &ProjectState,
+                advice: Value|
+     -> Result<agent_hub_client::Advice, String> {
+        let value = plan_of(json!([branch(
+            json!({"steps": [step(json!({"advice": advice}))]})
+        )]));
+        let (proposal, mut problems) = read_partly::<input::ProposePlan>(arguments(value), project);
+        let branches = drafts::branches(proposal.branches, None, project, &mut problems);
+        problems.check().map_err(|error| error.to_string())?;
+        Ok(branches[0].steps[0].advice.clone().unwrap())
+    };
+    let ask = |chat: &str| json!({"ask":chat, "question":"Where?"});
+    assert_eq!(
+        read(&project, json!(17)).unwrap(),
+        agent_hub_client::Advice::Answer(RequestId(17))
+    );
+    assert!(
+        read(&project, ask("maker"))
+            .unwrap_err()
+            .contains("runs in this project")
+    );
+    project.agents.push(mira.clone());
+    assert!(
+        words::everybody(&project, None, Some(Role::ProjectManager), 0).contains("can give advice")
+    );
+    assert!(!words::running(&mira, true).contains("can give advice"));
+    let expected = agent_hub_client::Advice::Ask {
+        chat: agent_hub_client::TerminalId {
+            address: "t9".into(),
+            created_ms: 91,
+        },
+        name: "Mira".into(),
+        question: "Where?".into(),
+    };
+    assert_eq!(read(&project, ask("Mira")).unwrap(), expected);
+    for invalid in [
+        json!({"ask":"Mira"}),
+        json!({"ask":"Mira","question":" "}),
+        json!({"question":"Where?"}),
+        json!({"ask":"Mira","question":"Where?","extra":1}),
+        json!(-1),
+    ] {
+        assert!(read(&project, invalid).is_err());
+    }
+    project.agents.push(Agent {
+        address: "t10".into(),
+        ..mira
+    });
+    let problem = read(&project, ask("Mira")).unwrap_err();
+    assert!(
+        problem.contains("t9") && problem.contains("t10"),
+        "{problem}"
+    );
+    assert_eq!(read(&project, ask("t9")).unwrap(), expected);
+    project.agents[0].has_tools = false;
+    assert!(read(&project, ask("t9")).unwrap_err().contains("tools"));
+    project.agents[1].seat = Some(Seat::ProjectManager);
+    assert!(read(&project, ask("t10")).unwrap_err().contains("role"));
+}
+
 fn step(value: Value) -> Value {
     let mut step = arguments(json!({
         "id": "code", "title": "Code", "task": "Write it", "agent": { "name": "maker" },
@@ -245,7 +315,7 @@ fn a_plan_becomes_what_the_hub_takes() {
     };
     let look = StepDraft {
         id: StepId("look".into()),
-        advice: Some(RequestId(17)),
+        advice: Some(agent_hub_client::Advice::Answer(RequestId(17))),
         who: AgentChoice::Saved {
             name: "checker".into(),
             model: None,
@@ -706,7 +776,9 @@ fn a_schema_is_plain_and_says_what_can_be_chosen() {
         json!(["id", "title", "task", "agent", "does"])
     );
     assert_eq!(step["properties"]["does"]["type"], "string");
-    assert_eq!(step["properties"]["advice"]["type"], "integer");
+    let advice = &step["properties"]["advice"];
+    assert_eq!(advice["type"], json!(["integer", "object"]));
+    assert_eq!(advice["required"], json!(["ask", "question"]));
     assert_eq!(
         step["properties"]["agent"]["properties"]["new"]["properties"]["cli"]["enum"],
         json!(["claude", "codex"])

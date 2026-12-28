@@ -42,6 +42,8 @@ and debug the code yourself.
 
 - A **branch manager** leads each larger branch: it plans the steps, hands them out and checks what comes
   back. A small job is one employee and a check, without a manager.
+- A step can use an answer you already have or ask a running chat for advice. You see the question
+  before you approve the plan. The chat answers in words and the employee does the work.
 - Everybody who changes files has a folder of their own. Nobody is in anybody's way, and your project
   stays as it is until you merge.
 - Branches that don't depend on each other run at the same time.

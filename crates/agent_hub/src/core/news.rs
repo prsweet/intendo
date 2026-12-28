@@ -300,7 +300,7 @@ impl Core {
                         step.state,
                         StepState::Working | StepState::Checking | StepState::InReview { .. }
                     )
-                });
+                }) || self.waits_for_advice(saved, branch);
                 branch.state == BranchState::Working
                     && !record.is_corrected()
                     && record.talk.question.is_none()
@@ -322,7 +322,7 @@ pub(super) fn known_in(core: &Core, saved: &SavedPlan, seat: &Seat) -> Option<St
         Seat::Employee { branch, step, .. } => (
             saved.plan.branch(branch)?,
             employee_begins(saved, branch, step)?,
-            advice_for(core, saved, saved.step(branch, step)?.0),
+            advice_for(core, saved, branch, saved.step(branch, step)?.0),
         ),
     };
     let talk = saved.talk(seat)?;
@@ -344,7 +344,7 @@ pub(super) fn new_in(core: &Core, saved: &SavedPlan, id: &BranchId, step: &Step)
     let parts = [
         // The goal can be another one since, while the step is the same.
         Some(employee_goes_on(branch, step)),
-        advice_for(core, saved, step),
+        advice_for(core, saved, id, step),
         notes_of(branch),
         since_then(talk),
         (!talk.letters.is_empty()).then(|| talk.letters.join("\n\n")),
@@ -352,8 +352,8 @@ pub(super) fn new_in(core: &Core, saved: &SavedPlan, id: &BranchId, step: &Step)
     Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
 }
 
-fn advice_for(core: &Core, saved: &SavedPlan, step: &Step) -> Option<String> {
-    let id = step.draft.advice?;
+fn advice_for(core: &Core, saved: &SavedPlan, branch: &BranchId, step: &Step) -> Option<String> {
+    let id = saved.advice_of(branch, step)?;
     Some(match core.advice(&saved.plan.project, id) {
         Ok(request) => format!("Advice for this step. {}", request.report()),
         Err(error) => error.to_string(),

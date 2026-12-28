@@ -18,6 +18,7 @@ use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Merging, Need, StepD
 use super::*;
 use crate::folders::Repositories;
 
+mod advice;
 mod budget;
 mod changes;
 mod choosing;
@@ -352,6 +353,16 @@ impl World {
             plans,
             chat,
             hub,
+            requests: self
+                .core
+                .requests
+                .values()
+                .map(|request| {
+                    let saved = serde_json::to_vec(request).expect("save request");
+                    serde_json::from_slice(&saved).expect("open request")
+                })
+                .collect(),
+            last_request: self.core.last_request,
             last_plan: self.core.last_plan,
             last_message: self.core.last_message,
             points: self.core.points.values().cloned().collect(),

@@ -1,6 +1,6 @@
 //! Who does a step, what that used, and what came to a branch later.
 
-use agent_hub_client::{Ask, Outcome, Reply, Seat, Step};
+use agent_hub_client::{Advice, Ask, Outcome, Reply, Seat, Step};
 
 use super::sentences::tell;
 use super::*;
@@ -105,7 +105,7 @@ fn advice_needs_an_explicit_answer_in_this_project() {
     let mut world = World::new();
     let proposal = |id| {
         let mut step = writes("api", None);
-        step.advice = Some(id);
+        step.advice = Some(Advice::Answer(id));
         vec![branch("pr-1", false, vec![step])]
     };
     assert_refused(
@@ -158,11 +158,15 @@ fn the_answer_stays_with_the_step_after_the_chat_closes_and_the_employee_changes
         .unwrap();
     world.core.terminal_ended("t9", End::Finished, world.now_ms);
     let mut step = writes("api", None);
-    step.advice = Some(id);
+    step.advice = Some(Advice::Answer(id));
     let plan = world
         .propose(vec![branch("pr-1", false, vec![step])])
         .unwrap();
     let proposed = &world.core.plans[&plan];
+    assert_eq!(
+        serde_json::to_value(proposed).unwrap()["plan"]["branches"][0]["steps"][0]["advice"],
+        1
+    );
     assert!(
         !serde_json::to_string(proposed)
             .unwrap()

@@ -687,6 +687,7 @@ mod tests {
             name: name.into(),
         };
         let mut saved = SavedRequest {
+            from_plan: None,
             request: Request {
                 id: RequestId(7),
                 project: "app".into(),

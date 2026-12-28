@@ -96,7 +96,11 @@ impl Core {
         branch: &Branch,
         now_ms: u64,
     ) -> bool {
-        if !saved.plan.has_room_for_a_branch() || saved.plan.is_used_up() {
+        if !saved
+            .plan
+            .has_room_for_a_branch(|branch| self.waits_for_advice(saved, branch))
+            || saved.plan.is_used_up()
+        {
             return false;
         }
         let project = &saved.plan.project;

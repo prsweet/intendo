@@ -1,5 +1,6 @@
 use agent_hub_client::{
-    Base, BranchState, BranchWait, Plan, ProjectState, Standing, StepKind, StepState, WaitingItem,
+    Advice, AdviceStatus, Base, BranchState, BranchWait, Plan, ProjectState, Standing, StepKind,
+    StepState, WaitingItem,
 };
 use agent_hub_store::merging_in_words;
 
@@ -49,6 +50,11 @@ pub(crate) fn step_line(step: &TreeStep, branch: &TreeBranch) -> String {
 
 /// What a step waits for that comes next in a branch that has begun.
 fn starts_when(step: &TreeStep, branch: &TreeBranch) -> String {
+    if let (Some(Advice::Ask { name, .. }), Some(AdviceStatus::Waiting)) =
+        (&step.step.draft.advice, &step.step.advice_status)
+    {
+        return format!("Waiting for advice from {name}");
+    }
     if let StepKind::Review { reviews } = &step.step.draft.kind
         && let Some(reviewed) = branch.step(reviews)
         && !matches!(
@@ -107,13 +113,17 @@ pub(crate) fn step_name(step: &TreeStep, project: Option<&ProjectState>) -> Stri
         Some(number) => format!("{number} {does}"),
         None => does.into(),
     };
-    if let Some(id) = step.step.draft.advice
-        && let Some(project) = project
-        && let Some(request) = project.requests.iter().find(|request| request.id == id)
-    {
-        return format!("{name} · Advice from {}", request.to.name);
+    let adviser = match &step.step.draft.advice {
+        Some(Advice::Ask { name, .. }) => Some(name),
+        Some(Advice::Answer(id)) => project
+            .and_then(|project| project.requests.iter().find(|request| request.id == *id))
+            .map(|request| &request.to.name),
+        None => None,
+    };
+    match adviser {
+        Some(adviser) => format!("{name} with advice from {adviser}"),
+        None => name,
     }
-    name
 }
 
 pub(crate) fn branch_name(branch: &TreeBranch) -> String {
@@ -289,10 +299,31 @@ mod tests {
         let mut tree = Tree::of(&project.plans[0], &project.agents);
         let step = &mut tree.branches[0].steps[0];
         let name = step_name(step, Some(&project));
-        step.step.draft.advice = Some(project.requests[0].id);
+        step.step.draft.advice = Some(Advice::Answer(project.requests[0].id));
         assert_eq!(
             step_name(step, Some(&project)),
-            format!("{name} · Advice from Mira")
+            format!("{name} with advice from Mira")
+        );
+    }
+
+    #[test]
+    fn a_question_names_the_chat_before_approval_and_while_the_step_waits() {
+        let mut tree = tree(Example::Proposed);
+        let branch = &mut tree.branches[0];
+        let step = &mut branch.steps[0];
+        step.step.draft.advice = Some(Advice::Ask {
+            chat: agent_hub_client::TerminalId {
+                address: "t9".into(),
+                created_ms: 91,
+            },
+            name: "Mira".into(),
+            question: "Where?".into(),
+        });
+        assert!(step_name(step, None).ends_with("with advice from Mira"));
+        step.step.advice_status = Some(AdviceStatus::Waiting);
+        assert_eq!(
+            starts_when(&branch.steps[0], branch),
+            "Waiting for advice from Mira"
         );
     }
 

@@ -133,6 +133,7 @@ impl Core {
                     .and_then(|saved_as| self.find_saved(project.id(), saved_as))
                     .or_else(|| self.find_saved(project.id(), &name));
                 Agent {
+                    created_ms: terminal.record.created_ms,
                     address: terminal.record.address.clone(),
                     saved_as: terminal.saved_as().cloned(),
                     cli: terminal.cli().map(|cli| cli.id.to_owned()),

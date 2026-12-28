@@ -267,6 +267,8 @@ pub fn running(agent: &Agent, is_caller: bool) -> String {
     }
     if is_caller {
         facts.push("you".to_owned());
+    } else if agent.has_tools && agent.seat.is_none() {
+        facts.push("can give advice".to_owned());
     }
     let purpose = purpose(agent.purpose.as_deref());
     format!("{} ({}){purpose}", agent.name, facts.join(", "))

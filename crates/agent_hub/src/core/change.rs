@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, Branch, BranchId, BranchManager, BranchState, ChangeBranch, ChangePlan,
-    ChooseAgent, ChosenAgent, Decision, Plan, PlanChange, PlanId, PlanState, Seat, Step, StepId,
-    StepState,
+    ChooseAgent, ChosenAgent, Decision, Outcome, Plan, PlanChange, PlanId, PlanState, Seat, Step,
+    StepId, StepState,
 };
 use anyhow::{Context as _, Result, bail};
 
@@ -60,7 +60,9 @@ impl Core {
         for draft in &mut branches {
             self.tidy(&plan.project, draft);
         }
-        self.check_branches(&plan.project, &plan.follow(branches.clone()))?;
+        let proposed = plan.follow(branches.clone());
+        self.check_advisers(&plan.project, &by, &proposed, Some(&plan))?;
+        self.check_branches(&plan.project, &proposed)?;
         let number = self
             .plans
             .get(&id)
@@ -361,8 +363,20 @@ impl Core {
                 continue;
             }
             self.call_off(&saved.employee_seat(id, step_id));
-            let record = saved.branches.get_mut(id);
-            let left = record.and_then(|record| record.steps.remove(step_id));
+            let Some(record) = saved.branches.get_mut(id) else {
+                continue;
+            };
+            let left = record.steps.remove(step_id);
+            // A review starts over when the work changes, even if its question hasn't.
+            if let Some(asked) = left.as_ref().and_then(|record| record.asked)
+                && let Some(new) = new
+                && (old.draft == new.draft
+                    || (old.draft.task == new.draft.task
+                        && old.draft.advice == new.draft.advice
+                        && self.advice(&saved.plan.project, asked).is_ok()))
+            {
+                record.steps.entry(step_id.clone()).or_default().asked = Some(asked);
+            }
             let left = left.and_then(|mut left| LeftoverStep::of(&mut old.clone(), &mut left));
             if let (Some(place), Some(left)) = (&branch.place, left) {
                 saved.leftovers.push(Leftover {
@@ -407,6 +421,14 @@ impl Core {
             if changed.contains(step_id) || step.draft.who == old.draft.who {
                 continue;
             }
+            // A queued question still names the previous employee.
+            if record
+                .asked
+                .and_then(|id| self.request(id))
+                .is_some_and(|request| request.outcome == Outcome::Waiting)
+            {
+                record.asked = None;
+            }
             if let StepState::Failed { reason } = &old.state {
                 let letter = format!("The step has failed before: {reason}");
                 record.talk.letters.push(letter);
@@ -422,8 +444,10 @@ impl Core {
         caller: &Caller,
         change: &ChangeBranch,
     ) -> Result<(PathBuf, Vec<AgentFile>)> {
-        let (plan, _) = self.managed_branch(caller)?;
+        let (plan, branch) = self.managed_branch(caller)?;
         let saved = self.plans.get(&plan).context("that plan is gone")?;
+        let branch = saved.plan.branch(&branch).context("your branch is gone")?;
+        Self::check_branch_questions(branch, &change.steps)?;
         let everybody = change.steps.iter().map(|step| &step.who);
         let new = self.new_among(&saved.plan.project, everybody)?;
         Ok((saved.root.clone(), new))
@@ -471,6 +495,7 @@ impl Core {
                 step.who = known.draft.who.clone();
             }
         }
+        Self::check_branch_questions(branch, &steps)?;
         let why = change.why.trim();
         let is_first_plan = branch.steps.is_empty();
         let mut followed = branch.follow_steps(steps);

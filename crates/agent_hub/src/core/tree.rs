@@ -31,6 +31,7 @@ impl Core {
                 Branch::new(draft)
             })
             .collect::<Vec<_>>();
+        self.check_advisers(project.id(), &by, &branches, None)?;
         self.check_branches(project.id(), &branches)?;
         let former = self
             .plans

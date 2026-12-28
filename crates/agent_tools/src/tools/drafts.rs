@@ -8,7 +8,7 @@ use agent_hub_client::{
 };
 use agent_launch::{agent_name, is_same_name};
 
-use super::input::{Agent, Branch, Does, Step};
+use super::input::{Advice, Agent, Branch, Does, Step};
 use super::schema::{Problems, choose};
 use super::words::{does, efforts_of, some_of};
 
@@ -395,10 +395,79 @@ impl<'a> Drafts<'a> {
             id: StepId(id?),
             title: step.title,
             task: step.task,
-            advice: step.advice.map(planned::RequestId),
+            advice: step
+                .advice
+                .and_then(|advice| self.advice(&format!("{at}.advice"), advice)),
             who: who?,
             kind: kind?,
             after: after.into_iter().map(StepId).collect(),
+        })
+    }
+
+    fn advice(&mut self, at: &str, advice: Advice) -> Option<planned::Advice> {
+        let question = match advice {
+            Advice::Answer(number) => {
+                return Some(planned::Advice::Answer(planned::RequestId(number)));
+            }
+            Advice::Ask(question) => question,
+        };
+        let ask = question.ask.trim();
+        let agents = &self.project.agents;
+        let chat = if let Some(chat) = agents
+            .iter()
+            .find(|chat| chat.address.eq_ignore_ascii_case(ask))
+        {
+            chat
+        } else {
+            let matches = agents
+                .iter()
+                .filter(|chat| is_same_name(&chat.name, ask))
+                .collect::<Vec<_>>();
+            match matches.as_slice() {
+                [chat] => *chat,
+                [] => {
+                    self.problems.add(
+                        at,
+                        format!("No chat called {ask} runs in this project. Check `list_agents`."),
+                    );
+                    return None;
+                }
+                _ => {
+                    let addresses = some_of(matches.iter().map(|chat| chat.address.as_str()));
+                    self.problems.add(
+                        at,
+                        format!(
+                            "Several chats are called {ask}. Give an address from {addresses}."
+                        ),
+                    );
+                    return None;
+                }
+            }
+        };
+        if chat.seat.is_some() {
+            self.problems.add(
+                at,
+                format!(
+                    "{} has a role in a plan. Choose a chat outside the plan.",
+                    chat.name
+                ),
+            );
+            return None;
+        }
+        if !chat.has_tools {
+            self.problems.add(
+                at,
+                format!("{} does not have Intendo's tools to answer.", chat.name),
+            );
+            return None;
+        }
+        Some(planned::Advice::Ask {
+            chat: planned::TerminalId {
+                address: chat.address.clone(),
+                created_ms: chat.created_ms,
+            },
+            name: chat.name.clone(),
+            question: question.question,
         })
     }
 

@@ -439,7 +439,7 @@ impl Hub {
         // Checks run with the environment of the hub.
         let path = std::env::var_os("PATH").unwrap_or_default();
         for step in steps {
-            if let Some(id) = step.advice {
+            if let Some(id) = step.advice.as_ref().and_then(|advice| advice.request(None)) {
                 if self.core.request(id).is_none()
                     && let Some(saved) = self.store.archived_answer(project.id(), id)?
                 {

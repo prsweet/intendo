@@ -92,8 +92,19 @@ impl Core {
         let Some(folder) = folder else {
             return;
         };
+        // A failed reader can be sent directly back to Working, bypassing start_step.
+        let advice = saved.advice_of(id, step);
+        if step.draft.advice.is_some() && advice.is_none() {
+            return fail_step(
+                saved,
+                id,
+                step_id,
+                "The advice is missing. Propose the step without advice or ask somebody else."
+                    .into(),
+            );
+        }
         // The saved answer could have become unreadable since approval.
-        if let Some(request) = step.draft.advice
+        if let Some(request) = advice
             && let Err(error) = self.advice(&saved.plan.project, request)
         {
             return fail_step(saved, id, step_id, error.to_string());

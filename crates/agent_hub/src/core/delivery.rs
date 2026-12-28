@@ -45,6 +45,7 @@ pub(super) enum Message {
 impl Core {
     /// Does whatever can be done now.
     pub fn advance(&mut self, now_ms: u64) {
+        self.withdraw_questions(now_ms);
         if !self.is_connected {
             return;
         }
@@ -184,6 +185,34 @@ impl Core {
         let Some(text) = text else {
             return;
         };
+        if let Message::Task(id) = &message
+            && let Some(saved) = self
+                .requests
+                .get(id)
+                .filter(|saved| saved.from_plan.is_some())
+        {
+            if !self.has_tools(address) && now_ms < self.judge_from_ms {
+                return self.wake_at(self.judge_from_ms);
+            }
+            let request = &saved.request;
+            if let Err(error) = self.check_chat(&request.project, &terminal.id(), &request.to.name)
+            {
+                return self.finish_request(
+                    *id,
+                    Outcome::Failed {
+                        reason: error.to_string(),
+                    },
+                    now_ms,
+                );
+            }
+            // A restart can lose the receipt. Resume this request instead of typing it twice.
+            let turn = terminal.turn();
+            self.update_request(*id, |request| {
+                request.request.outcome = Outcome::Working;
+                request.sent_ms = now_ms;
+                request.turn = turn;
+            });
+        }
         if let Some(terminal) = self.terminals.get_mut(address)
             && let Some(next) = next
         {
@@ -340,6 +369,10 @@ impl Core {
                         .get(id)
                         .is_none_or(|saved| saved.delivery != Delivery::Later)
             }
+            Message::Task(id) | Message::Reminder(id) => self
+                .requests
+                .get(id)
+                .is_none_or(|saved| !saved.request.outcome.is_open()),
             _ => false,
         };
         let unknown = sent == Sent::Unknown;
@@ -348,6 +381,10 @@ impl Core {
             // Typing it twice would be worse than looking whether it arrived.
             Sent::Unknown => terminal.turn(),
             sent @ (Sent::NotNow | Sent::Question | Sent::ModelLimit) => {
+                let waiting = match &message {
+                    Message::Task(id) if !superseded => Some(*id),
+                    _ => None,
+                };
                 if !superseded && !matches!(message, Message::News(_)) {
                     terminal.messages.push_front(message);
                 }
@@ -358,6 +395,17 @@ impl Core {
                     QUESTION_RETRY_MS
                 };
                 terminal.retry_ms = now_ms + wait_ms;
+                if let Some(id) = waiting
+                    && self
+                        .requests
+                        .get(&id)
+                        .is_some_and(|request| request.from_plan.is_some())
+                {
+                    self.update_request(id, |request| {
+                        request.request.outcome = Outcome::Waiting;
+                        request.sent_ms = 0;
+                    });
+                }
                 return self.advance(now_ms);
             }
             Sent::Refused(reason) => {
