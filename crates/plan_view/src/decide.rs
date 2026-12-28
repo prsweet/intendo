@@ -1,5 +1,5 @@
 use agent_hub_client::{
-    Base, BranchState, DecidePlan, Decision, PlanId, PlanState, now_ms, tokens_in_words,
+    Base, BranchState, DecidePlan, Decision, PlanId, PlanState, Proposed, now_ms, tokens_in_words,
 };
 use gpui::{DismissEvent, Entity, Subscription};
 use ui::prelude::*;
@@ -56,15 +56,13 @@ impl PlanView {
         &mut self.draft_of(plan).sending
     }
 
-    fn decide(&mut self, button: Decides, decision: Decision, cx: &mut Context<Self>) {
-        let Some(plan) = self.tree.as_ref().map(|tree| tree.plan.id) else {
-            return;
-        };
+    fn decide(&mut self, button: Decides, call: DecidePlan, cx: &mut Context<Self>) {
+        let plan = call.id;
         send(
             self,
             move |this| this.sending_of(plan),
             button,
-            DecidePlan { id: plan, decision },
+            call,
             move |this, cx| {
                 let draft = this.draft_of(plan);
                 if draft.sending.error().is_none() {
@@ -89,12 +87,26 @@ impl PlanView {
         }
     }
 
-    fn ask_for_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_for_note(
+        &mut self,
+        id: PlanId,
+        about: Proposed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let note = cx.new(|cx| Note::new("", "Ask for changes", window, cx));
         let subscriptions = [
-            cx.subscribe(&note, |this, _, SendNote(note), cx| {
+            cx.subscribe(&note, move |this, _, SendNote(note), cx| {
                 let decision = Decision::AskForChanges { note: note.clone() };
-                this.decide(Decides::AskForChanges, decision, cx)
+                this.decide(
+                    Decides::AskForChanges,
+                    DecidePlan {
+                        id,
+                        about,
+                        decision,
+                    },
+                    cx,
+                )
             }),
             cx.subscribe_in(&note, window, |this, _, _: &DismissEvent, window, cx| {
                 this.draft.note = None;
@@ -232,14 +244,20 @@ impl PlanView {
                     .gap_x_3()
                     .gap_y_1()
                     .children(edits.map(muted))
-                    .child(self.render_buttons(change.is_some(), cx))
+                    .child(self.render_buttons(tree, cx))
                     .into_any_element(),
             })
     }
 
-    fn render_buttons(&self, is_change: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_buttons(&self, tree: &Tree, cx: &mut Context<Self>) -> impl IntoElement {
         let sending = &self.draft.sending;
-        let (approve, cancel) = match is_change {
+        let id = tree.plan.id;
+        let about = tree.plan.proposed();
+        let decision = self
+            .draft
+            .edits
+            .approval(tree.proposal.as_deref().unwrap_or_default());
+        let (approve, cancel) = match tree.plan.change.is_some() {
             true => ("Approve change", "Keep the plan as it is"),
             false => ("Approve plan", "Cancel plan"),
         };
@@ -249,21 +267,43 @@ impl PlanView {
             approve,
             Decides::Approve,
             sending,
-            move |_, cx| view.update(cx, |this, cx| this.approve(cx)),
+            move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.decide(
+                        Decides::Approve,
+                        DecidePlan {
+                            id,
+                            about,
+                            decision: decision.clone(),
+                        },
+                        cx,
+                    )
+                })
+            },
             cx,
         );
         let cancel = decides("cancel", cancel, Decides::Cancel, sending, {
             let view = cx.entity();
             move |_, cx| {
                 view.update(cx, |this, cx| {
-                    this.decide(Decides::Cancel, Decision::Cancel, cx)
+                    this.decide(
+                        Decides::Cancel,
+                        DecidePlan {
+                            id,
+                            about,
+                            decision: Decision::Cancel,
+                        },
+                        cx,
+                    )
                 })
             }
         });
         let ask = Button::new("ask-for-changes", "Ask for changes")
             .tab_index(0_isize)
             .disabled(sending.is_busy())
-            .on_click(cx.listener(|this, _, window, cx| this.ask_for_note(window, cx)));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.ask_for_note(id, about, window, cx)),
+            );
         h_flex()
             .w_full()
             .flex_wrap()
@@ -275,13 +315,6 @@ impl PlanView {
                 ask.style(ButtonStyle::Outlined),
             ))
             .child(findable("approve", approve))
-    }
-
-    fn approve(&mut self, cx: &mut Context<Self>) {
-        if let Some(proposal) = self.proposal() {
-            let decision = self.draft.edits.approval(proposal);
-            self.decide(Decides::Approve, decision, cx);
-        }
     }
 
     fn render_running(&self, tree: &Tree, cx: &mut Context<Self>) -> impl IntoElement {
@@ -315,6 +348,7 @@ impl PlanView {
                 .child(findable("stop-plan", stop));
         }
         let view = cx.entity();
+        let id = tree.plan.id;
         let stop = decides(
             "confirm-stop",
             "Stop plan",
@@ -322,7 +356,15 @@ impl PlanView {
             &self.draft.sending,
             move |_, cx| {
                 view.update(cx, |this, cx| {
-                    this.decide(Decides::Cancel, Decision::Cancel, cx)
+                    this.decide(
+                        Decides::Cancel,
+                        DecidePlan {
+                            id,
+                            about: Proposed::Plan,
+                            decision: Decision::Stop,
+                        },
+                        cx,
+                    )
                 })
             },
         );

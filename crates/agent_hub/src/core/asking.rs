@@ -4,11 +4,10 @@
 use std::path::Path;
 
 use agent_hub_client::{
-    AgentProgram, Ask, LeadProject, Need, Outcome, Request, RequestId, StartAgent,
+    AgentProgram, Ask, LeadProject, Need, Outcome, Reply, Request, RequestId, StartAgent, Sure,
 };
 use hc_client::{Foreground, TerminalRecord};
 
-use super::requests::FINISHED_REQUESTS_KEPT;
 use super::*;
 
 const PROJECT: &str = "/projects/app";
@@ -31,26 +30,49 @@ impl World {
     }
 
     fn with_requests(agents: &[(&str, &str)], requests: Vec<SavedRequest>) -> Self {
-        let mut world = Self {
-            core: Core::new(
-                requests,
-                vec![],
-                vec![],
-                SavedHub::new("hub".into()),
-                1_000_000,
-            ),
-            now_ms: 1_000_000,
-        };
-        for (address, _) in agents {
-            world.core.tools_connected(address, world.now_ms);
-        }
         let records = agents
             .iter()
             .map(|(address, name)| claude(address, name))
             .collect();
+        Self::with_records(records, requests)
+    }
+
+    fn with_records(records: Vec<TerminalRecord>, requests: Vec<SavedRequest>) -> Self {
+        let mut world = Self {
+            core: Core::new(Saved {
+                last_request: requests
+                    .iter()
+                    .map(|saved| saved.request.id.0)
+                    .max()
+                    .unwrap_or_default(),
+                requests,
+                hub: SavedHub::new("hub".into()),
+                ..Default::default()
+            }),
+            now_ms: 1_000_000,
+        };
+        for record in &records {
+            world.core.tools_connected(&record.address, world.now_ms);
+        }
         world.core.herdr_connected(records, world.now_ms);
         world.pass(10_000);
         world
+    }
+
+    fn restart_reusing(&self, address: &str) -> Self {
+        let records = self
+            .core
+            .terminals
+            .values()
+            .map(|terminal| {
+                let mut record = terminal.record.clone();
+                if record.address == address {
+                    record.created_ms = self.now_ms;
+                }
+                record
+            })
+            .collect();
+        Self::with_records(records, self.core.requests.values().cloned().collect())
     }
 
     fn pass(&mut self, ms: u64) {
@@ -72,7 +94,15 @@ impl World {
     }
 
     fn reply(&mut self, from: &str, id: RequestId, text: &str) -> Result<Request> {
-        self.core.reply(&Self::agent(from), id, text, self.now_ms)
+        self.core.reply(
+            &Self::agent(from),
+            Reply {
+                id: id.into(),
+                text: text.into(),
+                ..Default::default()
+            },
+            self.now_ms,
+        )
     }
 
     fn outcome(&self, id: RequestId) -> Outcome {
@@ -104,10 +134,13 @@ impl World {
     fn typed(&mut self) -> Vec<Typed> {
         let sends = self
             .core
-            .take_effects()
+            .take_effects(self.now_ms)
             .into_iter()
             .filter_map(|effect| match effect {
-                Effect::Send { address, text, .. } => Some(Typed { address, text }),
+                Effect::Send { terminal, text, .. } => Some(Typed {
+                    address: terminal.address,
+                    text,
+                }),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -129,14 +162,14 @@ impl World {
 
     fn reads_screen(&mut self) -> bool {
         self.core
-            .take_effects()
+            .take_effects(self.now_ms)
             .iter()
             .any(|effect| matches!(effect, Effect::ReadScreen(_)))
     }
 
     fn launches(&mut self) -> Vec<(Ticket, Launch)> {
         self.core
-            .take_effects()
+            .take_effects(self.now_ms)
             .into_iter()
             .filter_map(|effect| match effect {
                 Effect::Launch(id, launch) => Some((id, launch)),
@@ -184,8 +217,10 @@ impl World {
     }
 }
 
+mod answers;
 mod membership;
 mod names;
+mod same_files;
 mod services;
 mod starting;
 
@@ -224,9 +259,100 @@ fn a_task_is_typed_once_and_answered_with_the_reply_tool() {
     world.stops("t2");
     world.pass(600_000);
     let text = "Done".to_owned();
-    assert_eq!(world.outcome(id), Outcome::Answered { text });
+    assert_eq!(
+        world.outcome(id),
+        Outcome::Answered {
+            text,
+            places: Vec::new(),
+            sure: None
+        }
+    );
     assert_eq!(world.typed(), []);
     assert!(!world.core.is_needed());
+}
+
+#[test]
+fn a_reply_reports_checked_files_and_certainty() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let id = world.ask("t1", "worker", "Where?").unwrap();
+    world.typed();
+    let reply = Reply {
+        id: id.into(),
+        text: "Here".into(),
+        places: vec!["src/main.rs:12".into()],
+        sure: Some(Sure::Likely),
+    };
+    world
+        .core
+        .reply(&World::agent("t2"), reply, world.now_ms)
+        .unwrap();
+    let request = world.core.request_of(&World::agent("t1"), id).unwrap();
+    assert!(
+        request
+            .report()
+            .contains("Here\nPlaces: src/main.rs:12\nSure: likely\n")
+    );
+    assert_eq!(
+        request.outcome,
+        Outcome::Answered {
+            text: "Here".into(),
+            places: vec!["src/main.rs:12".into()],
+            sure: Some(Sure::Likely),
+        }
+    );
+}
+
+#[test]
+fn an_answer_between_others_waits_for_the_leaders_next_news() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let leader = World::agent("t1");
+    world
+        .core
+        .lead_project(&leader, &LeadProject::default(), world.now_ms)
+        .unwrap();
+    let id = world.ask("t3", "worker", "Which\nfile?").unwrap();
+    world.typed();
+    world.reply("t2", id, "Private answer").unwrap();
+    assert_eq!(world.typed(), []);
+    assert!(
+        world
+            .core
+            .hear_user(&World::agent("t3"))
+            .unwrap()
+            .is_empty()
+    );
+    let write = agent_hub_client::WriteToManager {
+        directory: PROJECT.into(),
+        with: agent_hub_client::Seat::ProjectManager,
+        text: "What happened?".into(),
+        id: "first".into(),
+    };
+    world.core.write_to_manager(write, world.now_ms).unwrap();
+    let text = world.typed_text();
+    assert!(
+        text.contains("Since you last heard: worker answered other"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("Which file?\" (history answer-{id})")));
+    assert!(text.contains("What happened?"));
+    assert!(!text.contains("Private answer"));
+    assert!(world.core.hear_user(&leader).unwrap().is_empty());
+}
+
+#[test]
+fn the_leader_is_not_notified_about_its_own_requests_or_replies() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let leader = World::agent("t1");
+    world
+        .core
+        .lead_project(&leader, &LeadProject::default(), world.now_ms)
+        .unwrap();
+    for (from, to) in [("t1", "t2"), ("t2", "t1")] {
+        let id = world.ask(from, to, "Which file?").unwrap();
+        world.typed();
+        world.reply(to, id, "Here").unwrap();
+    }
+    assert!(world.core.hear_user(&leader).unwrap().is_empty());
 }
 
 #[test]
@@ -267,6 +393,9 @@ fn an_agent_that_stops_without_replying_is_reminded_once() {
     let screen = "It is built".to_owned();
     world.core.screen_read("t2", screen.clone(), world.now_ms);
     assert_eq!(world.outcome(id), Outcome::NoReply { screen });
+
+    let mut replacement = world.restart_reusing("t2");
+    assert!(replacement.reply("t2", id, "Not mine").is_err());
 
     // Better late than never.
     world.reply("t2", id, "Built").unwrap();
@@ -410,12 +539,12 @@ fn an_agent_that_herdr_brings_back_is_told_what_it_was_doing() {
 fn nothing_is_typed_twice() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
     let id = world.ask("t1", "worker", "Task").unwrap();
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     world.core.sent("t2", Sent::NotNow, world.now_ms);
     assert_eq!(world.outcome(id), Outcome::Waiting);
     assert_eq!(world.typed(), []);
     world.pass(1_000);
-    let sends = world.core.take_effects();
+    let sends = world.core.take_effects(world.now_ms);
     assert!(matches!(
         sends.as_slice(),
         [Effect::Send {
@@ -434,7 +563,7 @@ fn nothing_is_typed_twice() {
     let id = world.ask("t1", "worker", "Other").unwrap();
     world.core.screen_read("t2", String::new(), world.now_ms);
     world.pass(30_000);
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     let reason = "no such terminal".to_owned();
     world
         .core
@@ -551,13 +680,106 @@ fn a_new_hub_goes_on_with_the_requests_of_the_last_one() {
 }
 
 #[test]
+fn a_reused_terminal_gets_neither_the_current_task_nor_the_queue() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
+    let working = world.ask("t1", "worker", "Working").unwrap();
+    world.typed();
+    let waiting = world.ask("t1", "worker", "Waiting").unwrap();
+    world
+        .core
+        .answer_later(&World::agent("t1"), working)
+        .unwrap();
+
+    let mut world = world.restart_reusing("t2");
+    let sent = world.typed();
+    assert!(
+        matches!(sent.as_slice(), [message] if message.address == "t1" && message.text.contains("list_agents"))
+    );
+    assert!(world.core.terminals["t2"].current.is_none());
+    assert!(
+        world
+            .core
+            .recall(&World::agent("t2"), world.now_ms)
+            .unwrap()
+            .is_empty()
+    );
+    for id in [working, waiting] {
+        assert!(matches!(world.outcome(id), Outcome::Failed { .. }));
+        assert!(world.reply("t2", id, "mine").is_err());
+    }
+}
+
+#[test]
+fn a_reused_asker_gets_neither_a_saved_answer_nor_a_later_one() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let asker = World::agent("t1");
+    let answered = world.ask("t1", "worker", "First").unwrap();
+    let open = world.ask("t1", "other", "Second").unwrap();
+    world.typed();
+    world.works("t1");
+    for id in [answered, open] {
+        world.core.answer_later(&asker, id).unwrap();
+    }
+    world.reply("t2", answered, "First answer").unwrap();
+
+    let mut world = world.restart_reusing("t1");
+    world.stops("t1");
+    assert!(world.core.recall(&asker, world.now_ms).unwrap().is_empty());
+    assert!(world.core.answer_later(&asker, open).is_err());
+    world.reply("t3", open, "Second answer").unwrap();
+    assert_eq!(world.typed(), []);
+    for id in [answered, open] {
+        assert_eq!(world.core.requests[&id].delivery, Delivery::None);
+        assert!(world.core.request_of(&asker, id).is_err());
+        assert!(matches!(world.outcome(id), Outcome::Answered { .. }));
+    }
+    let leader = World::agent("t2");
+    world
+        .core
+        .lead_project(&leader, &LeadProject::default(), world.now_ms)
+        .unwrap();
+    assert_eq!(
+        world
+            .core
+            .request_to_show(&leader, answered, world.now_ms)
+            .unwrap(),
+        Shown::ToLeader
+    );
+}
+
+#[test]
+fn a_running_hub_discards_old_messages_when_herdr_reuses_an_address() {
+    let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
+    let current = world.ask("t1", "worker", "Working").unwrap();
+    world.typed();
+    world.works("t2");
+    let queued = world.ask("t1", "worker", "Next").unwrap();
+    let asked = world.ask("t2", "other", "Look").unwrap();
+    world.typed();
+    world.core.answer_later(&World::agent("t2"), asked).unwrap();
+    world.reply("t3", asked, "Private answer").unwrap();
+
+    world.core.herdr_disconnected();
+    let mut worker = claude("t2", "worker");
+    worker.created_ms = world.now_ms;
+    let records = vec![claude("t1", "orc"), worker, claude("t3", "other")];
+    world.core.herdr_connected(records, world.now_ms);
+    assert_eq!(world.typed(), []);
+    for id in [current, queued] {
+        assert!(matches!(world.outcome(id), Outcome::Failed { .. }));
+    }
+    assert_eq!(world.core.requests[&asked].delivery, Delivery::None);
+    assert!(matches!(world.outcome(asked), Outcome::Answered { .. }));
+}
+
+#[test]
 fn only_the_starter_or_the_user_stops_an_agent() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker"), ("t3", "other")]);
     world.update("t2", |record| record.parent = Some("t1".into()));
     assert!(world.core.stop(&World::agent("t3"), "worker").is_err());
     world.core.stop(&World::agent("t1"), "worker").unwrap();
     world.core.stop(&Caller::Editor, "t2").unwrap();
-    let effects = world.core.take_effects();
+    let effects = world.core.take_effects(world.now_ms);
     let ends = effects
         .iter()
         .filter(|effect| matches!(effect, Effect::End(_)))
@@ -585,24 +807,40 @@ fn an_assistant_without_a_terminal_can_ask_and_look() {
 }
 
 #[test]
-fn old_requests_are_forgotten() {
+fn only_recent_finished_requests_stay_in_memory() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
-    for _ in 0..FINISHED_REQUESTS_KEPT + 3 {
+    world.works("t1");
+    let pending = world.ask("t1", "worker", "First").unwrap();
+    world.typed();
+    world
+        .core
+        .answer_later(&World::agent("t1"), pending)
+        .unwrap();
+    world.works("t2");
+    world.reply("t2", pending, "Kept until delivered").unwrap();
+    world.stops("t2");
+    for _ in 0..SavedRequest::RECENT + 3 {
         let id = world.ask("t1", "worker", "Task").unwrap();
         world.typed();
         world.works("t2");
         world.reply("t2", id, "ok").unwrap();
         world.stops("t2");
     }
-    assert_eq!(world.core.requests.len(), FINISHED_REQUESTS_KEPT);
+    assert_eq!(world.core.requests.len(), SavedRequest::RECENT + 1);
     assert!(world.core.request(RequestId(3)).is_none());
+    world.stops("t1");
+    assert!(world.typed_text().contains("Kept until delivered"));
+    assert_eq!(world.core.requests.len(), SavedRequest::RECENT);
+    assert!(world.core.request(pending).is_none());
+    let state = world.core.project_state(Path::new(PROJECT));
+    assert_eq!(state.requests.len(), SavedRequest::RECENT);
 }
 
 #[test]
 fn nothing_is_typed_into_a_question_and_the_user_is_needed() {
     let mut world = World::new(&[("t1", "orc"), ("t2", "worker")]);
     let id = world.ask("t1", "worker", "Task").unwrap();
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     world.core.sent("t2", Sent::Question, world.now_ms);
     assert_eq!(world.outcome(id), Outcome::Waiting);
     assert_eq!(world.core.terminals["t2"].need, Some(Need::Screen));

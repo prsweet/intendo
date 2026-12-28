@@ -1,16 +1,18 @@
 //! Manager: the project manager in its terminal and the chart of what it plans, or
 //! how to start one.
 
+mod chart;
+mod layout;
+
 use std::{cell::Cell, rc::Rc};
 
 use agent_files::PROJECT_MANAGER;
 use agent_hub_client::{AgentChoice, NewAgent, Role, StartManager};
 use agent_picker::{AgentOptions, AgentPicker};
-use gpui::{DragMoveEvent, canvas, relative};
 
 use super::*;
 
-/// Narrower than this, the chart is over the terminal instead of beside it.
+/// The width is what remains for the manager after the sidebar and recap.
 const ROOM_FOR_BOTH: Pixels = px(900.);
 struct DraggedEdge;
 
@@ -25,12 +27,20 @@ pub(super) struct ManagerView {
     /// What the user chose, before that the saved manager or a CLI that is suited.
     chosen: Option<AgentChoice>,
     /// Whether the user is about to replace the one that runs.
-    is_replacing: bool,
+    pub(super) is_replacing: bool,
     start: Start,
     chart: Chart,
     width: Rc<Cell<Pixels>>,
+    narrow: NarrowMap,
     pub(super) focused_in_swarm: bool,
     expanded_from: Option<(View, Chart)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum NarrowMap {
+    #[default]
+    Full,
+    Below,
 }
 
 #[derive(Default)]
@@ -57,6 +67,20 @@ impl Chart {
             Self::Opened => !project.plans.is_empty(),
             Self::Closed => false,
         }
+    }
+}
+
+impl ManagerView {
+    fn choice(&self, project: &ProjectState, options: &AgentOptions) -> Option<AgentChoice> {
+        self.chosen
+            .as_ref()
+            .filter(|choice| {
+                options
+                    .cli_of(choice)
+                    .is_some_and(|cli| cli.roles.contains(&Role::ProjectManager))
+            })
+            .cloned()
+            .or_else(|| default_manager(project))
     }
 }
 
@@ -150,10 +174,12 @@ impl AgentPanel {
         let Some(project) = &self.herdr.project else {
             return;
         };
-        let Some(who) = project.agents.read(cx).state().and_then(|state| {
-            let chosen = self.herdr.manager.chosen.clone();
-            chosen.or_else(|| default_manager(state))
-        }) else {
+        let Some(who) = project
+            .agents
+            .read(cx)
+            .state()
+            .and_then(|state| self.herdr.manager.choice(state, &AgentOptions::of(state)))
+        else {
             return;
         };
         let agents = project.agents.clone();
@@ -209,45 +235,6 @@ impl AgentPanel {
         }
     }
 
-    fn close_chart(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.herdr.manager.chart = Chart::Closed;
-        self.show_manager(window, cx);
-    }
-
-    /// `None` if there is no plan to show.
-    pub(super) fn render_chart_button(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let project = self.herdr.project_state(cx)?;
-        let is_shown = self.herdr.manager.chart.is_shown(project);
-        let (label, next) = match is_shown {
-            true if self.herdr.manager.width.get() < ROOM_FOR_BOTH => {
-                ("Project manager", Chart::Closed)
-            }
-            true => ("Hide plan", Chart::Closed),
-            false => ("Show plan", Chart::Opened),
-        };
-        (!project.plans.is_empty()).then(|| {
-            div().debug_selector(|| "toggle-plan".into()).child(
-                Button::new("toggle-plan", label)
-                    .tab_index(0_isize)
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::Split).size(IconSize::Small))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.herdr.manager.expanded_from = None;
-                        this.herdr.manager.chart = next;
-                        if next == Chart::Closed {
-                            this.activation_focus_handle(cx).focus(window, cx);
-                        } else if let Some(project) = &this.herdr.project {
-                            window.focus(&project.plan_view.focus_handle(cx), cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-        })
-    }
-
     pub(super) fn shows_pinned_manager(&self) -> bool {
         self.herdr.view == View::Swarm
             && !self.herdr.swarm.manager_unpinned
@@ -266,147 +253,6 @@ impl AgentPanel {
         }
     }
 
-    pub(super) fn render_manager(
-        &self,
-        swarm: Option<AnyElement>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (Some(project), Some(state)) = (&self.herdr.project, self.herdr.project_state(cx))
-        else {
-            return swarm.unwrap_or_else(|| self.render_waking(cx).into_any_element());
-        };
-        let view = &self.herdr.manager;
-        let in_swarm = swarm.is_some();
-        let manager = self.manager_terminal(cx);
-        let show_manager = !in_swarm || (self.shows_pinned_manager() && manager.is_some());
-        let work = swarm.or_else(|| {
-            view.chart.is_shown(state).then(|| {
-                div()
-                    .debug_selector(|| "chart".into())
-                    .size_full()
-                    .on_action(cx.listener(Self::close_chart))
-                    .child(project.plan_view.clone())
-                    .into_any_element()
-            })
-        });
-        let split = show_manager && work.is_some() && view.width.get() >= ROOM_FOR_BOTH;
-        let bottom = self.herdr.swarm.manager_below;
-        let share = if bottom {
-            self.herdr.swarm.bottom_share.unwrap_or(0.24)
-        } else {
-            self.herdr.swarm.chart_share.unwrap_or(0.65)
-        };
-        let width = view.width.clone();
-        let panel = cx.weak_entity();
-        let border = cx.theme().colors().border;
-        let mut layout = div()
-            .relative()
-            .flex()
-            .size_full()
-            .when(bottom, |this| this.flex_col())
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let previous = width.replace(bounds.size.width);
-                        if (previous >= ROOM_FOR_BOTH) != (bounds.size.width >= ROOM_FOR_BOTH) {
-                            window.defer(cx, move |window, cx| {
-                                if let Some(panel) = panel.upgrade() {
-                                    panel.update(cx, |panel, cx| {
-                                        panel.settle_focus(window, cx);
-                                        panel.track_changes(cx);
-                                        cx.notify();
-                                    });
-                                }
-                            });
-                        } else if previous != bounds.size.width {
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            );
-        let header = manager.map(|id| self.render_manager_header(id, state, cx));
-        let main = show_manager.then(|| {
-            let content = match manager.filter(|_| in_swarm || !view.is_replacing) {
-                Some(id) => v_flex()
-                    .debug_selector(|| "project-manager-terminal".into())
-                    .size_full()
-                    .children(header)
-                    .child(self.render_terminal(id, cx).flex_1().min_h_0()),
-                None => self.render_start_page(cx),
-            };
-            div()
-                .relative()
-                .min_w_0()
-                .min_h_0()
-                .child(content)
-                .when(in_swarm, |this| Self::with_tile_actions(this, cx))
-                .map(|this| {
-                    if split && bottom {
-                        this.flex_none()
-                            .w_full()
-                            .h(relative(share))
-                            .border_t_1()
-                            .border_color(border)
-                            .child(Self::render_chart_edge(true, cx))
-                    } else {
-                        this.flex_1()
-                    }
-                })
-        });
-        let work = work.map(|work| {
-            div()
-                .relative()
-                .min_w_0()
-                .min_h_0()
-                .map(|this| {
-                    if split && !bottom {
-                        this.flex_none()
-                            .w(relative(share))
-                            .h_full()
-                            .border_l_1()
-                            .border_color(border)
-                    } else if show_manager && !split {
-                        this.absolute()
-                            .inset_0()
-                            .occlude()
-                            .bg(cx.theme().colors().panel_background)
-                    } else {
-                        this.flex_1()
-                    }
-                })
-                .child(work)
-                .when(split && !bottom, |this| {
-                    this.child(Self::render_chart_edge(false, cx))
-                })
-        });
-        if bottom && split {
-            layout = layout.children(work).children(main);
-        } else {
-            layout = layout.children(main).children(work);
-        }
-        layout
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<DraggedEdge>, _, cx| {
-                    let bounds = event.bounds;
-                    let position = event.event.position;
-                    let swarm = &mut this.herdr.swarm;
-                    if swarm.manager_below {
-                        let share = (bounds.bottom() - position.y) / bounds.size.height;
-                        swarm.bottom_share = Some(share.clamp(0.18, 0.65));
-                    } else {
-                        let share = (bounds.right() - position.x) / bounds.size.width;
-                        swarm.chart_share = Some(share.clamp(0.25, 0.75));
-                    }
-                    this.serialize(cx);
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
-    }
-
     fn render_manager_header(
         &self,
         id: TerminalId,
@@ -416,10 +262,13 @@ impl AgentPanel {
         let pinned = !self.herdr.swarm.manager_unpinned;
         let bottom = self.herdr.swarm.manager_below;
         let expanded = self.herdr.manager.expanded_from.is_some();
-        let (icon, label) = project
-            .project_manager()
+        let manager = project.project_manager();
+        let (icon, label) = manager
             .map(|agent| tile::agent_program(project, agent, None))
             .unwrap_or_else(|| (tile::program_icon(None), None));
+        let requester = manager
+            .filter(|_| self.shows_pinned_manager())
+            .and_then(|agent| Self::requester_label(project, &agent.address, cx));
         h_flex()
             .id("project-manager-header")
             .debug_selector(|| "project-manager-header".into())
@@ -436,12 +285,8 @@ impl AgentPanel {
                     .size(LabelSize::Small)
                     .weight(gpui::FontWeight::SEMIBOLD),
             )
-            .child(div().flex_1().min_w_0().children(label.map(|label| {
-                Label::new(label)
-                    .color(Color::Muted)
-                    .size(LabelSize::Small)
-                    .truncate()
-            })))
+            .children(requester)
+            .child(tile::program_label(label).flex_1())
             .child(
                 IconButton::new(
                     "pin-manager",
@@ -586,8 +431,8 @@ impl AgentPanel {
     fn render_start_page(&self, cx: &mut Context<Self>) -> Div {
         let view = &self.herdr.manager;
         let project = self.herdr.project_state(cx);
-        let choice = view.chosen.clone().or_else(|| default_manager(project?));
         let options = project.map(AgentOptions::of).unwrap_or_default();
+        let choice = project.and_then(|state| view.choice(state, &options));
         let is_on_its_way = matches!(view.start, Start::OnItsWay);
         let explanation = match view.is_replacing {
             true => "This begins a new conversation in place of the one that runs. The plans stay.",
@@ -716,6 +561,19 @@ mod tests {
         project.saved = vec![saved("manager", Some("reader"))];
         let default = default_manager(&project).unwrap();
         assert!(matches!(default, AgentChoice::New(_)));
+    }
+
+    #[test]
+    fn a_removed_program_is_no_longer_chosen_to_start_a_manager() {
+        let mut project = project_with_branches(&[]);
+        project.clis = vec![installed("codex", &[Role::ProjectManager])];
+        let view = ManagerView {
+            chosen: default_manager(&project),
+            ..ManagerView::default()
+        };
+        assert!(view.chosen.is_some());
+        project.clis.clear();
+        assert_eq!(view.choice(&project, &AgentOptions::of(&project)), None);
     }
 
     #[test]

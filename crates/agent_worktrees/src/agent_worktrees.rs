@@ -25,15 +25,16 @@ mod trial;
 mod turns;
 mod work;
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agent_hub_client::{Base, BranchPlace, Pushed};
-use anyhow::{Context as _, Result, bail};
+use agent_hub_client::{Base, BranchId, BranchPlace, PlanId, Pushed};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-pub use crate::copies::name_of as name_of_copy;
 use crate::git::{Git, complaint};
+pub use crate::remove::is_being_removed;
 use crate::turns::Turns;
 
 /// The first git that can join two commits without a folder.
@@ -44,6 +45,25 @@ const OLDEST_GIT: (u32, u32) = (2, 38);
 pub struct Repository {
     root: PathBuf,
     turns: Arc<Turns>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchOwner {
+    pub plan: PlanId,
+    pub branch: BranchId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Abandoned {
+    Branch(BranchOwner),
+    Steps {
+        branch: BranchPlace,
+        saved: Vec<PathBuf>,
+    },
+    TryOut {
+        folder_name: String,
+        step: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,9 +92,23 @@ pub enum BroughtIn {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Acceptance {
+    Committed(String),
+    Unchanged(String),
+    AlreadyRemoved,
+    Moved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeCommit {
+    pub commit: String,
+    pub tree: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Merged {
     /// With the commit that did it, unless it was merged before.
-    Done(Option<String>),
+    Done(Option<MergeCommit>),
     /// Nothing was changed. Both sides changed the same lines in these files.
     Conflict(Vec<PathBuf>),
     /// Nothing was changed. One of the branches has news since it was tried.
@@ -106,53 +140,111 @@ pub struct Joint {
     pub onto: String,
     /// Both together. No git branch has it.
     pub commit: String,
+    pub tree: String,
     /// The last commit of the branch.
     pub work: String,
     /// Whether that is no more than what is in the branch by itself.
     pub is_the_branch: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Missing {
+    Folder(PathBuf),
+    Git,
+    RecentGit(String),
+    Repository,
+    FirstCommit,
+    Identity,
+    ReadableRepository(String),
+}
+
+impl std::error::Error for Missing {}
+
+impl fmt::Display for Missing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (major, minor) = OLDEST_GIT;
+        match self {
+            Self::Folder(path) => write!(
+                formatter, "The folder {} is missing, so open the project at its current location.",
+                path.display()
+            ),
+            Self::Git if cfg!(target_os = "macos") => formatter.write_str(
+                "Git could not start, so run `xcode-select --install` to install Apple's command line tools."
+            ),
+            Self::Git => write!(
+                formatter, "Git could not start, so install Git {major}.{minor} or newer with your package manager and check `git --version`."
+            ),
+            Self::RecentGit(version) => {
+                let update = if cfg!(target_os = "macos") {
+                    "update it with Software Update or run `brew upgrade git` if you use Homebrew"
+                } else {
+                    "update it with your package manager and check `git --version`"
+                };
+                write!(formatter, "Branches need Git {major}.{minor} or newer and you have {version}, so {update}.")
+            }
+            Self::Repository => formatter.write_str(
+                "This folder needs a Git repository for branches, so run `git init` here and make the first commit."
+            ),
+            Self::FirstCommit => formatter.write_str(
+                "Branches need a first commit, so stage the files you want to include and run `git commit -m \"First commit\"`."
+            ),
+            Self::Identity => formatter.write_str(
+                "Git needs your name and email for commits, so run `git config user.name \"Your Name\"` \
+                 and `git config user.email \"you@example.com\"` here with your own details."
+            ),
+            Self::ReadableRepository(reason) => write!(
+                formatter, "Git cannot read this project ({reason}), so run `git status` here to see why."
+            ),
+        }
+    }
+}
+
+/// Reads the same prerequisites as opening a branch, without repairing anything.
+pub async fn check_branches(root: &Path) -> Result<(), Missing> {
+    if !root.is_dir() {
+        return Err(Missing::Folder(root.to_owned()));
+    }
+    let git = Git::with_our_rules(root);
+    let version = git.run(["version"]).await.map_err(|_| Missing::Git)?;
+    if git_version(&version).is_some_and(|version| version < OLDEST_GIT) {
+        return Err(Missing::RecentGit(version));
+    }
+    if !root.join(".git").exists() {
+        return Err(Missing::Repository);
+    }
+    let readable = git
+        .output(["rev-parse", "--git-dir"])
+        .await
+        .map_err(|_| Missing::Git)?;
+    if !readable.status.success() {
+        let reason = complaint(&readable);
+        return Err(Missing::ReadableRepository(
+            reason.lines().next().unwrap_or("unknown error").to_owned(),
+        ));
+    }
+    if git
+        .commit_of("HEAD")
+        .await
+        .map_err(|_| Missing::Git)?
+        .is_none()
+    {
+        return Err(Missing::FirstCommit);
+    }
+    let identity = git
+        .output(["var", "GIT_COMMITTER_IDENT"])
+        .await
+        .map_err(|_| Missing::Git)?;
+    if !identity.status.success() {
+        return Err(Missing::Identity);
+    }
+    Ok(())
+}
+
 impl Repository {
-    /// Fails if there is no git here, nothing was ever committed or git does not
-    /// know who the user is, with what they can do about it.
-    ///
     /// If the project was moved, its worktrees are told so. Open it again then.
     pub async fn open(root: PathBuf) -> Result<Self> {
-        if !root.is_dir() {
-            bail!("there is no folder {}", root.display());
-        }
+        check_branches(&root).await?;
         let git = Git::with_our_rules(&root);
-        let version = git
-            .run(["version"])
-            .await
-            .context("git does not run, and branches need it: install it first")?;
-        if git_version(&version).is_some_and(|version| version < OLDEST_GIT) {
-            let (major, minor) = OLDEST_GIT;
-            bail!("branches need git {major}.{minor} or newer, and this is {version}: update it");
-        }
-        if !root.join(".git").exists() {
-            bail!(
-                "{} is not a git repository, and branches need one: run `git init` there and \
-                 commit once",
-                root.display()
-            );
-        }
-        let is_readable = git.output(["rev-parse", "--git-dir"]).await?;
-        if !is_readable.status.success() {
-            bail!(
-                "git can't use {}: {}",
-                root.display(),
-                complaint(&is_readable)
-            );
-        }
-        if git.commit_of("HEAD").await?.is_none() {
-            bail!(
-                "nothing is committed in {} yet, so branches have nothing to start from: commit \
-                 once first",
-                root.display()
-            );
-        }
-        git.run(["var", "GIT_COMMITTER_IDENT"]).await?;
         // It also complains about worktrees of the user's that are gone, which is
         // not for us to say.
         git.output(["worktree", "repair"]).await?;
@@ -170,17 +262,15 @@ impl Repository {
     /// that it builds on, joined with what those are merged into, or from `from` if
     /// there are none.
     ///
-    /// `id` has to be another one than that of every branch that still has its
-    /// folder: if there is one for it already, that is the answer. If only a git
-    /// branch of that name is there, it gets another name like it.
+    /// A previous start may have made a folder for this owner before it could report it.
     pub async fn start_branch(
         &self,
         worktrees: &Path,
-        id: &str,
+        owner: &BranchOwner,
         from: &Base,
         builds_on: &[BranchPlace],
     ) -> Result<BranchPlace> {
-        start::start_branch(&self.root, worktrees, id, from, builds_on, &self.turns).await
+        start::start_branch(&self.root, worktrees, owner, from, builds_on, &self.turns).await
     }
 
     /// Makes the folder of a step beside that of its branch, from the newest state
@@ -242,6 +332,11 @@ impl Repository {
         work::keep_edits(&branch.folder).await
     }
 
+    pub async fn committed_tree(&self, folder: &Path) -> Result<String> {
+        let _turn = self.turns.in_branch(folder).await;
+        Git::with_our_rules(folder).tree("HEAD").await
+    }
+
     /// Removes what is not committed in the folder of a step. Only for right after
     /// its work was committed, when what is there since is what a check left.
     pub async fn discard_uncommitted(&self, folder: &Path) -> Result<()> {
@@ -266,17 +361,17 @@ impl Repository {
         work::bring_in(folder, git_branch).await
     }
 
-    /// Puts the work of a step into its branch, as one commit, which it returns if there
-    /// was anything new. The step has to have
-    /// everything that is in the branch: see [`Repository::bring_in`].
+    /// Puts the work of a step into its branch as one commit if it still has the files
+    /// that passed. It must have everything in the branch: see [`Repository::bring_in`].
     pub async fn accept(
         &self,
         branch: &BranchPlace,
         step: &StepPlace,
         message: &str,
-    ) -> Result<Option<String>> {
+        checked_tree: Option<&str>,
+    ) -> Result<Acceptance> {
         let _turn = self.turns.in_branch(&branch.folder).await;
-        work::accept(&self.root, branch, step, message, &self.turns).await
+        work::accept(&self.root, branch, step, message, checked_tree, &self.turns).await
     }
 
     /// The commit to tell by what is new in a branch. It moves along when the branch has
@@ -351,6 +446,11 @@ impl Repository {
     pub async fn remove_step(&self, branch: &BranchPlace, step: &StepPlace) -> Result<()> {
         let _turn = self.turns.alone().await;
         remove::remove_step(&self.root, branch, step).await
+    }
+
+    pub async fn remove_abandoned(&self, worktrees: &Path, abandoned: &Abandoned) -> Result<()> {
+        let _turn = self.turns.alone().await;
+        remove::remove_abandoned(&self.root, worktrees, abandoned).await
     }
 
     /// Removes a folder of a step or a branch in which everything is committed. Says

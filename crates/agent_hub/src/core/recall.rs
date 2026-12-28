@@ -67,9 +67,21 @@ impl Core {
         }));
         parts.extend(self.last_said(address));
         let request = self.terminals.get(address).and_then(|it| it.current);
-        parts.extend(request.and_then(|id| self.text_of(address, &Message::Task(id))));
+        match request {
+            Some(id) => parts.extend(self.text_of(address, &Message::Task(id))),
+            None => parts.extend(self.files_to_leave_alone(address)),
+        }
         parts.extend(self.asked_of(address));
         parts.extend(self.asked_by(address, now_ms));
+        parts.extend(self.unconfirmed_answers(address));
+        if self.seat_of(address) == Some(Seat::ProjectManager)
+            && let Some(project) = self
+                .terminals
+                .get(address)
+                .and_then(|it| it.project.as_deref())
+        {
+            parts.extend(self.points_to_recall(project));
+        }
         Ok(parts)
     }
 
@@ -107,7 +119,7 @@ fn standing_of(saved: &SavedPlan, seat: &Seat) -> Option<String> {
                         that where it differs from the above.";
             let is_ready = matches!(saved.plan.branch(branch)?.state, BranchState::Ready { .. });
             let done = saved.record(branch).filter(|_| is_ready);
-            let done = done.and_then(what_intendo_did);
+            let done = done.and_then(|record| what_intendo_did(saved, record));
             Some(done.map_or_else(|| next.to_owned(), |done| format!("{done}\n\n{next}")))
         }
         Seat::Employee { branch, step, .. } => {

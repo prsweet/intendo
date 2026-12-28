@@ -7,6 +7,9 @@ after the other, and nothing else:
     > read src/cart.py
     > run python3 test.py
     > call finish {"answer": "The cart adds up"}
+    > say It is done.
+    > question Which colour?
+    > helpers
     > wait for /tmp/go
     > when "expected 4": write src/cart.py: total = 4
 
@@ -37,6 +40,7 @@ import termios
 import threading
 import time
 import tty
+import uuid
 from pathlib import Path
 
 ROLES = "project-manager|branch-manager|writer|reviewer|tester|runner|reader"
@@ -73,12 +77,16 @@ def file_or_json(value):
 
 class ToolServer:
     def __init__(self, config):
+        environment = {**os.environ, **config.get("env", {})}
+        # The first helper to reconnect can start the next hub itself.
+        if sys.platform == "darwin":
+            environment["SHELL"] = str(Path(__file__).resolve().with_name("login-shell"))
         self.process = subprocess.Popen(
             [config["command"], *config.get("args", [])], text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             # OpenCode does, so its tools can't tell from the system where they are.
             start_new_session="OPENCODE_CONFIG_CONTENT" in os.environ,
-            env={**os.environ, **config.get("env", {})})
+            env=environment)
         self.last_id = 0
         self.ask("initialize", protocolVersion="2025-03-26", capabilities={},
                  clientInfo={"name": "claude-code", "version": "2.1.352"})
@@ -88,11 +96,16 @@ class ToolServer:
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
         self.process.stdin.flush()
 
-    def ask(self, method, **params):
+    def ask(self, method, progress=None, **params):
         self.last_id += 1
+        if progress:
+            params["_meta"] = {"progressToken": self.last_id}
         self.send(id=self.last_id, method=method, params=params)
         for line in self.process.stdout:
             reply = json.loads(line)
+            if (progress and reply.get("method") == "notifications/progress"
+                    and reply["params"]["progressToken"] == self.last_id):
+                progress(progress=reply["params"]["message"])
             if reply.get("id") == self.last_id:
                 if "error" in reply:
                     raise RuntimeError(reply["error"]["message"])
@@ -108,6 +121,7 @@ class Agent:
         self.allowed += self.settings.get("permissions", {}).get("allow", [])
         self.messages = queue.Queue()
         self.rules = []
+        self.turn_id = self.said = None
         address = os.environ.get("HC_TERMINAL_ID", "outside")
         heard = Path(__file__).resolve().parent.parent / ".heard"
         heard.mkdir(exist_ok=True)
@@ -168,7 +182,9 @@ class Agent:
 
     def turn(self, message):
         self.say("working")
+        self.turn_id, self.said = str(uuid.uuid4()), None
         self.note(told=message)
+        self.report("UserPromptSubmit", prompt=message)
         orders, rest = self.read(message)
         orders = [order for text, order in self.rules if text in rest] or orders
         for order in orders:
@@ -176,10 +192,29 @@ class Agent:
                 self.note(did=order, answer=self.do(order), failed=False)
             except Exception as error:
                 self.note(did=order, answer=str(error), failed=True)
-        self.say("idle")
+        self.report("Stop", last_assistant_message=self.said)
+        self.say("done")
+
+    def report(self, event, **what):
+        """To the hooks that are only told, which must not answer anything."""
+        what.update(hook_event_name=event, prompt_id=self.turn_id)
+        for entry in self.settings.get("hooks", {}).get(event, []):
+            for hook in entry["hooks"]:
+                answer = subprocess.run(hook["command"], shell=True, text=True, check=True,
+                                        input=json.dumps(what), stdout=subprocess.PIPE,
+                                        timeout=hook["timeout"])
+                if answer.stdout:
+                    raise RuntimeError(f"the hook of {event} said {answer.stdout}")
 
     def do(self, order):
         verb, _, rest = order.partition(" ")
+        if order == "helpers":
+            return json.dumps({
+                server.process.pid: [tool["name"] for tool in server.ask("tools/list")["tools"]]
+                for server in self.servers.values()
+            })
+        if verb == "question":
+            return self.question(rest)
         if verb == "write":
             path, _, text = rest.partition(": ")
             path = Path(path).resolve()
@@ -199,6 +234,11 @@ class Agent:
         if verb == "call":
             tool, _, given = rest.partition(" ")
             return self.call(tool, json.loads(given or "{}"))
+        if verb == "say":
+            self.said = rest
+            self.report("MessageDisplay", message_id=str(uuid.uuid4()), index=0,
+                        delta=rest)
+            return ""
         if order.startswith("wait for "):
             while not Path(order[len("wait for "):]).exists():
                 time.sleep(0.02)
@@ -209,12 +249,20 @@ class Agent:
         for name, server in self.servers.items():
             if tool in [offered["name"] for offered in server.ask("tools/list")["tools"]]:
                 self.need_permission(f"mcp__{name}__{tool}", given)
-                result = server.ask("tools/call", name=tool, arguments=given)
+                result = server.ask("tools/call", name=tool, arguments=given,
+                                    progress=self.note if tool == "ask_agent" else None)
                 text = "\n".join(part["text"] for part in result["content"])
                 if result.get("isError"):
                     raise RuntimeError(text)
                 return text
         raise RuntimeError(f"there is no tool {tool}")
+
+    def question(self, text):
+        self.say("blocked:kind=permission")
+        self.note(asks=text)
+        answer = self.messages.get()
+        self.say("working")
+        return answer
 
     def need_permission(self, tool, given):
         chosen = self.options.tools
@@ -226,10 +274,7 @@ class Agent:
             raise PermissionError(f"{tool} is not allowed")
         allow = self.ask_hooks(tool, given)
         if allow is None:
-            self.say("blocked:kind=permission")
-            self.note(asks=f"{tool} {json.dumps(given)}. Type yes or no")
-            allow = self.messages.get() == "yes"
-            self.say("working")
+            allow = self.question(f"{tool} {json.dumps(given)}. Type yes or no") == "yes"
         if not allow:
             raise PermissionError(f"{tool} was denied")
 

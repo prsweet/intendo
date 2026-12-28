@@ -4,20 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Base, BranchPlace, MessageId, Permitted, Plan, Pushed, RequestId, StartedAgent,
+    Base, BranchPlace, MessageId, Permitted, Plan, PointId, Pushed, StartedAgent,
 };
 use agent_launch::AgentCli;
+pub use agent_worktrees::Merged as Merge;
 use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
 
 use super::merging::StepCheck;
-use super::{Launch, SavedHub, SavedMessage, SavedPlan, SavedRequest, SeatStart, Ticket};
+use super::{
+    Launch, SavedHub, SavedMessage, SavedPlan, SavedPoint, SavedRequest, SeatStart, TerminalId,
+    Ticket,
+};
 
 /// What is done outside, in a folder of a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     StartBranch {
-        /// The name of its folder.
-        name: String,
+        owner: agent_worktrees::BranchOwner,
         from: Base,
         builds_on: Vec<BranchPlace>,
     },
@@ -64,6 +67,7 @@ pub enum Job {
         branch: BranchPlace,
         step: StepPlace,
         message: String,
+        checked_tree: Option<String>,
     },
     /// Runs checks on what a merge would result in, in a folder that is gone again
     /// afterwards.
@@ -96,12 +100,7 @@ pub enum Job {
     },
     /// A folder that an earlier hub was making for something that is not wanted
     /// any more. It stays if anything in it is not committed.
-    RemoveAbandoned {
-        /// Of the branch, among the folders of the project.
-        folder_name: String,
-        /// That of a step, or `branch`.
-        name: String,
-    },
+    RemoveAbandoned(agent_worktrees::Abandoned),
 }
 
 /// How a [`Job`] went.
@@ -122,7 +121,9 @@ pub enum Done {
     },
     Committed,
     BroughtIn(BroughtIn),
-    Passed,
+    Passed {
+        tree: String,
+    },
     Accepted {
         /// The one in the branch, if the step changed anything.
         commit: Option<String>,
@@ -135,7 +136,7 @@ pub enum Done {
         /// See [`BranchPlace::started_from`].
         started_from: String,
     },
-    /// The branch had news. Nothing was accepted.
+    /// The branch or the step changed. Nothing was accepted.
     Moved(BroughtIn),
     Tried(Trial),
     Merged(Merge),
@@ -144,19 +145,17 @@ pub enum Done {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Merge {
-    /// With the commit that did it, unless it was merged before.
-    Done(Option<String>),
-    Conflict(Vec<PathBuf>),
-    /// One of the two branches has news since the checks ran.
-    Moved,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trial {
     NothingNew,
-    Passed { onto: String, work: String },
-    Failed { check: StepCheck, printed: String },
+    Passed {
+        onto: String,
+        work: String,
+        tree: String,
+    },
+    Failed {
+        check: StepCheck,
+        printed: String,
+    },
     Conflict(Vec<PathBuf>),
 }
 
@@ -170,13 +169,14 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Save(SavedRequest),
-    Forget(RequestId),
     SavePlan(SavedPlan),
     SaveHub(SavedHub),
     SaveMessage(SavedMessage),
     ForgetMessage(MessageId),
+    SavePoint(SavedPoint),
+    ForgetPoint(PointId),
     Send {
-        address: String,
+        terminal: TerminalId,
         text: String,
         /// Whether Herdr should refuse if the agent started on something else.
         only_if_idle: bool,

@@ -497,8 +497,314 @@ fn a_decision_of_the_user_takes_the_place_of_the_same_fact() {
     keep(decided("2026-12-28"));
     let kept = "- Tests are slow\n- No new packages (decided by the user, 2026-12-27: \"none\")";
     assert_eq!(files.memory(Memory::Project).unwrap(), kept);
-    files.take_back(Memory::Project, "No new packages").unwrap();
+    files
+        .change_memory(Memory::Project, Some("No new packages"), None)
+        .unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Tests are slow");
+}
+
+#[test]
+fn replacing_a_fact_preserves_comments_and_the_order_of_other_lines() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let path = files.project_memory_to_edit().unwrap();
+    let before = "- First\r\n<!--\n- Old\n-->\n- Old\n- Last";
+    fs::write(&path, before).unwrap();
+    let change =
+        |quoted, fact: &Fact| files.change_memory(Memory::Project, Some(quoted), Some(fact));
+    let new = Fact::decided("New", "2026-12-28".into(), "Choose new");
+    assert!(change("Missing", &new).is_err());
+    assert!(change("Old", &Fact::found_out(" ")).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    change("Old", &new).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("- First\r\n<!--\n- Old\n-->\n- Last\n- {new}\n")
+    );
+    change("New", &Fact::found_out("First")).unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "- First\r\n<!--\n- Old\n-->\n- Last\n"
+    );
+}
+
+#[test]
+fn concurrent_writers_keep_both_facts() {
+    let place = Place::new();
+    let root = place.plain_project("shop");
+    let writers = [place.files(&root), place.files(&root)];
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (writer, text) in writers.iter().zip(["First", "Second"]) {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                writer
+                    .remember(Memory::Project, &Fact::found_out(text))
+                    .unwrap();
+            });
+        }
+    });
+    let memory = place.files(&root).memory(Memory::Project).unwrap();
+    let mut lines = memory.lines().collect::<Vec<_>>();
+    lines.sort();
+    assert_eq!(lines, ["- First", "- Second"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_replacement_leaves_the_old_decision_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    let old = Fact::decided("Old", "2026-12-28".into(), "Keep it");
+    files.remember(Memory::Project, &old).unwrap();
+    let permissions = fs::metadata(files.folder()).unwrap().permissions();
+    fs::set_permissions(files.folder(), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = files.change_memory(Memory::Project, Some("Old"), Some(&Fact::found_out("New")));
+    fs::set_permissions(files.folder(), permissions).unwrap();
+    assert!(result.unwrap_err().to_string().contains("writing"));
+    assert_eq!(files.memory(Memory::Project).unwrap(), format!("- {old}"));
+}
+
+#[test]
+fn only_project_memory_has_history_including_hand_edits_and_deletion() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    assert!(!files.save_memory_history().unwrap());
+    assert!(!files.folder().exists());
+    let branch = files.worktrees().unwrap().join("feature/branch");
+    fs::create_dir_all(&branch).unwrap();
+    fs::write(branch.join("memory.md"), "private branch").unwrap();
+    files
+        .remember(Memory::Agent("reviewer"), &Fact::found_out("private"))
+        .unwrap();
+    files
+        .remember(Memory::Project, &Fact::found_out("Keep it simple"))
+        .unwrap();
+    assert!(files.save_memory_history().unwrap());
+    assert!(!files.folder().join(".git").exists());
+    assert!(!files.save_memory_history().unwrap());
+    let history = |args: &[&str]| {
+        let mut all = vec!["--git-dir=.history", "--work-tree=."];
+        all.extend_from_slice(args);
+        git(files.folder(), &all)
+    };
+    assert_eq!(
+        history(&["log", "-1", "--format=%an <%ae> %s"]),
+        "Intendo <memory@intendo.invalid> Keep it simple"
+    );
+    assert_eq!(
+        history(&["ls-tree", "-r", "--name-only", "HEAD"]),
+        "memory.md"
+    );
+    let path = files.memory_path(Memory::Project).unwrap();
+    fs::write(&path, "- Keep it simple\n- A hand edit\n").unwrap();
+    history(&["add", "--", "project.toml"]);
+    assert!(files.save_memory_history().unwrap());
+    assert_eq!(history(&["log", "-1", "--format=%s"]), "A hand edit");
+    assert_eq!(
+        history(&["ls-tree", "-r", "--name-only", "HEAD"]),
+        "memory.md"
+    );
+    assert_eq!(
+        history(&["show", "HEAD:memory.md"]),
+        "- Keep it simple\n- A hand edit"
+    );
+    fs::remove_file(&path).unwrap();
+    assert!(files.save_memory_history().unwrap());
+    assert!(!files.save_memory_history().unwrap());
+    assert!(!path.exists());
+    assert_eq!(history(&["ls-tree", "-r", "--name-only", "HEAD"]), "");
+    assert_eq!(history(&["show", "HEAD~2:memory.md"]), "- Keep it simple");
+}
+
+#[test]
+fn the_recap_compares_committed_memory_at_the_cutoff_with_what_still_holds() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    assert!(files.memory_since(0).unwrap().is_empty());
+    let path = files.project_memory_to_edit().unwrap();
+    let commit = |seconds: u64, contents: &str| {
+        fs::write(&path, contents).unwrap();
+        assert!(files.save_memory_history().unwrap());
+        let output = block_on(
+            new_command("git")
+                .current_dir(files.folder())
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_COMMITTER_DATE", format!("@{seconds} +0000"))
+                .args(["--git-dir=.history", "--work-tree=."])
+                .args([
+                    "-c",
+                    "user.name=Intendo",
+                    "-c",
+                    "user.email=memory@intendo.invalid",
+                ])
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "commit",
+                    "--amend",
+                    "--no-edit",
+                ])
+                .output(),
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let start = 1_700_000_000;
+    commit(start, "- Old\n- Same\n- Promote\n");
+    assert!(files.memory_since(start * 1_000).unwrap().is_empty());
+    assert_eq!(files.memory_since(start * 1_000 - 1).unwrap().len(), 3);
+    commit(
+        start + 1,
+        "- Intermediate\n- Same\n- Promote\n- First addition\n",
+    );
+    let decision = Fact::decided("Promote", "2026-12-28".into(), "Make it so");
+    commit(
+        start + 2,
+        &format!("- New\n<!-- private -->\n- Same\n- {decision}\n- First addition\n"),
+    );
+    fs::write(&path, "- Uncommitted\n").unwrap();
+    assert_eq!(
+        files.memory_since(start * 1_000).unwrap(),
+        [
+            decision,
+            Fact::found_out("New"),
+            Fact::found_out("First addition")
+        ]
+    );
+    fs::remove_file(&path).unwrap();
+    assert!(files.save_memory_history().unwrap());
+    assert!(files.memory_since(0).unwrap().is_empty());
+    assert!(!path.exists());
+}
+
+#[test]
+fn unchanged_memory_leaves_everything_in_history_untouched() {
+    fn record(folder: &Path, times: &mut BTreeMap<PathBuf, std::time::SystemTime>) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = path.metadata().unwrap();
+            if metadata.is_dir() {
+                record(&path, times);
+            }
+            times.insert(path, metadata.modified().unwrap());
+        }
+    }
+
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    files
+        .remember(Memory::Project, &Fact::found_out("Keep this"))
+        .unwrap();
+    assert!(files.save_memory_history().unwrap());
+    let history = files.folder().join(".history");
+    File::options()
+        .write(true)
+        .open(history.join("index"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let mut before = BTreeMap::new();
+    record(&history, &mut before);
+    assert!(!files.save_memory_history().unwrap());
+    let mut after = BTreeMap::new();
+    record(&history, &mut after);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn two_hubs_record_the_same_edit_only_once() {
+    let place = Place::new();
+    let root = place.plain_project("shop");
+    let files = place.files(&root);
+    files
+        .remember(Memory::Project, &Fact::found_out("First"))
+        .unwrap();
+    files.save_memory_history().unwrap();
+    let other = place.files(&root);
+    files
+        .remember(Memory::Project, &Fact::found_out("Second"))
+        .unwrap();
+    let start = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let writers = [&files, &other].map(|writer| {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                writer.save_memory_history()
+            })
+        });
+        writers.map(|writer| writer.join().unwrap())
+    });
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Ok(true)))
+            .count(),
+        1,
+        "{results:?}"
+    );
+    assert!(!files.save_memory_history().unwrap());
+    assert_eq!(
+        git(
+            files.folder(),
+            &[
+                "--git-dir=.history",
+                "--work-tree=.",
+                "rev-list",
+                "--count",
+                "HEAD"
+            ]
+        ),
+        "2"
+    );
+}
+
+#[test]
+fn a_leftover_git_lock_does_not_stop_the_next_decision() {
+    let place = Place::new();
+    let files = place.files(&place.plain_project("shop"));
+    files
+        .remember(Memory::Project, &Fact::found_out("First"))
+        .unwrap();
+    files.save_memory_history().unwrap();
+    let lock = files.folder().join(".history/index.lock");
+    fs::write(&lock, "").unwrap();
+    files
+        .remember(Memory::Project, &Fact::found_out("Second"))
+        .unwrap();
+    assert!(files.save_memory_history().is_err());
+    assert_eq!(files.memory(Memory::Project).unwrap(), "- First\n- Second");
+    fs::remove_file(lock).unwrap();
+    assert!(files.save_memory_history().unwrap());
+}
+
+#[test]
+fn missing_git_leaves_the_memory_file_alone() {
+    // Only the child can change PATH while other tests use Git.
+    if std::env::var_os("PATH").is_some_and(|path| path.is_empty()) {
+        let place = Place::new();
+        let files = place.files(&place.plain_project("shop"));
+        files
+            .remember(Memory::Project, &Fact::found_out("Keep this"))
+            .unwrap();
+        assert!(files.save_memory_history().is_err());
+        assert_eq!(files.memory(Memory::Project).unwrap(), "- Keep this");
+        return;
+    }
+    let child = block_on(
+        new_command(std::env::current_exe().unwrap())
+            .env("PATH", "")
+            .args(["--exact", "tests::missing_git_leaves_the_memory_file_alone"])
+            .output(),
+    )
+    .unwrap();
+    assert!(child.status.success(), "{child:?}");
 }
 
 #[test]
@@ -515,7 +821,9 @@ fn an_example_in_a_comment_is_no_fact() {
     let decided = Fact::decided("Tests are slow", "today".into(), "so be it");
     files.remember(Memory::Project, &decided).unwrap();
     assert_eq!(kept(), format!("{explained}- {decided}\n"));
-    files.take_back(Memory::Project, "Tests are slow").unwrap();
+    files
+        .change_memory(Memory::Project, Some("Tests are slow"), None)
+        .unwrap();
     assert_eq!(kept(), explained);
 }
 
@@ -540,9 +848,15 @@ fn what_explains_an_empty_file_is_only_for_the_user() {
     files
         .remember(Memory::Project, &Fact::found_out("Mail is off"))
         .unwrap();
-    files.take_back(Memory::Project, "Tests are").unwrap();
+    files
+        .change_memory(Memory::Project, Some("Tests are"), None)
+        .unwrap();
     assert_eq!(files.memory(Memory::Project).unwrap(), "- Mail is off");
-    assert!(files.take_back(Memory::Project, "Tests are").is_err());
+    assert!(
+        files
+            .change_memory(Memory::Project, Some("Tests are"), None)
+            .is_err()
+    );
     assert!(
         fs::read_to_string(&path)
             .unwrap()

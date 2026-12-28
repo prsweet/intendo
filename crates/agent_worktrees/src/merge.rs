@@ -8,10 +8,10 @@ use agent_hub_client::BranchPlace;
 use anyhow::{Context as _, Result, bail};
 use util::ResultExt as _;
 
-use crate::Merged;
 use crate::git::{Git, Joined, complaint, listed, reference};
 use crate::remove::remove_folder;
 use crate::start::names_like;
+use crate::{MergeCommit, Merged};
 
 /// How long a merge of the same branch that is under way may still take.
 const UNFINISHED_LIMIT: Duration = Duration::from_secs(60);
@@ -87,10 +87,42 @@ pub async fn merge(
                 return Ok(Merged::Moved);
             }
             merge_in(&folder, &work, message).await?;
-            Ok(Merged::Done(Some(git.tip(&branch.into).await?)))
+            merged_in(&git, &branch.into, &into, &work).await
         }
         None => merge_aside(&git, branch, &into, &work, message).await,
     }
+}
+
+async fn merged_in(git: &Git<'_>, destination: &str, before: &str, work: &str) -> Result<Merged> {
+    // A hook or another writer may already have added a commit above the merge.
+    if let Some(tip) = git.find_tip(destination).await? {
+        let merges = git
+            .run([
+                "rev-list",
+                "--first-parent",
+                "--merges",
+                "--no-commit-header",
+                "--format=%H %T %P",
+                &format!("{before}..{tip}"),
+                "--",
+            ])
+            .await?;
+        for line in merges.lines() {
+            let mut fields = line.split_whitespace();
+            let commit = fields.next().context("reading the merge commit")?;
+            let tree = fields.next().context("reading the merged files")?;
+            if fields.eq([before, work]) {
+                return Ok(Merged::Done(Some(MergeCommit {
+                    commit: commit.to_owned(),
+                    tree: tree.to_owned(),
+                })));
+            }
+        }
+        if git.is_in(work, &tip).await? {
+            return Ok(Merged::Done(None));
+        }
+    }
+    bail!("Git made the merge, but `{destination}` does not have it any more")
 }
 
 /// The folder that has what the branch is merged into.
@@ -207,7 +239,7 @@ async fn merge_aside(
             return Ok(Merged::Moved);
         }
         updated?;
-        Ok(Merged::Done(Some(commit)))
+        merged_in(git, &branch.into, into, work).await
     }
     .await;
     // Hooks may leave files there. That is no reason to call it not merged.

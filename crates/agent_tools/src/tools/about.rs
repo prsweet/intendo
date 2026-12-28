@@ -1,6 +1,6 @@
 //! What an agent finds out about the project and itself, and taking the lead.
 
-use agent_hub_client::{History, LeadProject, MyWork, ProjectState, now_ms};
+use agent_hub_client::{History, LeadProject, MyWork, ProjectState, WatchProject, now_ms};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Map, Value};
 
@@ -35,18 +35,24 @@ impl Input for input::History {
                 file,
                 line: line.get(),
             },
+            (Some(file), None, None, None) => History::File { file },
             (None, None, Some(query), None) => History::Search { query },
             (None, None, None, Some(id)) => History::Detail { id },
             (None, None, None, None) => History::Recent {},
-            _ => bail!("give file and line, query, id, or no arguments for recent work"),
+            _ => {
+                bail!("give file with or without line, query, id, or no arguments for recent work")
+            }
         };
         Ok(context.tools.hub.call(question)?.text.into())
     }
 }
 
 impl Input for input::ListAgents {
+    const NEEDS_THE_PROJECT: bool = false;
+
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context { tools, project, .. } = context;
+        let tools = context.tools;
+        let project = &tools.hub.call(WatchProject { directory: None })?;
         if !project.connected {
             bail!("Herdr is not running, so no agent can be reached");
         }

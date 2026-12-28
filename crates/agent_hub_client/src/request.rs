@@ -112,6 +112,14 @@ impl<'de> Deserialize<'de> for RequestNumber {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sure {
+    Proven,
+    Likely,
+    Guess,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
@@ -120,7 +128,13 @@ pub enum Outcome {
     /// The agent has it.
     Working,
     /// The agent used the reply tool.
-    Answered { text: String },
+    Answered {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        places: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sure: Option<Sure>,
+    },
     /// It stopped working without replying. `screen` is the end of what it
     /// showed, which may or may not hold the answer.
     NoReply { screen: String },
@@ -163,8 +177,20 @@ impl Request {
         let name = &to.name;
         match &self.outcome {
             Outcome::Waiting | Outcome::Working => format!("Request {id} to {name} is still open."),
-            Outcome::Answered { text } => {
-                format!("{name} answered request {id}:\n\n{text}\n\n{NOTE}")
+            Outcome::Answered { text, places, sure } => {
+                let mut answer = format!("{name} answered request {id}:\n\n{text}");
+                if !places.is_empty() {
+                    answer.push_str("\nPlaces: ");
+                    answer.push_str(&places.join(", "));
+                }
+                if let Some(sure) = sure {
+                    answer.push_str(match sure {
+                        Sure::Proven => "\nSure: proven",
+                        Sure::Likely => "\nSure: likely",
+                        Sure::Guess => "\nSure: guess",
+                    });
+                }
+                format!("{answer}\n\n{NOTE}")
             }
             Outcome::NoReply { screen } => format!(
                 "{name} stopped without answering request {id}. This is the end of its screen, \
@@ -196,10 +222,14 @@ pub struct RequestProgress {
     pub note: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     pub id: RequestNumber,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sure: Option<Sure>,
 }
 
 /// The caller can't wait any longer: the answer is typed to it once it is there
@@ -212,6 +242,16 @@ pub struct AnswerLater {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_without_places_or_certainty_still_round_trip() {
+        let old = serde_json::json!({"state":"answered", "text":"Done"});
+        let answer: Outcome = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(answer).unwrap(), old);
+        let old = serde_json::json!({"id":7, "text":"Done"});
+        let reply: Reply = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), old);
+    }
 
     #[test]
     fn a_number_is_read_as_it_was_written() {

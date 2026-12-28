@@ -237,6 +237,11 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub persistent_agents: Option<bool>,
+    // INTENDO: The layout around the terminal can be changed while agents run.
+    /// Show plans, questions and branch reviews in one waiting list below the terminals.
+    ///
+    /// Default: false
+    pub agent_work_overview: Option<bool>,
     /// What to do when the `BEL` character (`\a`) is printed to terminal.
     ///
     /// Default: "off"
@@ -251,7 +256,7 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
         scrollbar, minimum_contrast, show_count_badge, bell,
-        persistent_agents,
+        persistent_agents, agent_work_overview,
     },
     defaults: {},
 });

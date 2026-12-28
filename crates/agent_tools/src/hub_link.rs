@@ -6,9 +6,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use agent_hub_client::{
-    Agent, Call, Chat, ChatTerminal, ChatTerminals, ClientKind, HubClient, HubEvent, HubEvents,
-    HubLocation, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ProjectState, ROLE_VARIABLE, Seat,
-    WatchProject,
+    Agent, AnswerLater, Ask, Call, Chat, ChatTerminal, ChatTerminals, ClientKind, History,
+    HubClient, HubEvent, HubEvents, HubLocation, LOCK_VARIABLE, MyWork, OWN_TOOLS_VARIABLE,
+    ProjectState, ROLE_VARIABLE, Rejected, Seat, Unanswered, WatchProject,
 };
 use anyhow::{Context as _, Result, anyhow};
 use futures::StreamExt as _;
@@ -132,7 +132,7 @@ struct State {
     is_started: bool,
     client: Option<HubClient>,
     project: Option<ProjectState>,
-    error: Option<String>,
+    error: Option<anyhow::Error>,
 }
 
 impl Shared {
@@ -242,7 +242,10 @@ impl HubLink {
                             &on_change,
                         ))
                     });
-                    let error = ended.err().map(|error| format!("{error:#}"));
+                    // A watch or a list of terminals can be caught in the same handover.
+                    let error = ended.err().filter(|error| {
+                        error.downcast_ref::<Unanswered>() != Some(&Unanswered::NotDone)
+                    });
                     let has_failed = error.is_some();
                     shared.update(|state| {
                         state.client = None;
@@ -258,14 +261,42 @@ impl HubLink {
         Ok(())
     }
 
-    /// Repeats the call if the hub was replaced meanwhile: one that leaves
-    /// answers everything it has dealt with first.
     pub fn call<C: Call + Clone>(&self, call: C) -> Result<C::Reply> {
         let client = self.client()?;
-        match block_on(client.call(call.clone())) {
-            Err(_) if !client.is_connected() => block_on(self.client()?.call(call)),
-            reply => reply,
-        }
+        // After a crash only repeat calls that can be done twice. A hub that says goodbye
+        // has already answered everything that took effect.
+        let harmless = matches!(
+            C::METHOD,
+            WatchProject::METHOD
+                | ChatTerminals::METHOD
+                | MyWork::METHOD
+                | History::METHOD
+                | AnswerLater::METHOD
+        );
+        let reply = block_on(client.call(call.clone())).or_else(|error| {
+            match error.downcast_ref::<Unanswered>() {
+                Some(Unanswered::NotDone) => {}
+                Some(Unanswered::Unknown) if harmless => {}
+                _ => return Err(error),
+            }
+            block_on(self.client()?.call(call))
+        });
+        reply.map_err(|error| {
+            if harmless || error.downcast_ref() != Some(&Unanswered::Unknown) {
+                return error;
+            }
+            if C::METHOD == Ask::METHOD {
+                anyhow!(
+                    "The connection broke. The agent may already have the request. \
+                     Look for it in my_work and use check_request with its number before asking again."
+                )
+            } else {
+                anyhow!(
+                    "The connection broke. The change may already have taken effect. \
+                     Check my_work and list_agents before trying again."
+                )
+            }
+        })
     }
 
     /// Waits until the hub is there.
@@ -298,7 +329,10 @@ impl HubLink {
             })
             .unwrap_or_else(PoisonError::into_inner);
         get(&state).ok_or_else(|| match &state.error {
-            Some(error) => anyhow!("{error}"),
+            Some(error) => match error.downcast_ref::<Rejected>() {
+                Some(rejected) => (*rejected).into(),
+                None => anyhow!("{error:#}"),
+            },
             None => anyhow!("the agents' hub does not answer"),
         })
     }
@@ -340,4 +374,87 @@ async fn follow(
         project.apply(change);
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use agent_hub_client::{HUB_LEAVING, PROTOCOL, TellUser};
+    use serde_json::Value;
+
+    use super::*;
+
+    fn connection() -> (HubClient, BufReader<UnixStream>) {
+        let folder = tempfile::tempdir_in("/var/tmp").unwrap();
+        let socket = folder.path().join("hub.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let connecting =
+            std::thread::spawn(move || HubClient::connect(&socket, &ClientKind::Editor));
+        let mut stream = BufReader::new(listener.accept().unwrap().0);
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        let hello: Value = serde_json::from_str(&line).unwrap();
+        let welcome = json!({"id": hello["id"], "result": {"protocol": PROTOCOL}});
+        writeln!(stream.get_mut(), "{welcome}").unwrap();
+        let (client, _) = connecting.join().unwrap().unwrap();
+        (client, stream)
+    }
+
+    fn interrupted(notice: Option<&str>) -> (Result<()>, usize) {
+        let (first, mut old) = connection();
+        let (second, mut new) = connection();
+        let link = HubLink::new(ClientKind::Editor);
+        let shared = link.shared.clone();
+        shared.update(|state| state.client = Some(first.clone()));
+        let write = TellUser {
+            text: "Done.".into(),
+        };
+        let sending = std::thread::spawn(move || link.call(write));
+        let mut line = String::new();
+        old.read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], TellUser::METHOD);
+
+        shared.update(|state| state.client = Some(second));
+        drop(shared);
+        if let Some(method) = notice {
+            let leaving = json!({"method": method, "params": null});
+            writeln!(old.get_mut(), "{leaving}").unwrap();
+        }
+        drop(old);
+        let mut count = 0;
+        line.clear();
+        while new.read_line(&mut line).unwrap() != 0 {
+            let repeated: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(repeated["method"], request["method"]);
+            assert_eq!(repeated["params"], request["params"]);
+            count += 1;
+            let reply = json!({"id": repeated["id"], "result": null});
+            writeln!(new.get_mut(), "{reply}").unwrap();
+            line.clear();
+        }
+        let result = sending.join().unwrap();
+        let late = block_on(first.call(TellUser {
+            text: "Later.".into(),
+        }))
+        .unwrap_err();
+        assert_eq!(late.downcast_ref(), Some(&Unanswered::NotDone));
+        (result, count)
+    }
+
+    #[test]
+    fn a_change_without_a_reply_after_goodbye_is_sent_once_to_the_next_hub() {
+        let (result, repeated) = interrupted(Some(HUB_LEAVING));
+        result.unwrap();
+        assert_eq!(repeated, 1);
+    }
+
+    #[test]
+    fn a_change_without_a_goodbye_is_not_sent_again() {
+        let (result, repeated) = interrupted(None);
+        assert!(result.unwrap_err().to_string().contains("may already"));
+        assert_eq!(repeated, 0);
+    }
 }

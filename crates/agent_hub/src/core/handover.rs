@@ -4,7 +4,7 @@
 use agent_hub_client::{BranchId, Seat, StepId, StepKind, StepState};
 use agent_worktrees::StepPlace;
 
-use super::records::{SAY_WHAT_IS_NEW, SavedPlan, Stage, is_done, reviews_of};
+use super::records::{Needs, SAY_WHAT_IS_NEW, SavedPlan, Stage, is_done, reviewed_by, reviews_of};
 use super::{Core, Effect, Job};
 
 /// How often work is sent back before its step counts as failed.
@@ -82,12 +82,21 @@ impl Core {
             Stage::Review => return self.judge_reviews(saved, id, step_id),
             // One at a time: each has to have what the one before it added.
             Stage::Accept => {
+                let checked_tree = match &handover.needs {
+                    Needs::Reviews { checked_tree } => Some(checked_tree.clone()),
+                    // Older plans could reach acceptance without keeping what was checked.
+                    Needs::CheckAndReviews if step.draft.kind.check().is_some() => {
+                        return check_again(saved, id, step_id);
+                    }
+                    Needs::CheckAndReviews | Needs::Nothing => None,
+                };
                 let is_busy = self.jobs.values().any(|running| {
                     running.plan == saved.plan.id
                         && running.branch == *id
                         && matches!(running.job, Job::Accept { .. })
                 });
                 (!is_busy).then(|| Job::Accept {
+                    checked_tree,
                     branch: place.clone(),
                     step: StepPlace {
                         folder: folder.clone(),
@@ -145,6 +154,29 @@ impl Core {
             step_id,
             &format!("A review wants changes.\n\n{findings}"),
         );
+    }
+}
+
+pub(super) fn check_again(saved: &mut SavedPlan, id: &BranchId, step_id: &StepId) {
+    let Some((step, record)) = saved.step_mut(id, step_id) else {
+        return;
+    };
+    let Some(handover) = &mut record.handover else {
+        return;
+    };
+    if handover.needs == Needs::Nothing {
+        return;
+    }
+    handover.needs = Needs::CheckAndReviews;
+    handover.stage = Stage::Check;
+    step.state = StepState::Checking;
+    if let Some((branch, _)) = saved.branch_mut(id) {
+        for review in &mut branch.steps {
+            // An earlier attempt can have reviews that sat this one out.
+            if reviewed_by(review) == Some(step_id) && review.folder.is_some() {
+                review.state = StepState::Waiting;
+            }
+        }
     }
 }
 

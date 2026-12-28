@@ -15,10 +15,17 @@ const MARGIN: u64 = 2;
 
 impl Core {
     pub fn set_budget(&mut self, set: SetBudget, now_ms: u64) -> Result<Plan> {
-        let SetBudget { plan: id, budget } = set;
+        let SetBudget {
+            plan: id,
+            before,
+            budget,
+        } = set;
         let plan = self.plan(id)?;
         if !plan.state.is_open() {
             bail!("plan {id} is over");
+        }
+        if plan.budget != before {
+            bail!(super::STALE);
         }
         if budget.at_once == 0 {
             bail!("at least one agent has to be able to work");

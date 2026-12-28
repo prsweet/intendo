@@ -3,6 +3,7 @@
 //! happens comes in through a method with the time it happened, and what has to be
 //! done about it comes out of [`Core::take_effects`].
 
+mod answer_delivery;
 mod appoint;
 #[cfg(test)]
 mod asking;
@@ -28,6 +29,7 @@ mod membership;
 mod merging;
 mod names;
 mod news;
+mod open_points;
 mod past;
 mod permissions;
 mod recall;
@@ -36,12 +38,14 @@ mod requests;
 mod results;
 mod returns;
 mod run;
+mod same_files;
 mod seats;
 mod starts;
 mod stops;
 mod terminals;
 mod tree;
 mod try_out;
+mod turns;
 mod usage;
 mod user_chat;
 mod work;
@@ -51,21 +55,25 @@ use std::path::{Path, PathBuf};
 
 use agent_files::AgentFile;
 use agent_hub_client::{
-    AgentChoice, Chat, FileProblem, InstalledCli, MessageId, NewAgent, Overlap, Party, Plan,
-    PlanId, Project, ProjectState, RequestId, Role, Rules, RunCommand, SavedTeam,
+    AgentChoice, Chat, FileProblem, InstalledCli, MessageId, NewAgent, Party, Plan, PlanId,
+    PointId, Project, ProjectState, RequestId, Role, Rules, RunCommand, STALE, SavedTeam,
 };
 use anyhow::{Context as _, Result, bail};
 
+pub use answer_delivery::Delivery;
 pub use changed::{SHOWN_AT_MOST, SHOWN_IN_THE_CHAT};
 pub use directory::Worker;
 pub use effects::{Answer, Done, Effect, Job, Merge, Sent, Trial};
 pub use merging::StepCheck;
+pub use open_points::SavedPoint;
 pub use recall::Memories;
 pub use records::SavedPlan;
+pub(crate) use requests::project_place;
 pub use requests::{SavedRequest, Shown};
+pub use same_files::Edits;
 pub use seats::SavedHub;
 pub use starts::{AfterACrash, Launch, Launched, NotLaunched, Program};
-pub use terminals::End;
+pub use terminals::{End, TerminalId};
 pub use usage::SeatStart;
 pub use user_chat::SavedMessage;
 
@@ -106,7 +114,29 @@ pub struct Files {
     pub rules: Option<Rules>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ManagersAnswer {
+    #[default]
+    InTerminal,
+    InIntendo,
+}
+
+#[cfg_attr(test, derive(Default))]
+pub struct Saved {
+    pub requests: Vec<SavedRequest>,
+    pub plans: Vec<SavedPlan>,
+    pub chat: Vec<SavedMessage>,
+    pub points: Vec<SavedPoint>,
+    pub hub: SavedHub,
+    pub last_request: u64,
+    pub last_plan: u64,
+    pub last_message: u64,
+    pub last_point: u64,
+    pub ticket_base: u64,
+}
+
 pub struct Core {
+    pub(crate) managers_answer: ManagersAnswer,
     /// Whether Herdr is there. Until it is, nothing is known about any agent.
     is_connected: bool,
     terminals: BTreeMap<String, Terminal>,
@@ -121,16 +151,19 @@ pub struct Core {
     requests: BTreeMap<RequestId, SavedRequest>,
     /// What the user and the managers said to each other.
     chat: BTreeMap<MessageId, SavedMessage>,
+    points: BTreeMap<PointId, SavedPoint>,
     permissions: BTreeMap<u64, Asked>,
     files: HashMap<String, Files>,
     clis: Vec<InstalledCli>,
-    overlaps: HashMap<String, Vec<Overlap>>,
+    edits: HashMap<String, Edits>,
     /// What agents used in all plans.
     typical: usage::TypicalByProject,
     projects: Projects,
     hub: SavedHub,
     last_request: u64,
     last_plan: u64,
+    last_message: u64,
+    last_point: u64,
     last_ticket: u64,
     effects: Vec<Effect>,
     /// When to look again although nothing happened.
@@ -148,6 +181,10 @@ pub struct Core {
 struct Projects(HashMap<PathBuf, Project>);
 
 impl Projects {
+    fn live(&mut self, directory: &Path) -> Option<Project> {
+        (!agent_worktrees::is_being_removed(directory)).then(|| self.of(directory))
+    }
+
     fn of(&mut self, directory: &Path) -> Project {
         if let Some(project) = self.0.get(directory) {
             return project.clone();
@@ -159,13 +196,19 @@ impl Projects {
 }
 
 impl Core {
-    pub fn new(
-        requests: Vec<SavedRequest>,
-        plans: Vec<SavedPlan>,
-        chat: Vec<SavedMessage>,
-        mut hub: SavedHub,
-        now_ms: u64,
-    ) -> Self {
+    pub fn new(saved: Saved) -> Self {
+        let Saved {
+            requests,
+            plans,
+            chat,
+            points,
+            mut hub,
+            last_request,
+            last_plan,
+            last_message,
+            last_point,
+            ticket_base,
+        } = saved;
         hub.date_links();
         let requests = requests
             .into_iter()
@@ -173,15 +216,21 @@ impl Core {
             .collect::<BTreeMap<_, _>>();
         let plans = plans
             .into_iter()
-            .map(|saved| (saved.plan.id, saved))
+            .map(|mut saved| {
+                saved.date_branch_waits(None);
+                (saved.plan.id, saved)
+            })
             .collect::<BTreeMap<_, _>>();
         let mut core = Self {
+            managers_answer: ManagersAnswer::default(),
             is_connected: false,
             terminals: BTreeMap::new(),
             tools: HashMap::new(),
             starting: BTreeMap::new(),
-            last_request: requests.keys().next_back().map_or(0, |id| id.0),
-            last_plan: plans.keys().next_back().map_or(0, |id| id.0),
+            last_request,
+            last_plan,
+            last_message,
+            last_point,
             changed_plans: BTreeSet::new(),
             jobs: BTreeMap::new(),
             plans,
@@ -190,14 +239,15 @@ impl Core {
                 .into_iter()
                 .map(|it| (it.message.id, it.taken_over()))
                 .collect(),
+            points: points.into_iter().map(|it| (it.point.id, it)).collect(),
             permissions: BTreeMap::new(),
             files: HashMap::new(),
             clis: Vec::new(),
-            overlaps: HashMap::new(),
+            edits: HashMap::new(),
             typical: usage::TypicalByProject::default(),
             projects: Projects::default(),
             hub,
-            last_ticket: now_ms,
+            last_ticket: ticket_base,
             effects: Vec::new(),
             wake_ms: None,
             waits_for_limits: false,
@@ -210,10 +260,15 @@ impl Core {
         core
     }
 
-    pub fn take_effects(&mut self) -> Vec<Effect> {
+    pub fn take_effects(&mut self, now_ms: u64) -> Vec<Effect> {
         let mut effects = std::mem::take(&mut self.changed_plans)
             .into_iter()
-            .filter_map(|id| Some(Effect::SavePlan(self.plans.get(&id)?.clone())))
+            .filter_map(|id| {
+                // Dating a wait must not invalidate a click on the same revision.
+                let saved = self.plans.get_mut(&id)?;
+                saved.date_branch_waits(Some(now_ms));
+                Some(Effect::SavePlan(saved.clone()))
+            })
             .collect::<Vec<_>>();
         effects.append(&mut self.effects);
         effects
@@ -237,10 +292,10 @@ impl Core {
         // a restart, but don't let them keep an abandoned hub alive forever.
         self.is_connected
             && (!self.terminals.values().all(Terminal::is_all_saved)
-                || self
-                    .requests
-                    .values()
-                    .any(|saved| saved.request.outcome.is_open() || saved.answer_later))
+                || self.requests.values().any(|saved| {
+                    saved.request.outcome.is_open()
+                        || matches!(saved.delivery, Delivery::Later | Delivery::Waiting { .. })
+                }))
     }
 
     fn has_work_in_progress(&self) -> bool {
@@ -284,8 +339,12 @@ impl Core {
         self.clis = clis;
     }
 
-    pub fn set_overlaps(&mut self, project: String, overlaps: Vec<Overlap>) {
-        self.overlaps.insert(project, overlaps);
+    pub fn set_edits(&mut self, project: String, edits: Edits) {
+        if edits.is_empty() {
+            self.edits.remove(&project);
+        } else {
+            self.edits.insert(project, edits);
+        }
     }
 
     pub(crate) fn state_for(&mut self, caller: &Caller, directory: &Path) -> ProjectState {
@@ -298,6 +357,8 @@ impl Core {
             }
         } else {
             state.chat.clear();
+            state.points.clear();
+            state.writing.clear();
         }
         state
     }
@@ -334,7 +395,11 @@ impl Core {
                 .filter(|saved| saved.plan.project == project.id())
                 .filter_map(SavedPlan::open_try_out)
                 .collect(),
-            overlaps: self.overlaps.get(project.id()).cloned().unwrap_or_default(),
+            overlaps: self
+                .edits
+                .get(project.id())
+                .map(|edits| edits.overlaps.clone())
+                .unwrap_or_default(),
             typical: self.typical.of(project.id()),
             run: files.map(|files| files.run.clone()).unwrap_or_default(),
             rules: files.and_then(|files| files.rules.clone()),
@@ -343,6 +408,13 @@ impl Core {
                 .values()
                 .filter(|saved| saved.project == project.id())
                 .map(|saved| saved.message.clone())
+                .collect(),
+            writing: self.being_written(project.id()),
+            points: self
+                .points
+                .values()
+                .filter(|saved| saved.project == project.id())
+                .map(|saved| saved.point.clone())
                 .collect(),
         }
     }
@@ -364,7 +436,10 @@ impl Core {
             (None, Caller::Assistant { directory, .. }) => directory.clone(),
             (None, Caller::Editor) => bail!("the editor has to say which folder it means"),
         };
-        let project = self.projects.of(&directory);
+        let project = self
+            .projects
+            .live(&directory)
+            .context("This folder is being removed. Choose another folder.")?;
         Ok((directory, project))
     }
 

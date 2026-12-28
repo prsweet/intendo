@@ -991,6 +991,7 @@ impl VsCodeSettings {
             toolbar: None,
             show_count_badge: None,
             persistent_agents: None,
+            agent_work_overview: None,
             flexible: None,
         })
     }

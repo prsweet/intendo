@@ -72,6 +72,11 @@ impl News {
 impl Core {
     pub(super) fn news_for(&self, address: &str) -> News {
         let mut news = News::default();
+        // It would be none with anything else beside it.
+        if let Some((command, id)) = self.command_to(address) {
+            news.add(command, Told::Written(vec![id]));
+            return news;
+        }
         let mut is_manager = false;
         if let Some(seat) = self.seat_of(address)
             && let Some(saved) = plan_of(&seat).and_then(|plan| self.plans.get(&plan))
@@ -85,19 +90,48 @@ impl Core {
                 news_above(*id, saved, &mut news);
             }
         }
-        self.news_of_chat(address, &mut news);
+        let project = self.terminals.get(address);
+        let project = project.and_then(|it| it.project.as_ref());
+        let project = project.filter(|project| {
+            let leader = self.hub.managers.get(*project);
+            is_manager && leader.is_none_or(|leader| leader == address)
+        });
+        let unheard = project.and_then(|project| Some((project, self.hub.unheard.get(project)?)));
+        let is_alone = news.is_empty() && unheard.is_none();
+        self.news_of_chat(address, is_alone, &mut news);
         // Not a reason to type anything, but it comes first when something is.
-        if is_manager
-            && !news.is_empty()
-            && let Some(terminal) = self.terminals.get(address)
-            && let Some(project) = &terminal.project
-            && let Some(done) = self.hub.unheard.get(project)
+        if !news.is_empty()
+            && let Some((project, done)) = unheard
         {
             let line = format!("Since you last heard: {}", done.join(" "));
             news.parts.insert(0, line);
             news.told.push(Told::UserDid(project.clone(), done.len()));
         }
         news
+    }
+
+    pub(super) fn news_of_answer(&mut self, id: agent_hub_client::RequestId) {
+        let Some(request) = self.request(id) else {
+            return;
+        };
+        let Some(leader) = self.hub.managers.get(&request.project) else {
+            return;
+        };
+        for party in [&request.from, &request.to] {
+            if let Some(address) = &party.address
+                && (address == leader || self.plan_of_seat(address).is_some())
+            {
+                return;
+            }
+        }
+        let project = request.project.clone();
+        let line = format!(
+            "{} answered {} about {} (history answer-{id}).",
+            request.to.name,
+            request.from.name,
+            request.in_short()
+        );
+        self.user_did(&project, line);
     }
 
     pub(super) fn user_did(&mut self, project: &str, sentence: String) {
@@ -389,7 +423,7 @@ fn news_of_steps(saved: &SavedPlan, id: &BranchId, news: &mut News) {
         let answers = untold.iter();
         let answers = answers.filter_map(|step| said_by(&format!("`{}`", step.draft.id), step));
         news.parts.extend(answers);
-        news.parts.extend(what_intendo_did(record));
+        news.parts.extend(what_intendo_did(saved, record));
         let records = untold.iter();
         let records = records.filter_map(|step| record.steps.get(&step.draft.id));
         news.parts
@@ -413,11 +447,11 @@ fn news_of_steps(saved: &SavedPlan, id: &BranchId, news: &mut News) {
 }
 
 /// Agents can't see this themselves, and would report it as still open.
-pub(super) fn what_intendo_did(record: &BranchRecord) -> Option<String> {
+pub(super) fn what_intendo_did(saved: &SavedPlan, record: &BranchRecord) -> Option<String> {
     record.last_writer.as_ref()?;
     let committed = "Intendo has committed all of this into the branch";
-    Some(match &record.passed {
-        Some(check) => format!("{committed}. It ran `{check}` on it, which succeeded."),
+    Some(match saved.passed(record) {
+        Some((check, _)) => format!("{committed}. It ran `{check}` on it, which succeeded."),
         None => format!("{committed}."),
     })
 }
@@ -474,7 +508,7 @@ fn news_above(id: PlanId, saved: &SavedPlan, news: &mut News) {
                 let ready =
                     format!("Branch `{name}` of plan {id} is ready for the user:\n{summary}");
                 news.parts.push(ready);
-                news.parts.extend(what_intendo_did(record));
+                news.parts.extend(what_intendo_did(saved, record));
                 news.parts.extend(who_tried(branch));
                 news.parts.extend(notes_of(branch));
                 news.parts.extend(what_changed(

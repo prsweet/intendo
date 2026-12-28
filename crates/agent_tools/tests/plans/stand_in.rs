@@ -17,6 +17,12 @@ pub fn install(core: &IsolatedCore) -> PathBuf {
     for agent in agent_launch::known_agents() {
         put(core, agent.program, "#!/bin/sh\nexit 1\n");
     }
+    #[cfg(target_os = "macos")]
+    put(
+        core,
+        "login-shell",
+        "#!/bin/sh\necho login >> \"$HOME/logins\"\nPATH=\"$HOME/new-bin:$PATH\"\nexec /usr/bin/printenv PATH\n",
+    );
     let interpreter = format!("#!{}", python());
     let put_script = |name, script: &str| {
         let script = script.replacen("#!/usr/bin/env python3", &interpreter, 1);
@@ -41,7 +47,7 @@ fn python() -> &'static str {
     })
 }
 
-fn put(core: &IsolatedCore, name: &str, content: &str) -> PathBuf {
+pub fn put(core: &IsolatedCore, name: &str, content: &str) -> PathBuf {
     let program = core.folder("bin").join(name);
     std::fs::write(&program, content).expect("write a program");
     let may_run = std::fs::Permissions::from_mode(0o755);
@@ -178,14 +184,14 @@ fn failed(order: &str, answer: &str) -> (String, String, bool) {
 fn it_does_what_its_messages_say_and_nothing_else() {
     let first = "Make a file.\n> write notes/first.txt: 1\\n1\n> call echo {\"answer\": \"done\"}";
     let agent = StandIn::start(&["--permission-mode", "auto", first]);
-    agent.wait_until("idle", 1);
+    agent.wait_until("done", 1);
     assert_eq!(agent.file("notes/first.txt").as_deref(), Some("1\n1\n"));
 
     agent.tell("What does this project do?");
-    agent.wait_until("idle", 2);
+    agent.wait_until("done", 2);
     assert_eq!(agent.file("second.txt"), None);
     agent.tell("And now\nonce again, please");
-    agent.wait_until("idle", 3);
+    agent.wait_until("done", 3);
     assert_eq!(agent.file("second.txt").as_deref(), Some("2\n"));
 
     assert_eq!(
@@ -216,7 +222,7 @@ fn it_asks_its_hook_before_it_does_what_is_not_allowed() {
     let agent = StandIn::start(&["--permission-mode", "auto"]);
     agent.wait_until("idle", 0);
     agent.tell("> run echo fine\n> run echo forbidden\n> write ../outside.txt: 1");
-    agent.wait_until("idle", 1);
+    agent.wait_until("done", 1);
     assert_eq!(
         agent.done(),
         [
@@ -233,7 +239,7 @@ fn it_can_not_do_what_it_was_not_given() {
     let agent = StandIn::start(&["--permission-mode", "dontAsk", "--tools", "Read,Bash"]);
     agent.wait_until("idle", 0);
     agent.tell("> write first.txt: 1\n> run touch first.txt\n> call finish {}\n> dance");
-    agent.wait_until("idle", 1);
+    agent.wait_until("done", 1);
     assert_eq!(
         agent.done(),
         [
@@ -255,9 +261,9 @@ fn it_obeys_only_what_is_for_its_role() {
         "> writer: write first.txt: 1\n> reviewer: write second.txt: 2\n\
          > writer: when \"again\": write third.txt: 3",
     );
-    agent.wait_until("idle", 1);
+    agent.wait_until("done", 1);
     agent.tell("> writer: write fourth.txt: 4\nThat was wrong, do it again.");
-    agent.wait_until("idle", 2);
+    agent.wait_until("done", 2);
     assert_eq!(
         agent.done(),
         [

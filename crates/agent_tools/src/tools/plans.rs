@@ -158,6 +158,7 @@ impl Input for input::SendStepBack {
         let input::SendBack { what, note } = self.0;
         let step = &step_of(branch, &what)?.draft;
         tools.hub.call(DecideStep {
+            revision: branch.revision,
             plan,
             branch: branch.id.clone(),
             step: step.id.clone(),
@@ -174,6 +175,7 @@ impl Input for input::SendBranchBack {
         let input::SendBack { what, note } = self.0;
         let (plan, branch) = running_branch(project, &what)?;
         tools.hub.call(DecideBranch {
+            revision: branch.revision,
             plan,
             branch: branch.id.clone(),
             decision: BranchDecision::SendBack { note },
@@ -238,7 +240,7 @@ impl Input for input::Remember {
     fn run(self, context: Context) -> Result<ToolOutput> {
         let about = self.about.unwrap_or_default();
         let tools = context.tools;
-        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+        tools.remember(self.fact, self.instead_of, about, self.users_words)
     }
 }
 
@@ -246,7 +248,7 @@ impl Input for input::RememberOnBranch {
     fn run(self, context: Context) -> Result<ToolOutput> {
         let about = self.about.unwrap_or_default();
         let tools = context.tools;
-        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+        tools.remember(self.fact, self.instead_of, about, self.users_words)
     }
 }
 
@@ -254,7 +256,7 @@ impl Input for input::RememberForAll {
     fn run(self, context: Context) -> Result<ToolOutput> {
         let tools = context.tools;
         let about = About::Project;
-        tools.remember(self.fact, self.instead_of, about, &self.users_words)
+        tools.remember(self.fact, self.instead_of, about, self.users_words)
     }
 }
 
@@ -322,13 +324,9 @@ impl Tools {
         fact: String,
         instead_of: Option<String>,
         about: About,
-        users_words: &str,
+        users_words: String,
     ) -> Result<ToolOutput> {
         let is_only_taken_back = fact.trim().is_empty();
-        let users_words = match users_words.trim() {
-            words if words.eq_ignore_ascii_case("none") => String::new(),
-            words => words.to_owned(),
-        };
         self.hub.call(Remember {
             fact,
             instead_of,

@@ -1,33 +1,72 @@
 //! What the user's own agents ask each other, and when that is over.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 
-use agent_hub_client::{Ask, Chat, Outcome, Party, Request, RequestId, RequestNumber, Seat};
+use agent_hub_client::{Ask, Chat, Outcome, Party, Reply, Request, RequestId, RequestNumber, Seat};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::chats::is_same_chat;
 use super::delivery::{BEGIN_LIMIT_MS, Message, STOPPED_GRACE_MS};
-use super::terminals::Activity;
-use super::{Caller, Core, Effect};
-
-/// Finished requests that are kept, for late questions.
-pub const FINISHED_REQUESTS_KEPT: usize = 200;
+use super::terminals::{Activity, Terminal};
+use super::{Caller, Core, Delivery, Effect, TerminalId};
 
 /// A request with what the hub alone needs to know about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedRequest {
     pub request: Request,
+    // The addresses of these two TerminalIds are already in the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_created_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_created_ms: Option<u64>,
     /// The turn the agent was on when it got the task, to tell the end of this
     /// turn from the end of an earlier one.
     pub turn: u64,
     pub sent_ms: u64,
     pub reminded: bool,
-    /// Whether the asker stopped waiting and is to be told when it is over.
-    pub answer_later: bool,
+    #[serde(flatten)]
+    pub delivery: Delivery,
     /// Which chat of a service asked, while it is not known in which terminal that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<Chat>,
+}
+
+impl SavedRequest {
+    /// Older requests stay in the database for history.
+    pub(crate) const RECENT: usize = 200;
+
+    pub(super) fn asked_by(&self, terminal: &Terminal) -> bool {
+        terminal.id().matches_request(
+            &self.request.from,
+            self.from_created_ms,
+            self.request.asked_ms,
+        )
+    }
+
+    pub(super) fn asked_of(&self, terminal: &Terminal) -> bool {
+        // A task still waiting in the queue has no send time yet.
+        let before = if self.sent_ms == 0 {
+            self.request.asked_ms
+        } else {
+            self.sent_ms
+        };
+        terminal
+            .id()
+            .matches_request(&self.request.to, self.to_created_ms, before)
+    }
+}
+
+impl TerminalId {
+    fn matches_request(&self, party: &Party, created_ms: Option<u64>, before: u64) -> bool {
+        party.address.as_ref() == Some(&self.address)
+            && match created_ms {
+                Some(known) => self.created_ms == known,
+                // An address from an older record can only be reused by a later terminal.
+                None => self.created_ms < before,
+            }
+    }
 }
 
 struct Asker {
@@ -54,6 +93,20 @@ enum Verdict {
 impl Core {
     pub fn request(&self, id: RequestId) -> Option<&Request> {
         self.requests.get(&id).map(|saved| &saved.request)
+    }
+
+    /// The warning is about the folder now. It must never go into the saved answer.
+    pub fn shown_request(&self, id: RequestId, shown: Shown) -> Option<Request> {
+        let saved = self.requests.get(&id)?;
+        let mut request = saved.request.clone();
+        if shown == Shown::ToAsker
+            && let Outcome::Answered { text, .. } = &mut request.outcome
+            && let Some(line) = self.shared_files(saved)
+        {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        Some(request)
     }
 
     /// Has another agent do something, starting it if it is only saved.
@@ -131,29 +184,28 @@ impl Core {
         Ok(request)
     }
 
-    pub fn reply(
-        &mut self,
-        caller: &Caller,
-        number: impl Into<RequestNumber>,
-        text: &str,
-        now_ms: u64,
-    ) -> Result<Request> {
-        let number = number.into();
+    fn check_reply(&self, caller: &Caller, number: &RequestNumber) -> Result<&Request> {
         let id = number.id;
-        let request = self
-            .request(id)
+        let saved = self
+            .requests
+            .get(&id)
             .with_context(|| format!("there is no request {id}"))?;
+        let request = &saved.request;
         let asked = request.to.address.as_deref();
-        let was_asked = match caller {
-            // A chat of a service may have got it in another terminal, where it was before.
-            Caller::Agent(address) => {
-                let link = self.hub.chats.get(address);
-                asked == Some(address)
-                    || link.is_some_and(|link| self.shown_in(&link.cli, &number).is_some())
-            }
-            Caller::Assistant { name, .. } => self.shown_in(name, &number).is_some(),
-            Caller::Editor => false,
-        };
+        let same_terminal = self
+            .terminal_of(&request.to)
+            .is_some_and(|it| saved.asked_of(it));
+        let was_asked = same_terminal
+            && match caller {
+                // A chat of a service may have got it in another terminal, where it was before.
+                Caller::Agent(address) => {
+                    let link = self.hub.chats.get(address);
+                    asked == Some(address)
+                        || link.is_some_and(|link| self.shown_in(&link.cli, number).is_some())
+                }
+                Caller::Assistant { name, .. } => self.shown_in(name, number).is_some(),
+                Caller::Editor => false,
+            };
         if !was_asked {
             let to = &request.to.name;
             if matches!(caller, Caller::Assistant { .. }) {
@@ -169,8 +221,28 @@ impl Core {
             Outcome::Answered { .. } => bail!("request {id} has its answer already"),
             Outcome::Failed { reason } => bail!("request {id} is over: {reason}"),
         }
-        let text = text.to_owned();
-        self.finish_request(id, Outcome::Answered { text }, now_ms);
+        Ok(request)
+    }
+
+    pub(crate) fn reply_folder(
+        &self,
+        caller: &Caller,
+        number: &RequestNumber,
+    ) -> Result<(PathBuf, String)> {
+        let request = self.check_reply(caller, number)?;
+        let terminal = self
+            .terminal_of(&request.to)
+            .context("the terminal is gone")?;
+        Ok((terminal.home().to_owned(), request.project.clone()))
+    }
+
+    pub fn reply(&mut self, caller: &Caller, reply: Reply, now_ms: u64) -> Result<Request> {
+        let id = self.check_reply(caller, &reply.id)?.id;
+        let Reply {
+            text, places, sure, ..
+        } = reply;
+        self.finish_request(id, Outcome::Answered { text, places, sure }, now_ms);
+        self.news_of_answer(id);
         self.advance(now_ms);
         self.request(id)
             .cloned()
@@ -181,15 +253,22 @@ impl Core {
     pub fn answer_later(&mut self, caller: &Caller, id: RequestId) -> Result<Request> {
         let request = self.request_of(caller, id)?;
         // Without a terminal there is nowhere to tell it.
-        if request.from.address.is_none() || !request.outcome.is_open() {
+        if !request.outcome.is_open() || request.from.address.is_none() {
+            self.looked_at(id);
             return Ok(request);
         }
-        self.update_request(id, |saved| saved.answer_later = true);
+        self.update_request(id, |saved| saved.delivery = Delivery::Later);
         Ok(request)
     }
 
     /// A request, for whoever asked it.
     pub fn request_of(&self, caller: &Caller, id: RequestId) -> Result<Request> {
+        self.check_asker(caller, id)?;
+        self.shown_request(id, Shown::ToAsker)
+            .context("the request is gone")
+    }
+
+    fn check_asker(&self, caller: &Caller, id: RequestId) -> Result<()> {
         let saved = self.requests.get(&id);
         let saved = saved.with_context(|| format!("there is no request {id}"))?;
         let from = &saved.request.from;
@@ -198,19 +277,23 @@ impl Core {
             Caller::Assistant { chat, .. } => {
                 saved.chat.is_none() || is_same_chat(chat, &saved.chat)
             }
-            Caller::Agent(_) | Caller::Editor => true,
+            Caller::Agent(address) => self
+                .terminals
+                .get(address)
+                .is_some_and(|it| saved.asked_by(it)),
+            Caller::Editor => true,
         };
         if !is_own || !from.is(&self.party_of(caller)?) {
             bail!("request {id} was asked by {}, not by you", from.name);
         }
-        Ok(saved.request.clone())
+        Ok(())
     }
 
     /// A request, for whoever asked it, and once it is over also for whoever leads the
     /// project. Nobody but the asker waits for an answer.
     pub fn request_to_show(&self, caller: &Caller, id: RequestId, now_ms: u64) -> Result<Shown> {
-        let not_asked = match self.request_of(caller, id) {
-            Ok(_) => return Ok(Shown::ToAsker),
+        let not_asked = match self.check_asker(caller, id) {
+            Ok(()) => return Ok(Shown::ToAsker),
             Err(error) => error,
         };
         let request = self.request(id).context("the request is gone")?;
@@ -231,7 +314,8 @@ impl Core {
 
     /// What it asked of others and has no answer to, for when it does not remember.
     pub(super) fn asked_by(&self, address: &str, now_ms: u64) -> Option<String> {
-        let open = self.open_requests(|request| request.from.address.as_deref() == Some(address));
+        let terminal = self.terminals.get(address)?;
+        let open = self.open_requests(|saved| saved.asked_by(terminal));
         let open = open.map(|request| {
             let note = self.note(request, now_ms);
             format!("- Request {}: {} ({note})", request.id, request.in_short())
@@ -248,9 +332,9 @@ impl Core {
 
     /// What others have asked of it, without the one that it works on.
     pub(super) fn asked_of(&self, address: &str) -> Option<String> {
-        let current = self.terminals.get(address)?.current;
-        let open = self.open_requests(|request| {
-            request.to.address.as_deref() == Some(address) && Some(request.id) != current
+        let terminal = self.terminals.get(address)?;
+        let open = self.open_requests(|saved| {
+            saved.asked_of(terminal) && Some(saved.request.id) != terminal.current
         });
         let open = open.map(|request| {
             let from = &request.from.name;
@@ -269,9 +353,14 @@ impl Core {
         })
     }
 
-    fn open_requests(&self, is_meant: impl Fn(&Request) -> bool) -> impl Iterator<Item = &Request> {
-        let requests = self.requests.values().map(|saved| &saved.request);
-        requests.filter(move |request| request.outcome.is_open() && is_meant(request))
+    fn open_requests(
+        &self,
+        is_meant: impl Fn(&SavedRequest) -> bool,
+    ) -> impl Iterator<Item = &Request> {
+        self.requests
+            .values()
+            .filter(move |saved| saved.request.outcome.is_open() && is_meant(saved))
+            .map(|saved| &saved.request)
     }
 
     /// The asker looks at a request itself, so it need not be told any more.
@@ -279,15 +368,28 @@ impl Core {
         if self
             .requests
             .get(&id)
-            .is_some_and(|saved| saved.answer_later)
+            .is_some_and(|saved| saved.delivery != Delivery::None)
         {
-            self.update_request(id, |saved| saved.answer_later = false);
+            self.update_request(id, |saved| saved.delivery = Delivery::None);
         }
+        self.cancel_queued_answer(id);
+    }
+
+    pub(super) fn cancel_queued_answer(&mut self, id: RequestId) {
         for terminal in self.terminals.values_mut() {
             terminal
                 .messages
                 .retain(|message| *message != Message::Answer(id));
         }
+    }
+
+    fn terminal_of(&self, party: &Party) -> Option<&Terminal> {
+        self.terminals.get(party.address.as_ref()?)
+    }
+
+    fn terminal_created_ms(&self, party: &Party) -> Option<u64> {
+        self.terminal_of(party)
+            .map(|terminal| terminal.record.created_ms)
     }
 
     fn add_request(
@@ -310,11 +412,13 @@ impl Core {
             outcome: Outcome::Waiting,
         };
         let saved = SavedRequest {
+            from_created_ms: self.terminal_created_ms(&request.from),
+            to_created_ms: self.terminal_created_ms(&request.to),
             request: request.clone(),
             turn: 0,
             sent_ms: 0,
             reminded: false,
-            answer_later: false,
+            delivery: Delivery::None,
             chat: from.chat,
         };
         self.effects.push(Effect::Save(saved.clone()));
@@ -323,17 +427,37 @@ impl Core {
     }
 
     pub(super) fn update_request(&mut self, id: RequestId, update: impl FnOnce(&mut SavedRequest)) {
-        if let Some(saved) = self.requests.get_mut(&id) {
-            let before = saved.clone();
-            update(saved);
-            if *saved != before {
-                self.effects.push(Effect::Save(saved.clone()));
+        let Some(before) = self.requests.get(&id) else {
+            return;
+        };
+        let mut saved = before.clone();
+        update(&mut saved);
+        // A service chat can be recognised later, and a saved agent may still be starting.
+        // Never take a new date just because an answer or a reminder was saved.
+        if saved.request.from.address != before.request.from.address {
+            saved.from_created_ms = self.terminal_created_ms(&saved.request.from);
+        }
+        if saved.request.to.address != before.request.to.address {
+            saved.to_created_ms = self.terminal_created_ms(&saved.request.to);
+        }
+        if saved != *before {
+            let delivered = before.delivery != Delivery::None
+                && saved.delivery == Delivery::None
+                && !saved.request.outcome.is_open();
+            self.effects.push(Effect::Save(saved.clone()));
+            self.requests.insert(id, saved);
+            if delivered {
+                self.keep_recent_requests(None);
             }
         }
     }
 
     pub(super) fn finish_request(&mut self, id: RequestId, outcome: Outcome, now_ms: u64) {
         self.update_request(id, |saved| {
+            if saved.delivery == Delivery::Unconfirmed {
+                // A real reply replaces the screen that may not have arrived.
+                saved.delivery = Delivery::Later;
+            }
             saved.request.outcome = outcome;
             saved.request.finished_ms = Some(now_ms);
         });
@@ -348,35 +472,53 @@ impl Core {
         }
         self.has_changed = true;
         self.tell_asker(id);
-        self.forget_old_requests();
+        self.keep_recent_requests(Some(id));
     }
 
     /// Queues the answer for an asker that no longer waits for it.
-    fn tell_asker(&mut self, id: RequestId) {
-        let Some(saved) = self.requests.get(&id).filter(|saved| saved.answer_later) else {
+    pub(super) fn tell_asker(&mut self, id: RequestId) {
+        let Some(saved) = self
+            .requests
+            .get(&id)
+            .filter(|saved| matches!(saved.delivery, Delivery::Later | Delivery::Unconfirmed))
+        else {
             return;
         };
-        let asker = saved.request.from.address.clone();
-        if let Some(asker) = asker
-            && let Some(terminal) = self.terminals.get_mut(&asker)
+        if let Some(asker) = &saved.request.from.address
+            && let Some(terminal) = self.terminals.get_mut(asker)
+            && saved.asked_by(terminal)
         {
-            terminal.messages.push_front(Message::Answer(id));
+            let answer = Message::Answer(id);
+            if saved.delivery == Delivery::Later && !terminal.messages.contains(&answer) {
+                terminal.messages.push_front(answer);
+            }
         } else {
-            self.update_request(id, |saved| saved.answer_later = false);
+            self.update_request(id, |saved| saved.delivery = Delivery::None);
         }
     }
 
-    fn forget_old_requests(&mut self) {
-        let finished = self
-            .requests
-            .iter()
-            .filter(|(_, saved)| !saved.request.outcome.is_open() && !saved.answer_later)
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-        let too_many = finished.len().saturating_sub(FINISHED_REQUESTS_KEPT);
-        for id in finished.into_iter().take(too_many) {
-            self.requests.remove(&id);
-            self.effects.push(Effect::Forget(id));
+    fn keep_recent_requests(&mut self, just_finished: Option<RequestId>) {
+        if self.requests.len() > SavedRequest::RECENT {
+            // Several can finish in one millisecond. Keep the one being reported.
+            let mut finished = self
+                .requests
+                .values()
+                .filter(|saved| {
+                    !saved.request.outcome.is_open() && saved.delivery == Delivery::None
+                })
+                .map(|saved| {
+                    (
+                        saved.request.finished_ms,
+                        Some(saved.request.id) == just_finished,
+                        saved.request.id,
+                    )
+                })
+                .collect::<Vec<_>>();
+            finished.sort_unstable();
+            let old = finished.len().saturating_sub(SavedRequest::RECENT);
+            for (_, _, id) in finished.into_iter().take(old) {
+                self.requests.remove(&id);
+            }
         }
     }
 
@@ -393,13 +535,12 @@ impl Core {
                 continue;
             }
             seen.push(party);
-            waiting.extend(
-                self.requests
-                    .values()
-                    .map(|saved| &saved.request)
-                    .filter(|request| request.outcome.is_open() && request.from.is(party))
-                    .map(|request| &request.to),
-            );
+            if let Some(terminal) = self.terminal_of(party) {
+                waiting.extend(
+                    self.open_requests(|saved| saved.asked_by(terminal))
+                        .map(|request| &request.to),
+                );
+            }
         }
         false
     }
@@ -409,26 +550,59 @@ impl Core {
         let unfinished = self
             .requests
             .values()
-            .filter(|saved| saved.request.outcome.is_open() || saved.answer_later)
+            .filter(|saved| saved.request.outcome.is_open() || saved.delivery != Delivery::None)
             .cloned()
             .collect::<Vec<_>>();
         for saved in unfinished {
-            let request = saved.request;
+            let request = &saved.request;
             if request.outcome.is_open() {
+                if saved.delivery != Delivery::None
+                    && !self
+                        .terminal_of(&request.from)
+                        .is_some_and(|terminal| saved.asked_by(terminal))
+                {
+                    self.update_request(request.id, |saved| saved.delivery = Delivery::None);
+                }
                 let agent = request.to.address.as_ref();
-                match agent.and_then(|address| self.terminals.get_mut(address)) {
+                match agent
+                    .and_then(|address| self.terminals.get_mut(address))
+                    .filter(|terminal| saved.asked_of(terminal))
+                {
                     Some(terminal) if request.outcome == Outcome::Working => {
                         terminal.current = Some(request.id);
                     }
                     Some(terminal) => terminal.messages.push_back(Message::Task(request.id)),
-                    None => {
-                        let reason = format!("{} ended before it answered", request.to.name);
-                        self.finish_request(request.id, Outcome::Failed { reason }, now_ms);
-                    }
+                    None => self.lost_recipient(request.id, now_ms),
                 }
             } else {
                 self.tell_asker(request.id);
             }
+        }
+    }
+
+    fn lost_recipient(&mut self, id: RequestId, now_ms: u64) {
+        let Some(request) = self.request(id).filter(|request| request.outcome.is_open()) else {
+            return;
+        };
+        let reason = format!(
+            "The original terminal of {} is gone or could not be identified. \
+             Check list_agents and ask the intended agent again.",
+            request.to.name
+        );
+        self.finish_request(id, Outcome::Failed { reason }, now_ms);
+    }
+
+    fn for_another_terminal(&self, message: &Message, terminal: &Terminal) -> bool {
+        match message {
+            Message::Task(id) | Message::Reminder(id) => self
+                .requests
+                .get(id)
+                .is_some_and(|saved| !saved.asked_of(terminal)),
+            Message::Answer(id) => self
+                .requests
+                .get(id)
+                .is_some_and(|saved| !saved.asked_by(terminal)),
+            Message::First { .. } | Message::News(_) => false,
         }
     }
 
@@ -471,12 +645,11 @@ impl Core {
         }
 
         // An agent that asked another one itself goes on once it is answered.
-        let party = terminal.party();
         let asked = self
             .requests
             .values()
-            .map(|saved| &saved.request)
-            .filter(|request| request.from.is(&party));
+            .filter(|saved| saved.asked_by(terminal))
+            .map(|saved| &saved.request);
         let mut last_answer_ms = 0;
         for request in asked {
             match request.finished_ms {
@@ -511,6 +684,10 @@ impl Core {
 
     /// `None` for what is not in words yet, or is about a request that is forgotten.
     pub(super) fn text_of(&self, address: &str, message: &Message) -> Option<String> {
+        // Recall can run even when the terminal isn't ready for delivery.
+        if self.for_another_terminal(message, self.terminals.get(address)?) {
+            return None;
+        }
         Some(match message {
             Message::First { text, .. } => text.clone(),
             Message::Task(id) => {
@@ -524,10 +701,15 @@ impl Core {
                          it, end with the complete answer, which is read from your screen then."
                     }
                 };
-                format!(
+                let mut text = format!(
                     "{}\n\n(Request {number} from {}. {how})",
                     request.task, request.from.name
-                )
+                );
+                if let Some(files) = self.files_to_leave_alone(address) {
+                    text.push('\n');
+                    text.push_str(&files);
+                }
+                text
             }
             Message::Reminder(id) => {
                 let request = self.request(*id)?;
@@ -539,7 +721,10 @@ impl Core {
                     util::truncate_and_trailoff(&request.task, 200)
                 )
             }
-            Message::Answer(id) => self.request(*id)?.report(),
+            Message::Answer(id) => {
+                let request = self.shown_request(*id, Shown::ToAsker)?;
+                format!("You asked {}\n{}", request.in_short(), request.report())
+            }
             Message::News(_) => return None,
         })
     }
@@ -568,4 +753,32 @@ impl Core {
             Activity::Stopped | Activity::Unknown => format!("{name} is about to get it"),
         }
     }
+}
+
+pub(crate) fn project_place(root: &Path, place: &str) -> Option<String> {
+    let place = place.trim();
+    if place.chars().any(char::is_control) {
+        return None;
+    }
+    let (file, line) = match place.rsplit_once(':') {
+        Some((file, line)) => (file, Some(line.parse::<std::num::NonZeroUsize>().ok()?)),
+        None => (place, None),
+    };
+    if file.contains(':') {
+        return None;
+    }
+    let path = root.join(file);
+    let relative = path.strip_prefix(root).ok()?;
+    if relative
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let file = relative.components().collect::<std::path::PathBuf>();
+    let file = file.to_str()?;
+    Some(match line {
+        Some(line) => format!("{file}:{line}"),
+        None => file.to_owned(),
+    })
 }

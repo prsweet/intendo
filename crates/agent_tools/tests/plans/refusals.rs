@@ -2,12 +2,56 @@
 
 use std::time::{Duration, Instant};
 
-use agent_hub_client::{AgentProgram, ClientKind, DecidePlan, Decision, HubClient, StartAgent};
+use agent_hub_client::{
+    AgentProgram, ClientKind, DecidePlan, Decision, HubClient, MyWork, StartAgent,
+};
 use futures::executor::block_on;
 use serde_json::json;
 
 use crate::orders::{branch, finish, led_branch, plan, plan_branch, write, write_file};
+use crate::stand_in;
 use crate::world::World;
+
+#[test]
+#[ignore = "needs hc"]
+fn the_manager_hears_of_missing_git_before_it_plans_and_cannot_propose_until_it_works() {
+    let mut world = World::new();
+    let manager = world.start_manager();
+    let (hub, _events) = HubClient::connect(
+        &world.core.hub().socket(),
+        &ClientKind::AgentTools {
+            terminal: manager.clone(),
+        },
+    )
+    .unwrap();
+    let work = || block_on(hub.call(MyWork {})).unwrap().text;
+    let ready = work();
+    let git = stand_in::put(&world.core, "git", "#!/bin/sh\nexit 1\n");
+    assert!(work().contains("Git could not start"));
+    stand_in::put(&world.core, "git", "#!/bin/sh\necho 'git version 2.37.0'\n");
+    assert!(work().contains("2.38"));
+    std::fs::remove_file(git).unwrap();
+    assert_eq!(work(), ready);
+
+    world.git(&["config", "user.useConfigOnly", "true"]);
+    world.git(&["config", "--unset", "user.email"]);
+    let advice = work();
+    let missing = advice.strip_prefix(&ready).unwrap().trim();
+    assert!(missing.contains("git config user.email"), "{advice}");
+    assert_eq!(missing.lines().count(), 1);
+    let proposal = plan(&[branch("b", &[write_file("a", "Add a", "a.txt", "a")])]);
+    world.say(&manager, &format!("> call propose_plan {proposal}"));
+    let refusal = world.wait("the proposal is refused", |world| {
+        world.answers("project-manager", "call propose_plan").pop()
+    });
+    assert!(refusal.contains(missing), "{refusal}");
+    assert!(world.state.plans.is_empty());
+    world.git(&["config", "user.email", "test@example.com"]);
+    world.say(&manager, &format!("> call propose_plan {proposal}"));
+    world.wait("the proposal is accepted", |world| {
+        world.state.plans.first().map(|_| ())
+    });
+}
 
 #[test]
 #[ignore = "needs hc"]
@@ -43,6 +87,7 @@ fn an_employee_can_neither_start_others_nor_decide_about_the_plan() {
         "{words}"
     );
     let decided = block_on(hub.call(DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: proposed.id,
         decision: Decision::Cancel,
     }));

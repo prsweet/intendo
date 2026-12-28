@@ -13,6 +13,7 @@ const MAX_INDENTED: usize = 3;
 struct Row {
     id: ElementId,
     text: RowText,
+    requester: Option<Div>,
     standing: Option<Standing>,
     /// For who waits for the next task.
     idle_icon: IconName,
@@ -85,6 +86,7 @@ impl Row {
                     .gap_1p5()
                     .child(h_flex().size_4().flex_none().justify_center().child(icon))
                     .child(div().min_w_0().flex_1().child(shown_name))
+                    .children(self.requester)
                     .when_some(self.action, |this, action| {
                         this.child(
                             div()
@@ -139,6 +141,42 @@ impl Opens {
 }
 
 impl Sidebar {
+    fn terminal_requester(&self, address: &str, cx: &App) -> Option<Div> {
+        let project = self
+            .followed_projects
+            .projects
+            .iter()
+            .filter_map(|project| project.agents.read(cx).state())
+            .find(|project| project.agent(address).is_some())?;
+        AgentPanel::requester_label(project, address, cx)
+    }
+
+    fn row_requester(&self, row: &HerdrRow, cx: &App) -> Option<Div> {
+        match &row.opens {
+            Opens::Agent { address }
+            | Opens::TryOut {
+                runner: Some(address),
+                ..
+            } => self.terminal_requester(address, cx),
+            Opens::TryOut { runner: None, .. } => None,
+            Opens::ProjectManager | Opens::Branch(..) => {
+                let key = row.workspace.as_ref()?.read(cx).project_group_key(cx);
+                let project = self
+                    .followed_projects
+                    .projects
+                    .iter()
+                    .find(|project| project.key == key)?;
+                let state = project.agents.read(cx).state()?;
+                let manager = if let Opens::Branch(plan, branch) = &row.opens {
+                    state.branch_manager(*plan, branch)?
+                } else {
+                    state.project_manager()?
+                };
+                AgentPanel::requester_label(state, &manager.address, cx)
+            }
+        }
+    }
+
     pub(crate) fn open_herdr_row(
         &mut self,
         row: &HerdrRow,
@@ -190,6 +228,7 @@ impl Sidebar {
             is_selected: is_focused || self.is_shown(row, cx),
             id: ElementId::from(id),
             text: row.text.clone(),
+            requester: self.row_requester(row, cx),
             standing: row.standing,
             idle_icon: row.opens.icon(row.depth),
             is_focused,
@@ -335,6 +374,10 @@ impl Sidebar {
         Row {
             id: ElementId::from(format!("terminal-{terminal_id}")),
             text,
+            requester: record
+                .as_ref()
+                .filter(|_| !is_renaming)
+                .and_then(|record| self.terminal_requester(&record.address, cx)),
             standing: record.as_ref().and_then(standing_of),
             idle_icon: IconName::Terminal,
             is_selected: is_active

@@ -448,7 +448,7 @@ impl World {
             chats: BTreeMap::new(),
         };
         self.core.send_comments(request, self.now_ms).expect("send");
-        let effects = self.core.take_effects();
+        let effects = self.core.take_effects(self.now_ms);
         assert!(
             effects
                 .iter()
@@ -485,9 +485,11 @@ fn a_comment_during_a_check_survives_its_late_result() {
         .comments(plan, vec![comment("icons", "Make it blue")])
         .expect("comment");
     assert_eq!(world.held, world.stopped);
-    world
-        .core
-        .done(world.held[0], Ok(Done::Passed), world.now_ms);
+    world.core.done(
+        world.held[0],
+        Ok(Done::Passed { tree: "old".into() }),
+        world.now_ms,
+    );
     world.holds = |_| false;
     world.settle();
     assert_eq!(world.step_of(plan, "icons").state, StepState::Working);
@@ -698,6 +700,7 @@ fn somebody_else_does_not_get_the_conversation_of_whoever_did_it_before() {
         .comments(plan, vec![comment("icons", "Smaller")])
         .expect("comments");
     let choice = ChooseAgent {
+        revision: world.revision(plan, "pr-1"),
         plan,
         chosen: ChosenAgent {
             branch: BranchId("pr-1".into()),

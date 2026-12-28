@@ -244,6 +244,7 @@ mod tests {
                     model: None,
                     effort: None,
                     role: Some(role),
+                    hands_over: false,
                     instructions: "",
                     facts: "",
                     message: None,

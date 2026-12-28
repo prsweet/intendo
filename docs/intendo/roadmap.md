@@ -67,10 +67,8 @@ As of 27 December 2026.
   files it had read before the first one.
 - **Newest:** A branch that is merged while it is open in the editor closes, and you are back with the manager. Before,
   the folder that was being deleted stood in the sidebar as one more project.
-- **Newest:** The base of your own chat with the project manager and the branch managers. You write to them in Intendo, and
-  they answer with a tool (`tell_user`), so it is the same for every CLI and no terminal is read for it. Intendo knows of
-  each message whether it waits, has been given, was answered or got no answer. Tried with Haiku: 11 of 11 messages were
-  answered, and "sounds good, go ahead" approved nothing. The screen is part of the new design of the AI window.
+- **Managers stay in their terminals** with each CLI's own commands, files, permissions and thinking.
+  Intendo provides everything around the terminal and keeps its separate chat window switched off.
 - **Newest:** The tools are declared in one place each: who has a tool, what it takes and what it does. One table says who
   may make which call, so that nothing is allowed or refused by accident.
 - **Newest:** Your own chats can have a name and a part, such as "bug fixer". Whoever leads the project writes down what you
@@ -163,9 +161,7 @@ used it.
 The first part was tried with a real chat: connected, asked to lead, a plan, the work of another agent, merged. With OpenCode
 as it normally runs, behind a service of its own, it got as far as the approved plan, as its free messages were used up.
 
-The screens of the first part, and the chat with the managers, wait for the new design of the AI window. Before that chat is
-used with every CLI, thirty messages each are tried with Codex and OpenCode. At least 27 have to be answered, none may be
-lost, and no sentence in it may ever count as an approval.
+The screens of the first part wait for the new design of the AI window.
 
 ## Later
 

@@ -1,12 +1,14 @@
 //! Does what the core decides, after what it decided is saved.
 
+use std::sync::Arc;
+
 use agent_hub_client::{Project, now_ms};
-use agent_launch::AgentCli;
 use anyhow::Result;
 use hc_client::{HcClient, HcEvent};
 
 use super::library::ask;
-use super::{Hub, Input, SCREEN_LINES};
+use super::{Hub, Input, SCREEN_LINES, Status};
+use crate::clis;
 use crate::core::{
     Answer as CoreAnswer, Effect, Launch, Launched, NotLaunched, SeatStart, Sent, Ticket,
 };
@@ -18,20 +20,21 @@ impl Hub {
     pub(super) fn do_effects(&mut self) {
         if let Err(error) = self.flush_effects() {
             log::error!("saving the hub's state: {error:#}");
-            self.is_over = true;
+            self.status = Status::Failed;
         }
     }
 
     pub(super) fn flush_effects(&mut self) -> Result<()> {
-        let effects = self.core.take_effects();
+        let effects = self.core.take_effects(now_ms());
         self.store.persist(&effects)?;
         for effect in effects {
             match effect {
                 Effect::Save(_)
-                | Effect::Forget(_)
                 | Effect::SavePlan(_)
                 | Effect::SaveHub(_)
                 | Effect::SaveMessage(_)
+                | Effect::SavePoint(_)
+                | Effect::ForgetPoint(_)
                 | Effect::ForgetMessage(_) => {}
                 Effect::Do { ticket, root, job } => {
                     let inputs = self.inputs.clone();
@@ -64,16 +67,18 @@ impl Hub {
                     }
                 }
                 Effect::Send {
-                    address,
+                    terminal,
                     text,
                     only_if_idle,
                     cli,
                 } => self.in_herdr(async move |herdr| {
                     let sent = match &herdr {
-                        Some(herdr) => herdr::send(herdr, &address, &text, only_if_idle, cli).await,
+                        Some(herdr) => {
+                            herdr::send(herdr, &terminal.address, &text, only_if_idle, cli).await
+                        }
                         None => Sent::NotNow,
                     };
-                    Some(Input::Sent(address, sent))
+                    Some(Input::Sent(terminal, sent))
                 }),
                 Effect::Launch(ticket, launch) => self.launch(ticket, launch),
                 Effect::ReadUse { start, since_ms } => {
@@ -83,9 +88,9 @@ impl Hub {
                 }
                 Effect::ReadScreen(address) => self.read_screen(address, None),
                 Effect::LookWhyStopped { address, cli } => {
-                    let mut installed = self.clis.installed().iter();
-                    let cli = installed.find(|it| Some(it.id) == cli.as_deref());
-                    self.read_screen(address, cli.copied());
+                    let mut installed = self.clis.installed.programs.iter();
+                    let program = installed.find(|it| Some(it.cli.id) == cli.as_deref());
+                    self.read_screen(address, program.cloned());
                 }
                 Effect::End(address) => self.in_herdr(async move |herdr| {
                     if let Some(herdr) = &herdr {
@@ -110,11 +115,12 @@ impl Hub {
     }
 
     /// `asked`: the CLI that says first what is left of the user's limits.
-    fn read_screen(&self, address: String, asked: Option<AgentCli>) {
+    fn read_screen(&self, address: String, asked: Option<Arc<clis::Program>>) {
         let inputs = self.inputs.clone();
+        let path = self.clis.installed.path.clone();
         self.in_herdr(async move |herdr| {
             if let Some(cli) = asked {
-                ask(&cli, &inputs).await;
+                ask(cli, &path, &inputs).await;
             }
             let screen = match &herdr {
                 Some(herdr) => herdr::read_screen(herdr, &address, SCREEN_LINES).await,
@@ -161,6 +167,15 @@ impl Hub {
 
     fn launch(&mut self, ticket: Ticket, mut launch: Launch) {
         let location = self.location.clone();
+        if launch.machine.is_none()
+            && !matches!(launch.program, crate::core::Program::Command(_))
+            && let Some(path) = self.clis.installed.path.to_str()
+        {
+            launch
+                .environment
+                .entry("PATH".into())
+                .or_insert_with(|| path.to_owned());
+        }
         if launch.machine.is_none()
             && let Some((name, folder)) = location.environment()
         {

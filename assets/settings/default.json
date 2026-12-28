@@ -2389,6 +2389,8 @@
     // Whether agents keep working while Intendo is closed. They run in Herdr
     // then, which comes with Intendo.
     "persistent_agents": true,
+    // INTENDO: Show plans, questions and branch reviews in one waiting list below the terminals.
+    "agent_work_overview": false,
     // The multiplier for scrolling speed in the terminal.
     "scroll_multiplier": 1.0,
     // The minimum APCA perceptual contrast between foreground and background colors.

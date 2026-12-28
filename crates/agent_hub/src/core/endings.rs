@@ -1,57 +1,58 @@
 //! Takes away the folders of what is over.
 
-use std::collections::BTreeSet;
+use agent_hub_client::{BranchId, PlanState};
+use agent_worktrees::{Abandoned, BranchOwner, StepPlace};
 
-use agent_hub_client::{Branch, BranchId, PlanState};
-use agent_worktrees::{StepPlace, name_of_copy};
-
-use super::records::{Leftover, SavedPlan, is_done};
+use super::records::{Folder, Leftover, SavedPlan, is_done};
 use super::{Core, Job};
-
-/// What `agent_worktrees` calls the folder of a branch itself.
-const BRANCH_FOLDER: &str = "branch";
 
 impl Core {
     /// An earlier hub may have ended before it heard of a folder that it asked for,
     /// and what it was for may have been cancelled or dropped meanwhile.
     pub(super) fn remove_abandoned(&mut self) {
-        let is_open = |saved: &SavedPlan, branch: &Branch| {
-            saved.plan.state == PlanState::Running && !branch.state.is_over()
-        };
-        let mut used = BTreeSet::new();
-        for saved in self.plans.values() {
-            for (id, record) in &saved.branches {
-                let is_used = saved.plan.branch(id).is_some_and(|it| is_open(saved, it));
-                if is_used && let Some(name) = &record.folder_name {
-                    used.insert((saved.plan.project.clone(), name.clone()));
-                }
-            }
-        }
         let mut abandoned = Vec::new();
         for (plan, saved) in &self.plans {
-            for branch in saved.plan.branches.iter().filter(|it| !is_open(saved, it)) {
-                let record = saved.record(&branch.id);
-                let Some(folder_name) = record.and_then(|it| it.folder_name.clone()) else {
+            for branch in &saved.plan.branches {
+                if saved.plan.state == PlanState::Running && !branch.state.is_over() {
+                    continue;
+                }
+                let Some(folder) = saved
+                    .record(&branch.id)
+                    .and_then(|record| record.folder.as_ref())
+                else {
                     continue;
                 };
-                if used.contains(&(saved.plan.project.clone(), folder_name.clone())) {
-                    continue;
-                }
-                let steps = branch
-                    .steps
-                    .iter()
-                    .map(|step| match step.draft.kind.judges() {
-                        true => name_of_copy(&step.draft.id.0),
-                        false => step.draft.id.0.clone(),
-                    });
-                // The folder of the branch goes last, as the others are beside it.
-                for name in steps.chain([BRANCH_FOLDER.to_owned()]) {
-                    let job = Job::RemoveAbandoned {
-                        folder_name: folder_name.clone(),
-                        name,
+                let mut leftovers = saved.leftovers.iter().filter(|it| it.branch == branch.id);
+                let target = if saved.is_try_out {
+                    let Folder::Named(name) = folder else {
+                        continue;
                     };
-                    abandoned.push((*plan, branch.id.clone(), job));
-                }
+                    let Some(step) = branch.steps.first() else {
+                        continue;
+                    };
+                    if leftovers.next().is_some() || *name != saved.try_out_folder() {
+                        continue;
+                    }
+                    Abandoned::TryOut {
+                        folder_name: name.clone(),
+                        step: step.draft.id.0.clone(),
+                    }
+                } else if let Some(place) = leftovers.clone().find_map(|it| it.place.as_ref()) {
+                    // The usual jobs already have the paths that made it into the plan.
+                    let saved = leftovers
+                        .filter_map(|it| Some(it.step.as_ref()?.folder.clone()))
+                        .collect();
+                    Abandoned::Steps {
+                        branch: place.clone(),
+                        saved,
+                    }
+                } else {
+                    Abandoned::Branch(BranchOwner {
+                        plan: *plan,
+                        branch: branch.id.clone(),
+                    })
+                };
+                abandoned.push((*plan, branch.id.clone(), Job::RemoveAbandoned(target)));
             }
         }
         for (plan, branch, job) in abandoned {

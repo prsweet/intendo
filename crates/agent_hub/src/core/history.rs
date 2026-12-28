@@ -12,9 +12,12 @@ use super::past::{Moment, What};
 use super::{Caller, Core, SavedPlan};
 use crate::facts::{Facts, TakenOut};
 
+mod answers;
 mod commands;
+mod recap;
 mod words;
 
+pub(crate) use answers::{answer_files, append_answers, matches_answer};
 pub(super) use words::day;
 
 pub(crate) enum Evidence {
@@ -59,15 +62,15 @@ impl Core {
 
     pub(crate) fn check_history(&self, request: &History) -> Result<()> {
         match request {
-            History::Line { file, line } => {
-                if *line == 0
+            History::Line { file, .. } | History::File { file } => {
+                if matches!(request, History::Line { line: 0, .. })
                     || file.is_empty()
                     || file.contains('\0')
                     || Path::new(file)
                         .components()
                         .any(|part| !matches!(part, Component::Normal(_)))
                 {
-                    bail!("Give a project-relative file and a line starting at 1 in HEAD.");
+                    bail!("Give a project-relative file. Lines in HEAD start at 1.");
                 }
             }
             History::Search { query }
@@ -138,6 +141,8 @@ fn answer<'a>(
     let mut hint = "";
     let full = matches!(request, History::Detail { .. });
     match request {
+        History::File { .. } => {}
+        History::Detail { id } if id.starts_with("answer-") => {}
         History::Recent {} => {
             words::recent(&plans, &mut lines);
             let mut recent = jobs
@@ -247,7 +252,9 @@ fn answer<'a>(
     if let Evidence::Missing(reason) = &evidence {
         lines.push(format!("Unknown from Git. {reason}"));
     }
-    if !matches!(request, History::Recent {}) {
+    if !matches!(request, History::Recent {} | History::File { .. })
+        && !matches!(request, History::Detail { id } if id.starts_with("answer-"))
+    {
         let query = matches!(request, History::Search { .. }).then_some(hint);
         let job = matches.first().map(|(job, _)| job.words());
         let about = format!("{hint} {}", job.unwrap_or_default());

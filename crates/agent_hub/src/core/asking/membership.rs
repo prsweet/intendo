@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Agent, AgentStatus, AnswerPermission, Chat, LeadProject, NameAgent, Named, Permission,
+    Agent, AgentStatus, AnswerPermission, Chat, LeadProject, NameAgent, Named, OpenPoints,
+    Permission, WaitsFor,
 };
 use tempfile::TempDir;
 
@@ -24,7 +25,7 @@ impl Folders {
             std::fs::create_dir_all(&folder).unwrap();
             world.update(address, |record| record.cwd = folder.display().to_string());
         }
-        world.core.take_effects();
+        world.core.take_effects(world.now_ms);
         Self { world, directory }
     }
 
@@ -87,6 +88,40 @@ impl Folders {
 }
 
 #[test]
+fn a_chat_does_not_move_to_a_project_that_is_being_removed() {
+    let mut world = World::new(&[("t1", "writer")]);
+    let caller = World::agent("t1");
+    let original = world.core.place_of(&caller, None).unwrap();
+    for folder in [
+        "/worktrees/.removed/83080-1",
+        "/custom/app/.removed/42-0/src",
+    ] {
+        world.update("t1", |record| {
+            record.foreground.as_mut().unwrap().cwd = folder.into();
+        });
+        assert!(world.core.place_of(&caller, None).is_err());
+        assert!(world.core.running().is_empty());
+        assert!(world.core.workers().is_empty());
+        assert!(
+            world
+                .core
+                .place_of(&Caller::Editor, Some(Path::new(folder)))
+                .is_err()
+        );
+    }
+    world.update("t1", |record| {
+        record.foreground.as_mut().unwrap().cwd.clear()
+    });
+    assert_eq!(world.core.place_of(&caller, None).unwrap(), original);
+    assert!(
+        world
+            .core
+            .place_of(&Caller::Editor, Some(Path::new("/project/.removed/src")))
+            .is_ok()
+    );
+}
+
+#[test]
 fn a_chat_from_the_home_folder_leads_a_project_once_the_user_allows_it() {
     let mut folders = Folders::new();
     assert!(folders.lead("t1", Some("nowhere")).is_err());
@@ -129,6 +164,59 @@ fn a_chat_from_the_home_folder_leads_a_project_once_the_user_allows_it() {
 }
 
 #[test]
+fn the_leader_sees_the_oldest_points_of_the_project_it_joined() {
+    let mut folders = Folders::led_from_home();
+    let leader = World::agent("t1");
+    let member = World::agent("t3");
+    let core = &mut folders.world.core;
+    let work = |core: &Core, who| core.recall(who, 100).unwrap().join("\n");
+    assert!(!work(core, &leader).contains("Open points"));
+    for (time, question) in [
+        (40, "Fourth?"),
+        (10, "First?"),
+        (20, "Second?"),
+        (20, "Third?"),
+    ] {
+        let add = OpenPoints::Add {
+            text: question.into(),
+            waits_for: WaitsFor::Anybody,
+        };
+        core.open_points(&member, add, time).unwrap();
+    }
+    let points = core.open_points(&leader, OpenPoints::List, 50).unwrap();
+    assert_eq!(points.len(), 4);
+    let summary = work(core, &leader);
+    assert!(summary.contains(
+        "Open points\n2 · Anybody · First?\n3 · Anybody · Second?\n4 · Anybody · Third?\n1 more."
+    ));
+    assert!(!summary.contains("Fourth?"));
+    assert!(!work(core, &member).contains("Open points"));
+    for outside in ["t2", "t4"] {
+        let caller = World::agent(outside);
+        assert!(
+            core.open_points(&caller, OpenPoints::List, 50)
+                .unwrap()
+                .is_empty()
+        );
+        let close = OpenPoints::Close {
+            id: points[0].id,
+            result: "Agreed".into(),
+            users_words: None,
+        };
+        assert!(core.open_points(&caller, close, 60).is_err());
+    }
+    let close = OpenPoints::Close {
+        id: points[0].id,
+        result: "Agreed".into(),
+        users_words: None,
+    };
+    core.open_points(&leader, close, 70).unwrap();
+    let summary = work(core, &leader);
+    assert!(!summary.contains("First?"));
+    assert!(summary.contains("Fourth?"));
+}
+
+#[test]
 fn whoever_leads_asks_the_user_before_a_chat_of_another_project_joins() {
     let mut folders = Folders::led_from_home();
     assert!(
@@ -164,6 +252,26 @@ fn whoever_leads_asks_the_user_before_a_chat_of_another_project_joins() {
             "The user did not let t4 join the project."
         ]
     );
+}
+
+#[test]
+fn each_invitation_has_five_minutes_from_when_the_user_can_see_it() {
+    let mut folders = Folders::led_from_home();
+    folders.name("t1", "t2", "designer", false).unwrap();
+    let first = folders.card("t1").unwrap().id;
+    folders.world.pass(1_000);
+    folders.name("t1", "t4", "seller", false).unwrap();
+    assert_eq!(folders.card("t1").unwrap().id, first);
+
+    folders.world.pass(299_000);
+    let second = folders.card("t1").unwrap();
+    assert_ne!(second.id, first);
+    assert!(second.detail.contains("seller"));
+    let id = second.id;
+    folders.world.pass(299_999);
+    assert_eq!(folders.card("t1").unwrap().id, id);
+    folders.world.pass(1);
+    assert!(folders.card("t1").is_none());
 }
 
 #[test]

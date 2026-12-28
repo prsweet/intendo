@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::mcp_client::{McpClient, PROGRAM, program, program_at};
 use agent_hub_client::{
-    Agent, Asked, Branch, Call, ChangeBranch, ChangePlan, ClientKind, HearUser, Hello, HubLocation,
-    MyWork, PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId, ProjectChange, ProjectState,
-    ProposePlan, ROLE_VARIABLE, Role, Seat, Step, WatchProject, Welcome, Work,
+    Agent, AnswerLater, Ask, Asked, Branch, Call, ChangeBranch, ChangePlan, ClientKind, HearUser,
+    Hello, HubLocation, MyWork, Outcome, PROJECT_CHANGED, PROTOCOL, Party, Permitted, Plan, PlanId,
+    ProjectChange, ProjectState, ProposePlan, ROLE_VARIABLE, Request, RequestId, Role, Seat, Step,
+    WaitForRequest, WatchProject, Welcome, Work,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ pub struct FakeHub {
 struct Shared {
     project: ProjectState,
     calls: Vec<(String, Value)>,
+    disconnect_once: Option<&'static str>,
+    protocol: u32,
     permission: Option<bool>,
     refusal: Option<String>,
     news: Vec<String>,
@@ -56,6 +59,8 @@ impl FakeHub {
         let shared = Arc::new(Mutex::new(Shared {
             project,
             calls: Vec::new(),
+            disconnect_once: None,
+            protocol: PROTOCOL,
             permission: None,
             refusal: None,
             news: Vec::new(),
@@ -193,6 +198,13 @@ fn serve(stream: UnixStream, shared: &Mutex<Shared>) {
             Ok(result) => json!({ "id": message["id"], "result": result }),
             Err(error) => json!({ "id": message["id"], "error": { "message": error } }),
         };
+        if shared.disconnect_once == Some(method) {
+            shared.disconnect_once = None;
+            output
+                .shutdown(std::net::Shutdown::Both)
+                .expect("lose the reply");
+            return;
+        }
         if writeln!(output, "{result}").is_err() {
             return;
         }
@@ -218,10 +230,26 @@ impl Shared {
     fn answer(&mut self, method: &str, call: Value) -> Result<Value, String> {
         match method {
             Hello::METHOD => reply::<Hello>(Welcome {
-                protocol: PROTOCOL,
+                protocol: self.protocol,
                 restarting: false,
             }),
             WatchProject::METHOD => reply::<WatchProject>(self.project.clone()),
+            Ask::METHOD | AnswerLater::METHOD => reply::<Ask>(Request {
+                id: RequestId(7),
+                project: self.project.project.clone(),
+                from: Party {
+                    address: Some(TERMINAL.into()),
+                    name: "caller".into(),
+                },
+                to: Party {
+                    address: Some("t2".into()),
+                    name: "worker".into(),
+                },
+                task: "Review it".into(),
+                asked_ms: 1,
+                finished_ms: None,
+                outcome: Outcome::Waiting,
+            }),
             agent_hub_client::ChatTerminals::METHOD => Ok(json!([])),
             ProposePlan::METHOD => {
                 if let Some(refusal) = self.refusal.take() {
@@ -303,6 +331,91 @@ fn terminal() -> ClientKind {
     ClientKind::AgentTools {
         terminal: TERMINAL.into(),
     }
+}
+
+fn with_worker() -> FakeHub {
+    let project = ProjectState {
+        agents: vec![Agent {
+            address: "t2".into(),
+            name: "worker".into(),
+            ..Agent::default()
+        }],
+        ..ProjectState::default()
+    };
+    FakeHub::start(project, None)
+}
+
+#[test]
+fn a_lost_reply_does_not_ask_an_agent_twice() {
+    let hub = with_worker();
+    let mut tools = connect(&hub, program(), None);
+    lock(&hub.shared).disconnect_once = Some(Ask::METHOD);
+    let ask = json!({ "agent": "worker", "task": "Review it" });
+    let (text, failed) = tools.call_tool("ask_agent", ask);
+    assert_eq!(hub.calls::<Ask>().len(), 1);
+    assert!(
+        failed && text.contains("my_work") && text.contains("check_request"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_lost_confirmation_repeats_only_answer_later() {
+    let hub = with_worker();
+    let mut tools = connect(&hub, program(), None);
+    lock(&hub.shared).disconnect_once = Some(AnswerLater::METHOD);
+    let ask = json!({ "agent": "worker", "task": "Review it", "wait": false });
+    let (text, failed) = tools.call_tool("ask_agent", ask);
+    assert!(!failed && text.contains("request 7"), "{text}");
+    assert_eq!(hub.calls::<Ask>().len(), 1);
+    let later = hub.calls::<AnswerLater>();
+    assert_eq!(later.len(), 2);
+    assert!(later.iter().all(|call| call.id == RequestId(7)));
+}
+
+#[test]
+fn an_update_while_waiting_leaves_the_other_agent_at_work() {
+    for address in [TERMINAL, "other"] {
+        let hub = with_worker();
+        let mut command = hub.set_up(program(), None);
+        command.env("HC_TERMINAL_ID", address);
+        let mut tools = McpClient::start(command);
+        tools.call_tool("list_agents", json!({}));
+        {
+            let mut shared = lock(&hub.shared);
+            shared.protocol = PROTOCOL + 1;
+            shared.disconnect_once = Some(WaitForRequest::METHOD);
+        }
+        let (text, failed) = if address == TERMINAL {
+            tools.call_tool(
+                "ask_agent",
+                json!({ "agent": "worker", "task": "Review it" }),
+            )
+        } else {
+            tools.call_tool("check_request", json!({ "id": 7 }))
+        };
+        assert!(
+            !failed && text.contains("Intendo was updated") && text.contains("request 7"),
+            "{text}"
+        );
+        let next = if address == TERMINAL {
+            "as a message"
+        } else {
+            "check_request with id 7"
+        };
+        assert!(text.contains(next), "{text}");
+        assert_eq!(hub.calls::<WaitForRequest>().len(), 1);
+    }
+}
+
+#[test]
+fn a_read_can_be_repeated_after_a_lost_reply() {
+    let hub = FakeHub::start(ProjectState::default(), None);
+    let mut tools = connect(&hub, program(), None);
+    lock(&hub.shared).disconnect_once = Some(MyWork::METHOD);
+    let (text, failed) = tools.call_tool("my_work", json!({}));
+    assert!(!failed && text.contains("You review step"), "{text}");
+    assert_eq!(hub.calls::<MyWork>().len(), 2);
 }
 
 #[test]

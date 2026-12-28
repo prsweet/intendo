@@ -37,6 +37,12 @@ pub struct AgentCli {
 }
 
 impl AgentCli {
+    /// Whether what a manager says to the user comes from the CLI itself, so that the manager
+    /// needs no tool for it.
+    pub fn reports_turns(&self) -> bool {
+        self.recipe.reports_turns()
+    }
+
     pub fn reports_limits_on_screen(&self) -> bool {
         self.recipe.limit_notice().is_some()
     }
@@ -132,8 +138,16 @@ pub(crate) trait Recipe: Debug + Sync {
         bail!("it asks nothing this way")
     }
 
-    fn answer_hook(&self, _allowed: Option<bool>) -> Result<String> {
-        bail!("it asks nothing this way")
+    fn answer_hook(&self, allowed: Option<bool>) -> Result<String> {
+        match allowed {
+            Some(_) => bail!("it asks nothing this way"),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// Whether [`Recipe::start`] has a manager's answers come as [`Hook::Turn`].
+    fn reports_turns(&self) -> bool {
+        false
     }
 }
 
@@ -154,6 +168,14 @@ pub fn known_agents() -> &'static [AgentCli] {
 }
 
 pub fn installed(search_path: &OsStr) -> Vec<AgentCli> {
+    installed_programs(search_path)
+        .into_iter()
+        .map(|(agent, _)| agent)
+        .collect()
+}
+
+/// The resolved program distinguishes an upgrade from another look at the same CLI.
+pub fn installed_programs(search_path: &OsStr) -> Vec<(AgentCli, PathBuf)> {
     let dirs: Vec<PathBuf> = std::env::split_paths(search_path)
         .filter(|dir| !dir.as_os_str().is_empty())
         .collect();
@@ -164,18 +186,17 @@ pub fn installed(search_path: &OsStr) -> Vec<AgentCli> {
     KNOWN_AGENTS
         .iter()
         .copied()
-        .filter(|agent| {
-            let Some(dir) = dirs
+        .filter_map(|agent| {
+            let dir = dirs
                 .iter()
-                .find(|dir| is_program_in_dir(dir, agent.program))
-            else {
-                return false;
-            };
+                .find(|dir| is_program_in_dir(dir, agent.program))?;
             let program = dir.join(agent.program);
             let program = program.canonicalize().unwrap_or(program);
-            let is_new = !seen.contains(&program);
-            seen.push(program);
-            is_new
+            if seen.contains(&program) {
+                return None;
+            }
+            seen.push(program.clone());
+            Some((agent, program))
         })
         .collect()
 }

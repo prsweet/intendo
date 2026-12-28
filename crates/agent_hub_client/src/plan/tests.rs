@@ -1,4 +1,6 @@
-use crate::{Agent, AgentStatus, Need};
+use crate::{
+    Agent, AgentStatus, BranchWait, FileProblem, Need, ProjectState, Waiting, WaitingItem,
+};
 
 use super::*;
 
@@ -50,6 +52,148 @@ fn plan(branches: Vec<Branch>) -> Plan {
 
 fn done() -> StepState {
     StepState::done("ok")
+}
+
+#[test]
+fn a_ready_branch_waits_while_another_runs_only_until_the_plan_ends() {
+    let mut ready = Branch::new(branch("api", vec![step("write", "Make it")]));
+    ready.state = BranchState::ready("Done");
+    let mut running = Branch::new(branch("docs", vec![]));
+    running.state = BranchState::Working;
+    let mut plan = plan(vec![ready, running]);
+    let api = BranchId("api".into());
+    let merge = Waiting {
+        since_ms: None,
+        what: WaitingItem::Branch(plan.id, &api, BranchWait::Merge),
+    };
+    assert_eq!(plan.waiting(), [merge]);
+
+    for state in [PlanState::Cancelled, PlanState::Done] {
+        plan.state = state;
+        assert!(plan.waiting().is_empty());
+    }
+}
+
+#[test]
+fn a_failed_branch_and_a_refused_merge_wait_but_a_merge_in_progress_does_not() {
+    let merging = |id, phase| Branch {
+        state: BranchState::Ready {
+            summary: String::new(),
+            merging: Some(phase),
+        },
+        ..Branch::new(branch(id, vec![]))
+    };
+    let refused = Merging::Refused(Refusal {
+        reason: "Conflict".into(),
+        printed: None,
+    });
+    let mut failed = Branch::new(branch("pr-10", vec![]));
+    failed.state = BranchState::Failed {
+        reason: "No folder".into(),
+    };
+    let plan = plan(vec![
+        failed,
+        merging("pr-1", Merging::Checking),
+        merging("pr-2", refused),
+        merging(
+            "pr-3",
+            Merging::Joining {
+                onto: None,
+                work: None,
+            },
+        ),
+    ]);
+    let rows = plan.waiting();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].what,
+        WaitingItem::Branch(plan.id, &BranchId("pr-2".into()), BranchWait::Refused)
+    );
+    assert_eq!(
+        rows[1].what,
+        WaitingItem::Branch(plan.id, &BranchId("pr-10".into()), BranchWait::Failed)
+    );
+}
+
+#[test]
+fn a_failed_step_only_waits_for_the_user_when_nobody_leads_the_branch() {
+    let mut running = Branch::new(branch("api", vec![step("write", "Make it")]));
+    running.state = BranchState::Working;
+    running.steps[0].state = StepState::Failed {
+        reason: "Stopped".into(),
+    };
+    let mut plan = plan(vec![running]);
+    assert!(plan.waiting().is_empty());
+    plan.branches[0].manager = None;
+    assert_eq!(
+        plan.waiting()[0].what,
+        WaitingItem::Branch(plan.id, &plan.branches[0].id, BranchWait::Failed)
+    );
+}
+
+#[test]
+fn the_oldest_wait_comes_first_and_undated_items_have_a_fixed_order() {
+    assert!(ProjectState::default().waiting().is_empty());
+    let mut report = Branch::new(branch("report", vec![]));
+    report.state = BranchState::ready("Read this");
+    let ready = plan(vec![report]);
+    let proposed = |id| Plan {
+        id: PlanId(id),
+        state: PlanState::Proposed,
+        proposed_ms: 20,
+        ..plan(vec![])
+    };
+    let asking = |address: &str, since_ms| Agent {
+        address: address.into(),
+        status: AgentStatus::NeedsUser(Need::Screen),
+        needs_user_since_ms: since_ms,
+        ..Agent::default()
+    };
+    let file = |name: &str| FileProblem {
+        path: name.into(),
+        problem: "Unreadable".into(),
+    };
+    let state = ProjectState {
+        plans: vec![proposed(10), ready, proposed(2)],
+        agents: vec![
+            asking("t10", None),
+            asking("t1", Some(9)),
+            asking("t2", None),
+            Agent {
+                status: AgentStatus::AtLimit,
+                ..Agent::default()
+            },
+            Agent {
+                address: "t3".into(),
+                status: AgentStatus::Error,
+                needs_user_since_ms: Some(30),
+                ..Agent::default()
+            },
+        ],
+        problems: vec![file("b"), file("a")],
+        ..ProjectState::default()
+    };
+    let mut reversed = state.clone();
+    reversed.plans.reverse();
+    reversed.agents.reverse();
+    reversed.problems.reverse();
+    let waiting = state.waiting();
+    assert_eq!(waiting, reversed.waiting());
+    let items = waiting.iter().map(|item| item.what).collect::<Vec<_>>();
+    assert_eq!(
+        items,
+        [
+            WaitingItem::Agent(&state.agents[1]),
+            WaitingItem::Approval(PlanId(2)),
+            WaitingItem::Approval(PlanId(10)),
+            WaitingItem::Agent(&state.agents[4]),
+            WaitingItem::Branch(PlanId(1), &BranchId("report".into()), BranchWait::Read),
+            WaitingItem::Agent(&state.agents[2]),
+            WaitingItem::Agent(&state.agents[0]),
+            WaitingItem::File(&state.problems[1]),
+            WaitingItem::File(&state.problems[0]),
+        ]
+    );
 }
 
 #[test]

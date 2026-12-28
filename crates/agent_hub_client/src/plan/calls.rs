@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 
+pub const STALE: &str = "This was changed meanwhile. Have a look at it again.";
+
 /// From the project manager, or from an agent that is not part of a plan.
 /// Returns at once, with the plan `Proposed`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,14 +45,22 @@ pub struct ChangeBranch {
 /// did not begin yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChooseAgent {
+    pub revision: u64,
     pub plan: PlanId,
     pub chosen: ChosenAgent,
 }
 
-/// Only for the editor: a plan is the user's to decide about. If a change to it
-/// waits, this is about the change.
+/// What the user had before them. Another one may have taken its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proposed {
+    Plan,
+    Change { number: u32 },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecidePlan {
+    pub about: Proposed,
     pub id: PlanId,
     pub decision: Decision,
 }
@@ -69,9 +79,10 @@ pub enum Decision {
     AskForChanges {
         note: String,
     },
-    /// Drops the change, or stops the plan with everybody who works on it. What
-    /// they made stays in the branches.
+    /// Declines the proposal.
     Cancel,
+    /// Stops work on a running plan.
+    Stop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +97,7 @@ pub struct ChosenAgent {
 /// Only for the editor, except that the project manager may send a branch back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideBranch {
+    pub revision: u64,
     pub plan: PlanId,
     pub branch: BranchId,
     pub decision: BranchDecision,
@@ -117,6 +129,7 @@ pub enum BranchDecision {
 /// back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideStep {
+    pub revision: u64,
     pub plan: PlanId,
     pub branch: BranchId,
     pub step: StepId,

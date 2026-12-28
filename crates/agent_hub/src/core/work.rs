@@ -19,6 +19,11 @@ const FACT_LENGTH: usize = 400;
 /// Everybody who begins on a branch is told all of its notes.
 const NOTES_KEPT: usize = 30;
 
+pub(super) fn users_words(words: &str) -> Option<&str> {
+    let words = words.trim();
+    (!words.is_empty() && !words.eq_ignore_ascii_case("none")).then_some(words)
+}
+
 impl Core {
     /// The seat of an agent that is part of a plan, and may use this.
     fn seat_for(&self, caller: &Caller, tool: Tool) -> Result<(agent_hub_client::PlanId, Seat)> {
@@ -261,9 +266,9 @@ impl Core {
                  one sentence, or keep only what others would get wrong without it"
             );
         }
-        let fact = (!text.is_empty()).then(|| match remember.users_words.trim() {
-            "" => Fact::found_out(&text),
-            words => Fact::decided(&text, super::history::day(now_ms), words),
+        let fact = (!text.is_empty()).then(|| match users_words(&remember.users_words) {
+            None => Fact::found_out(&text),
+            Some(words) => Fact::decided(&text, super::history::day(now_ms), words),
         });
         if remember.about != About::Branch {
             return Ok(fact);

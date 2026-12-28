@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use util::command::{Stdio, new_command};
+use util::command::{Child, Stdio, new_command};
 
 use crate::client::{HubClient, HubEvents, Rejected};
 use crate::project::fnv1a_64;
@@ -13,6 +13,25 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 /// Moves everything, for tests and for running a second set of agents.
 const DIRECTORY_VARIABLE: &str = "INTENDO_AGENTS_DIR";
+
+#[derive(Debug)]
+pub struct CannotSave(pub PathBuf);
+
+impl CannotSave {
+    pub const EXIT_CODE: i32 = 73;
+}
+
+impl std::fmt::Display for CannotSave {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "opening the plans and requests in {}",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for CannotSave {}
 
 /// Where a hub keeps its files. There is one hub for each running Herdr.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,7 +107,7 @@ impl HubLocation {
         client: &ClientKind,
     ) -> Result<(HubClient, HubEvents)> {
         let deadline = Instant::now() + START_TIMEOUT;
-        let mut started = false;
+        let mut started: Option<Child> = None;
         loop {
             let error = match HubClient::connect(&self.socket(), client) {
                 Ok(connected) => return Ok(connected),
@@ -97,12 +116,20 @@ impl HubLocation {
             match error.downcast_ref::<Rejected>() {
                 Some(Rejected::HubIsNewer) => return Err(error),
                 // It exits by itself, and the next attempt starts the new one.
-                Some(Rejected::HubIsReplaced) => started = false,
-                None if !started => {
-                    self.start(program)?;
-                    started = true;
-                }
-                None => {}
+                Some(Rejected::HubIsReplaced) => started = None,
+                None => match &mut started {
+                    None => started = Some(self.start(program)?),
+                    Some(child) => {
+                        if let Some(status) = child.try_status()?
+                            && status.code() == Some(CannotSave::EXIT_CODE)
+                        {
+                            bail!(
+                                "Nothing started because Intendo couldn't save plans and requests in {}.",
+                                self.database().display()
+                            );
+                        }
+                    }
+                },
             }
             if Instant::now() >= deadline {
                 return Err(error.context("the agents' hub did not start"));
@@ -111,7 +138,7 @@ impl HubLocation {
         }
     }
 
-    fn start(&self, program: &Path) -> Result<()> {
+    fn start(&self, program: &Path) -> Result<Child> {
         if !program.is_file() {
             bail!("{} is missing", program.display());
         }
@@ -134,8 +161,7 @@ impl HubLocation {
         }
         command
             .spawn()
-            .with_context(|| format!("starting {}", program.display()))?;
-        Ok(())
+            .with_context(|| format!("starting {}", program.display()))
     }
 }
 
@@ -155,6 +181,30 @@ fn base_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_storage_failure_reaches_whoever_started_the_agents() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let location = HubLocation::new(directory.path(), directory.path().join("terminal.sock"));
+        let program = directory.path().join("agents");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\nexit {}\n", CannotSave::EXIT_CODE),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = location
+            .connect_or_start(&program, &ClientKind::Editor)
+            .err()
+            .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("Nothing started because Intendo couldn't save plans and requests")
+        );
+    }
 
     #[test]
     fn the_base_folder_can_be_moved() {

@@ -24,7 +24,7 @@ pub(super) struct Invitation {
     pub(super) project: Project,
 }
 
-/// The projects of a terminal, `None` on another machine, whose folders mean nothing here.
+/// A folder on another machine or on its way out has no local project.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Places {
     pub(super) belongs_to: Option<String>,
@@ -55,13 +55,18 @@ impl Core {
         if record.address.contains('/') {
             return Places::default();
         }
-        let runs_in = self.projects.of(directory_of(record)).id().to_owned();
+        let runs_in = self
+            .projects
+            .live(directory_of(record))
+            .map(|project| project.id().to_owned());
         // A project that was deleted has no chats, so they go back to their folders.
         let joined = joined(record).filter(|root| root.is_dir());
-        let belongs_to = joined.map(|root| self.projects.of(root).id().to_owned());
+        let belongs_to = joined
+            .and_then(|root| self.projects.live(root))
+            .map(|project| project.id().to_owned());
         Places {
-            belongs_to: Some(belongs_to.unwrap_or_else(|| runs_in.clone())),
-            runs_in: Some(runs_in),
+            belongs_to: belongs_to.or_else(|| runs_in.clone()),
+            runs_in,
         }
     }
 
@@ -101,16 +106,19 @@ impl Core {
     /// Whoever waits for it, or is waited for, would never hear from the other again.
     pub(super) fn check_may_move(&self, address: &str) -> Result<()> {
         let terminal = self.terminals.get(address);
-        let name = terminal.context("the terminal is gone")?.party().name;
-        let is_it = |party: &agent_hub_client::Party| party.address.as_deref() == Some(address);
-        let open = self.requests.values().map(|saved| &saved.request);
-        let mut open = open.filter(|request| request.outcome.is_open());
-        if let Some(open) = open.find(|request| is_it(&request.from) || is_it(&request.to)) {
+        let terminal = terminal.context("the terminal is gone")?;
+        let name = terminal.party().name;
+        let mut open = self.requests.values();
+        if let Some(open) = open.find(|saved| {
+            saved.request.outcome.is_open()
+                && (saved.asked_by(terminal) || saved.asked_of(terminal))
+        }) {
             bail!(
                 "{name} still has request {} open in its project. Wait until it is answered",
-                open.id
+                open.request.id
             );
         }
+        let is_it = |party: &agent_hub_client::Party| party.address.as_deref() == Some(address);
         let mut plans = self.plans.values().map(|saved| &saved.plan);
         if let Some(plan) = plans.find(|plan| {
             is_it(&plan.by) && !matches!(plan.state, PlanState::Done | PlanState::Cancelled)

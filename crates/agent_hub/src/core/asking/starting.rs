@@ -93,8 +93,7 @@ fn a_failed_start_ends_every_request_for_it() {
     assert!(!world.core.is_needed());
 }
 
-#[test]
-fn a_first_message_waits_for_the_agent_before_it() {
+fn start_after_builder() -> World {
     let mut world = World::new(&[("t1", "builder")]);
     world.works("t1");
     let start = StartAgent {
@@ -108,6 +107,57 @@ fn a_first_message_waits_for_the_agent_before_it() {
         .core
         .start(&Caller::Editor, start, world.now_ms)
         .unwrap();
+    world
+}
+
+#[test]
+fn a_late_launch_reply_cannot_give_a_first_message_to_another_terminal() {
+    let mut world = start_after_builder();
+    let (ticket, _) = world.launches().remove(0);
+    let mut original = claude("t2", "tester");
+    original.created_ms = world.now_ms;
+    world.pass(1);
+    let mut other = claude("t2", "other");
+    other.created_ms = world.now_ms;
+    world.core.terminal_changed(other, world.now_ms);
+    let launched = Launched {
+        record: original,
+        has_message: false,
+        resumed: false,
+    };
+    world.core.launched(ticket, Ok(launched), world.now_ms);
+    assert!(world.core.take_effects(world.now_ms).iter().any(|effect| {
+        matches!(effect, Effect::Answer(id, Err(reason)) if *id == ticket && reason.contains("list_agents"))
+    }));
+    world.stops("t1");
+    world.pass(60_000);
+    assert_eq!(world.typed(), []);
+}
+
+#[test]
+fn a_first_message_does_not_follow_a_reused_address() {
+    let mut world = start_after_builder();
+    world.launch("t2");
+    world.core.tools_connected("t2", world.now_ms);
+    world.stops("t2");
+    world.core.herdr_disconnected();
+    world.pass(1);
+    let builder = world.core.terminals["t1"].record.clone();
+    let mut other = claude("t2", "other");
+    other.created_ms = world.now_ms;
+    world
+        .core
+        .herdr_connected(vec![builder, other], world.now_ms);
+    world.stops("t1");
+    world.pass(60_000);
+    assert_eq!(world.typed(), []);
+    let project = world.core.project_state(Path::new(PROJECT));
+    assert_eq!(project.agent("t2").unwrap().waits_for, None);
+}
+
+#[test]
+fn a_first_message_waits_for_the_agent_before_it() {
+    let mut world = start_after_builder();
     world.launch("t2");
     world.core.tools_connected("t2", world.now_ms);
     world.works("t2");

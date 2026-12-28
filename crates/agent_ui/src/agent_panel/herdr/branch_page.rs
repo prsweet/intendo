@@ -397,12 +397,8 @@ impl AgentPanel {
                                 .size(LabelSize::Small)
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
-                        .child(div().flex_1().min_w_0().children(runs_on.map(|label| {
-                            Label::new(label)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate()
-                        })))
+                        .children(Self::requester_label(project, &manager.address, cx))
+                        .child(tile::program_label(runs_on).flex_1())
                         .when(!narrow, |this| {
                             this.children(git_branch.clone().map(|branch| {
                                 div()

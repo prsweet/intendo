@@ -1,6 +1,8 @@
 //! What a command line agent offers, from the CLI itself: its models, and how much
 //! of the user's limits is left. None of the questions uses any tokens.
 
+use std::ffi::OsStr;
+
 use agent_hub_client::{Account, Model};
 use anyhow::{Context as _, Result, bail};
 use smol::future::FutureExt as _;
@@ -35,7 +37,7 @@ pub(crate) struct Input {
 
 /// Asks the CLI, which can take several seconds. What it could not say is left out,
 /// and it is an error only if it said nothing.
-pub async fn offer(cli: &AgentCli) -> Result<Offer> {
+pub async fn offer(cli: &AgentCli, search_path: &OsStr) -> Result<Offer> {
     let questions = cli.recipe.questions();
     if questions.is_empty() {
         bail!("{} has nothing to ask it by", cli.name);
@@ -44,7 +46,7 @@ pub async fn offer(cli: &AgentCli) -> Result<Offer> {
     let mut problems = Vec::new();
     for question in questions {
         let answered = async {
-            let output = ask(cli, question).await?;
+            let output = ask(cli, question, search_path).await?;
             (question.read)(&output, &mut offer)
         };
         if let Err(error) = answered.await {
@@ -60,16 +62,17 @@ pub async fn offer(cli: &AgentCli) -> Result<Offer> {
     Ok(offer)
 }
 
-async fn ask(cli: &AgentCli, question: &Question) -> Result<String> {
+async fn ask(cli: &AgentCli, question: &Question, search_path: &OsStr) -> Result<String> {
     let words = question.arguments.join(" ");
-    converse(cli, question)
+    converse(cli, question, search_path)
         .await
         .with_context(|| format!("`{} {words}`", cli.program))
 }
 
-async fn converse(cli: &AgentCli, question: &Question) -> Result<String> {
+async fn converse(cli: &AgentCli, question: &Question, search_path: &OsStr) -> Result<String> {
     let mut command = new_command(cli.program);
     command
+        .env("PATH", search_path)
         .args(question.arguments)
         // Not in a project, whose settings it would read.
         .current_dir(std::env::temp_dir());
@@ -147,7 +150,8 @@ mod tests {
             }),
             read: |_, _| Ok(()),
         };
-        let answer = smol::block_on(ask(&echo, &question)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let answer = smol::block_on(ask(&echo, &question, &path)).unwrap();
         assert_eq!(answer, "models\nlimits\n");
     }
 
@@ -158,7 +162,9 @@ mod tests {
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         for cli in crate::installed(&search_path) {
             if !cli.recipe.questions().is_empty() {
-                let offer = smol::block_on(smol::spawn(async move { offer(&cli).await }));
+                let search_path = search_path.clone();
+                let offer =
+                    smol::block_on(smol::spawn(async move { offer(&cli, &search_path).await }));
                 println!("{}: {offer:#?}", cli.name);
             }
         }

@@ -5186,6 +5186,7 @@ impl Panel for AgentPanel {
         self.is_active = active;
         self.track_changes(cx); // INTENDO
         if active {
+            self.refresh_manager_choices(cx); // INTENDO: a CLI may have been installed while editing.
             self.show_what_runs(window, cx); // INTENDO
             self.ensure_thread_initialized(window, cx);
         }
@@ -6673,17 +6674,11 @@ impl Render for AgentPanel {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {
                     parent.child(self.render_no_project_state(cx))
                 }
-                // INTENDO
-                VisibleSurface::Uninitialized | VisibleSurface::Terminal(_)
-                    if self.offers_agents(cx) =>
-                {
-                    parent.child(self.render_agents(cx))
-                }
-                VisibleSurface::Uninitialized => parent,
+                // INTENDO: render_ai_mode lays the terminal out together with the plan.
+                VisibleSurface::Uninitialized | VisibleSurface::Terminal(_) => parent,
                 VisibleSurface::AgentThread(conversation_view) => parent
                     .child(conversation_view.clone())
                     .child(self.render_drag_target(None, cx)),
-                VisibleSurface::Terminal(_) => parent.child(self.render_agents(cx)), // INTENDO
             });
         let main = self.render_ai_mode(main, cx); // INTENDO
         let content = v_flex()

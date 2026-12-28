@@ -179,6 +179,7 @@ pub fn prepare(
         model: model.as_deref(),
         effort: effort.as_deref(),
         role,
+        hands_over: launch.hands_over(),
         instructions: &instructions,
         facts: &facts,
         message: message.or(launch.message.as_ref()).map(String::as_str),

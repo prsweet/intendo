@@ -5,6 +5,7 @@ mod definitions;
 mod drafts;
 mod input;
 mod plans;
+mod points;
 mod reports;
 mod requests;
 mod schema;

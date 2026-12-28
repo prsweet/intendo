@@ -35,5 +35,6 @@ mod stand_in;
 mod talking;
 mod trying;
 mod unfinished;
+mod update;
 mod whole_way;
 mod world;

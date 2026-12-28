@@ -23,6 +23,8 @@ pub struct Assignment<'a> {
     /// `None` for an agent of the user's own that is not a saved one. It gets
     /// our tools and is otherwise as the user has set it up.
     pub role: Option<Role>,
+    /// Whether what it answers comes to Intendo from the CLI.
+    pub hands_over: bool,
     /// Its standing instructions, without facts that can change.
     pub instructions: &'a str,
     pub facts: &'a str,
@@ -216,6 +218,11 @@ pub(crate) fn tool_names(role: Option<Role>) -> impl Iterator<Item = &'static st
 
 /// The line that runs our program as the hook of `cli`, in words for a shell.
 pub(crate) fn hook_command(assignment: &Assignment) -> Result<String> {
+    let words = hook_words(assignment)?;
+    Ok(command_line(words.iter().map(String::as_str)))
+}
+
+pub(crate) fn hook_words(assignment: &Assignment) -> Result<Vec<String>> {
     let program = path_text(&assignment.tools.program)?;
     let mut words = vec!["env".to_owned()];
     words.extend(
@@ -224,7 +231,7 @@ pub(crate) fn hook_command(assignment: &Assignment) -> Result<String> {
             .map(|(name, value)| format!("{name}={value}")),
     );
     words.extend([program, "hook".to_owned(), assignment.cli.id.to_owned()]);
-    Ok(command_line(words.iter().map(String::as_str)))
+    Ok(words)
 }
 
 pub(crate) fn path_text(path: &Path) -> Result<String> {

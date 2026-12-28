@@ -32,11 +32,11 @@ fn nothing_starts_before_the_user_approves_and_nothing_once_they_cancel() {
         .address
         .clone();
     // Its turn has to end, so that whatever the hub does about it is done.
-    world.wait("the manager is idle", |world| {
+    world.wait("the manager has finished its turn", |world| {
         let record = world
             .core
             .rpc_call("terminal.get", serde_json::json!({ "terminal": manager }));
-        (record["status"]["state"] == "idle").then_some(())
+        (record["status"]["state"] == "done").then_some(())
     });
     nothing_has_started(&mut world);
 
@@ -46,6 +46,7 @@ fn nothing_starts_before_the_user_approves_and_nothing_once_they_cancel() {
     });
     nothing_has_started(&mut world);
     let again = world.call(agent_hub_client::DecidePlan {
+        about: proposed.proposed(),
         id: proposed.id,
         decision: Decision::Approve {
             choices: Vec::new(),

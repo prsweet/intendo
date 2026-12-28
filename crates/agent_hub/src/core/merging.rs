@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use agent_hub_client::{
     Branch, BranchId, BranchPlace, BranchState, Merging, Refusal, StepId, StepKind,
 };
+use agent_worktrees::MergeCommit;
 
 use super::past::What;
 use super::records::{Leftover, SavedPlan, is_done};
@@ -46,9 +47,10 @@ fn checks_of(branch: &Branch) -> Vec<StepCheck> {
 }
 
 pub(super) fn set_merging(saved: &mut SavedPlan, id: &BranchId, phase: Option<Merging>) {
-    if let Some((branch, _)) = saved.branch_mut(id)
+    if let Some((branch, record)) = saved.branch_mut(id)
         && let BranchState::Ready { merging, .. } = &mut branch.state
     {
+        record.tried_tree = None;
         *merging = phase;
     }
 }
@@ -71,7 +73,9 @@ impl Core {
             Some(Merging::Checking) => Job::TryMerge {
                 branch: place,
                 checks: checks_of(branch),
-                passed: record.passed.clone().zip(record.passed_on.clone()),
+                passed: saved
+                    .passed(record)
+                    .map(|(check, commit)| (check.to_owned(), commit.to_owned())),
             },
             Some(Merging::Joining {
                 onto: Some(_),
@@ -117,7 +121,7 @@ impl Core {
             Ok(Done::Tried(Trial::NothingNew)) => {
                 self.has_merged(saved, id, Ok(Done::Merged(Merge::Done(None))), now_ms);
             }
-            Ok(Done::Tried(Trial::Passed { onto, work })) => {
+            Ok(Done::Tried(Trial::Passed { onto, work, tree })) => {
                 set_merging(
                     saved,
                     id,
@@ -126,6 +130,9 @@ impl Core {
                         work: Some(work),
                     }),
                 );
+                if let Some((_, record)) = saved.branch_mut(id) {
+                    record.tried_tree = Some(tree);
+                }
             }
             Ok(Done::Tried(Trial::Conflict(files))) => self.conflicts(saved, id, files),
             Ok(Done::Tried(Trial::Failed { check, printed })) => {
@@ -152,16 +159,21 @@ impl Core {
         now_ms: u64,
     ) {
         match result {
-            Ok(Done::Merged(Merge::Done(commit))) => {
-                keep_merge(saved, id, commit.clone(), now_ms);
+            Ok(Done::Merged(Merge::Done(merged))) => {
+                keep_merge(saved, id, merged.as_ref(), now_ms);
+                let commit = merged.map(|merged| merged.commit);
                 let place = saved
                     .plan
                     .branch(id)
                     .and_then(|branch| branch.place.as_ref());
                 let into = place.map(|place| place.into.clone());
-                let news = match &into {
-                    Some(target) => format!("The user merged `{id}` into `{target}`."),
-                    None => format!("The user merged `{id}`."),
+                let news = match (&commit, &into) {
+                    (None, Some(target)) => {
+                        format!("`{target}` already contains the work of `{id}`.")
+                    }
+                    (None, None) => format!("There was nothing new to merge for `{id}`."),
+                    (Some(_), Some(target)) => format!("The user merged `{id}` into `{target}`."),
+                    (Some(_), None) => format!("The user merged `{id}`."),
                 };
                 leave(saved, id, |summary| BranchState::Merged {
                     summary,
@@ -208,32 +220,25 @@ impl Core {
     }
 }
 
-/// Git merges only what the checks ran on, so what they said holds for this commit too.
-fn keep_merge(saved: &mut SavedPlan, id: &BranchId, commit: Option<String>, now_ms: u64) {
+fn keep_merge(saved: &mut SavedPlan, id: &BranchId, merged: Option<&MergeCommit>, now_ms: u64) {
     let Some(branch) = saved.plan.branch(id) else {
         return;
     };
-    let is_tried = matches!(
-        branch.merging(),
-        Some(Merging::Joining {
-            onto: Some(_),
-            work: Some(_)
-        })
-    );
-    let checks = match is_tried {
-        true => checks_of(branch),
-        false => Vec::new(),
-    };
-    let is_checked = !checks.is_empty() && commit.is_some();
-    if let Some(commit) = &commit {
-        for check in checks {
+    let tried = saved
+        .record(id)
+        .and_then(|record| record.tried_tree.as_ref());
+    let checked = merged.filter(|merged| Some(&merged.tree) == tried);
+    if let Some(merged) = checked {
+        for check in checks_of(branch) {
             let what = What::Passed {
                 check: check.command,
-                commit: commit.clone(),
+                commit: merged.commit.clone(),
             };
             saved.keep(now_ms, Some(id), Some(&check.step), what);
         }
     }
+    let commit = merged.map(|merged| merged.commit.clone());
+    let is_checked = checked.is_some();
     saved.keep(now_ms, Some(id), None, What::Merged { commit, is_checked });
 }
 
@@ -252,6 +257,7 @@ pub(super) fn leave(
         _ => String::new(),
     };
     branch.state = ended(summary);
+    record.tried_tree = None;
     if let Some(manager) = &mut branch.manager {
         manager.agent = None;
     }

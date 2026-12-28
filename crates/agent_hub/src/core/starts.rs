@@ -14,7 +14,8 @@ use super::delivery::Message;
 use super::directory::{self, Starter};
 use super::news::{News, Told};
 use super::terminals::Startup;
-use super::{Answer, Caller, Core, Effect, Ticket, seats};
+use super::turns::TURNS_LABEL;
+use super::{Answer, Caller, Core, Effect, ManagersAnswer, Ticket, seats};
 
 /// The CLI an agent was launched on. What shows in the foreground can change while it leaves.
 pub(super) const CLI_LABEL: &str = "intendo.cli";
@@ -159,6 +160,10 @@ impl Program {
 }
 
 impl Launch {
+    pub(crate) fn hands_over(&self) -> bool {
+        self.labels.contains_key(TURNS_LABEL)
+    }
+
     fn of(program: Program, name: Option<String>, directory: Option<PathBuf>) -> Self {
         Self {
             program,
@@ -331,6 +336,13 @@ impl Core {
             launch.labels.insert(seats::MODEL_LABEL.into(), model);
         }
         if let Some(cli) = runs_on.cli {
+            let mut known = agent_launch::known_agents().iter();
+            if self.managers_answer == ManagersAnswer::InIntendo
+                && role.is_manager()
+                && known.any(|it| it.id == cli && it.reports_turns())
+            {
+                launch.labels.insert(TURNS_LABEL.into(), "yes".into());
+            }
             launch.labels.insert(CLI_LABEL.into(), cli);
         }
         launch.after_a_crash = AfterACrash::HubStartsIt;
@@ -386,6 +398,15 @@ impl Core {
             return;
         };
         match result {
+            Ok(launched) if self.address_reused(&launched.record) => self.has_not_started(
+                ticket,
+                starting,
+                NotLaunched::Refused(
+                    "The terminal changed during startup. Check list_agents before starting again."
+                        .into(),
+                ),
+                now_ms,
+            ),
             Ok(launched) => self.has_started(ticket, starting, launched),
             Err(error) => self.has_not_started(ticket, starting, error, now_ms),
         }

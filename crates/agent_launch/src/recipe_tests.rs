@@ -39,6 +39,7 @@ fn assignment<'a>(
         }),
         effort: Some("low"),
         role,
+        hands_over: false,
         facts: "",
         instructions: if role.is_some() {
             "Follow the rules."
@@ -103,6 +104,45 @@ fn every_cli_and_role_starts_with_exactly_this() {
     }
     let expected = std::fs::read_to_string(path).expect("reading the snapshots");
     pretty_assertions::assert_eq!(snapshots, expected);
+}
+
+#[test]
+fn only_a_manager_that_hands_over_gets_turn_hooks_or_notify() {
+    let tools = tools();
+    for role in roles() {
+        let mut claude = assignment(cli("claude"), role, &tools);
+        let mut codex = assignment(cli("codex"), role, &tools);
+        for hands_over in [false, true] {
+            if hands_over && !role.is_some_and(Role::is_manager) {
+                continue;
+            }
+            claude.hands_over = hands_over;
+            codex.hands_over = hands_over;
+            let settings = started(&claude)
+                .files
+                .into_iter()
+                .find(|(path, _)| path.ends_with("settings.json"))
+                .expect("Claude settings")
+                .1;
+            let settings: Value = serde_json::from_str(&settings).expect("JSON");
+            for event in [
+                "UserPromptSubmit",
+                "MessageDisplay",
+                "Stop",
+                "StopFailure",
+                "Interrupt",
+            ] {
+                let command = &settings["hooks"][event][0]["hooks"][0]["command"];
+                assert_eq!(
+                    command.is_string(),
+                    hands_over,
+                    "{role:?} {event}: {settings}"
+                );
+            }
+            let line = started(&codex).line;
+            assert_eq!(line.contains("notify=["), hands_over, "{role:?}: {line}");
+        }
+    }
 }
 
 #[test]

@@ -3,26 +3,27 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use agent_files::AgentFile;
 use agent_hub_client::{
     AgentChoice, AgentProgram, AnswerLater, AnswerPermission, Ask, AskManager, AskPermission, Call,
     Change, ChangeBranch, ChangePlan, ClientKind, DecideBranch, DecidePlan, DecideStep, ExitHub,
-    Finish, Hello, HubLocation, InstalledCli, ListRunning, NameAgent, Outcome, Overlap,
-    PROJECT_CHANGED, PROTOCOL, ProjectChange, ProjectState, ProposePlan, Remember, Reply,
-    RequestId, RequestProgress, StartAgent, StartManager, StopAgent, Tell, TellUser, TryOut,
-    WaitForRequest, WatchProject, Welcome, now_ms,
+    Finish, HUB_LEAVING, Hello, HubLocation, InstalledCli, ListRunning, MANAGER_WINDOW_VARIABLE,
+    NameAgent, Outcome, PROJECT_CHANGED, PROTOCOL, ProjectChange, ProjectState, ProposePlan,
+    Remember, Reply, RequestId, RequestProgress, StartAgent, StartManager, StopAgent, Tell,
+    TellUser, TryOut, WaitForRequest, WatchProject, Welcome, now_ms,
 };
 use agent_launch::{Offer, Usage};
 use anyhow::{Context as _, Result, bail};
 use hc_client::{HcClient, HcEvent};
 use serde_json::Value;
 
-use crate::clis::Clis;
+use crate::clis::{self, Clis, Scan};
 use crate::core::{
-    Caller, Core, Done, End, Files, Launched, NotLaunched, SeatStart, Sent, Shown, Ticket, Worker,
+    Caller, Core, Done, Edits, End, Files, Launched, ManagersAnswer, NotLaunched, SeatStart, Sent,
+    Shown, TerminalId, Ticket, Worker,
 };
 use crate::facts::TakenOut;
 use crate::files;
@@ -33,11 +34,14 @@ use crate::program::Program;
 use crate::server::{ClientEvent, ClientId, Message, Outbox};
 use crate::store::Store;
 
+mod branches;
 mod calls;
 mod changes;
 mod effects;
 mod history;
 mod library;
+mod reply;
+mod waits;
 
 use changes::changes_between;
 
@@ -45,9 +49,10 @@ use changes::changes_between;
 const IDLE_LIMIT_MS: u64 = 10 * 60 * 1_000;
 const LOOK_AROUND_LIMIT: Duration = Duration::from_secs(3);
 const SCREEN_LINES: usize = 60;
-/// What an agent calls when it is done with what it knows. If something is being typed into it
-/// just then, it is first found out whether it has that too.
+/// A returning waiter must know whether its answer was typed, just as an agent
+/// finishing work must know whether more instructions reached it.
 const AFTER_WHAT_COMES_IN: &[&str] = &[
+    WaitForRequest::METHOD,
     Finish::METHOD,
     TellUser::METHOD,
     ProposePlan::METHOD,
@@ -60,16 +65,21 @@ const ASK_CLIS_AGAIN_MS: u64 = 5 * 60 * 1_000;
 pub enum Input {
     Herdr(HerdrEvent),
     Client(ClientId, ClientEvent),
+    WaitWritten(ClientId, u64, Option<std::mem::Discriminant<Outcome>>),
     Files(String, Files),
-    Overlaps(String, Vec<Overlap>),
-    Sent(String, Sent),
+    Overlaps(String, Edits),
+    Sent(TerminalId, Sent),
     Launched(Ticket, Result<Launched, NotLaunched>),
     Done(Ticket, Result<Done, String>),
-    Offer(String, Offer),
+    FoundClis(Scan),
+    Offer(Arc<clis::Program>, Offer),
     /// None if its CLI did not say.
     Used(SeatStart, Option<Usage>),
     ScreenRead(String, String),
     History(Box<history::Lookup>),
+    Recap(history::RecapLookup),
+    PlacesChecked(Box<reply::Checked>),
+    BranchesChecked(Box<branches::Checked>),
     /// None if nothing has changed since the last time, or git could not say.
     LookedOverFacts(String, Option<TakenOut>),
 }
@@ -97,13 +107,21 @@ struct Wait {
     call: u64,
     request: RequestId,
     shown: Shown,
-    until_ms: u64,
+    /// Once the answer is on its way, only the socket writer can finish this wait.
+    until_ms: Option<u64>,
 }
 
 enum Answer {
     Now(Value),
     /// The reply is sent when there is something to say.
     Later,
+}
+
+#[derive(PartialEq, Eq)]
+enum Status {
+    Running,
+    Leaving,
+    Failed,
 }
 
 pub struct Hub {
@@ -125,6 +143,7 @@ pub struct Hub {
     /// Dropping one stops its job, if that is a check.
     stops: HashMap<Ticket, smol::channel::Sender<()>>,
     clis: Clis,
+    looking_for_clis: Vec<(ClientId, Message)>,
     clis_asked_ms: u64,
     files: mpsc::Sender<files::Work>,
     /// The projects whose files are read and followed.
@@ -139,13 +158,17 @@ pub struct Hub {
     /// How many times it is being read what an agent used. Nobody reads it later, as the
     /// folder that names the conversation goes with the agent.
     reads_of_use: usize,
-    is_over: bool,
+    status: Status,
 }
 
 impl Hub {
     /// Whether another hub could go on from what is saved.
     fn is_all_saved(&self) -> bool {
-        self.reads_of_use == 0 && self.core.is_all_saved()
+        // The core holds starts and jobs until it answers their tickets. A permission
+        // without a decision can end here: the CLI asks the user itself.
+        self.reads_of_use == 0
+            && self.waits.iter().all(|wait| wait.until_ms.is_some())
+            && self.core.is_all_saved()
     }
 
     pub fn new(
@@ -155,15 +178,13 @@ impl Hub {
         files: mpsc::Sender<files::Work>,
     ) -> Result<Self> {
         let mut store = Store::open(&location.database())?;
-        let plans = store.plans()?;
-        store.remove_lost_screens(&plans)?;
-        let mut core = Core::new(
-            store.requests()?,
-            plans,
-            store.messages()?,
-            store.hub()?,
-            now_ms(),
-        );
+        let saved = store.load()?;
+        store.remove_lost_screens(&saved.plans)?;
+        let mut core = Core::new(saved);
+        core.resume_waits(now_ms());
+        if std::env::var(MANAGER_WINDOW_VARIABLE).is_ok_and(|value| value == "1") {
+            core.managers_answer = ManagersAnswer::InIntendo;
+        }
         let clis = Clis::find(location.directory());
         core.set_clis(clis.list());
         let mut hub = Self {
@@ -180,6 +201,7 @@ impl Hub {
             repositories: Repositories::new(agent_files::Home::find()?),
             stops: HashMap::new(),
             clis,
+            looking_for_clis: Vec::new(),
             clis_asked_ms: 0,
             files,
             followed: BTreeSet::new(),
@@ -189,7 +211,7 @@ impl Hub {
             overlaps,
             idle_since_ms: now_ms(),
             reads_of_use: 0,
-            is_over: false,
+            status: Status::Running,
         };
         for root in hub.core.roots() {
             hub.follow_files(&root);
@@ -217,7 +239,7 @@ impl Hub {
     pub fn run(mut self, inputs: mpsc::Receiver<Input>) {
         self.core.advance(now_ms());
         self.do_effects();
-        while !self.is_over {
+        while self.status == Status::Running {
             let wait_ms = self.next_wake_ms().saturating_sub(now_ms());
             match inputs.recv_timeout(Duration::from_millis(wait_ms)) {
                 Ok(input) => self.handle(input),
@@ -228,10 +250,22 @@ impl Hub {
             if self.core.waits_for_limits() {
                 self.ask_clis(now_ms());
             }
+            // A failed save ends the hub. Its in-memory changes must not reach a window.
+            if self.status != Status::Running {
+                break;
+            }
             self.answer_waits();
             self.publish();
             self.follow_workers();
             self.leave_if_idle();
+        }
+        if self.status == Status::Leaving {
+            self.answer_waits();
+            // Outbox joins its writer on drop. A client can repeat every call still
+            // unanswered when it reads this, so a failed save must never get here.
+            for client in self.clients.values() {
+                client.outbox.notify(HUB_LEAVING, &());
+            }
         }
     }
 
@@ -240,7 +274,7 @@ impl Hub {
         let asks_again_ms = waits_for_limits.then(|| self.clis_asked_ms + ASK_CLIS_AGAIN_MS);
         self.waits
             .iter()
-            .map(|wait| wait.until_ms)
+            .filter_map(|wait| wait.until_ms)
             .chain(self.core.wake_ms())
             .chain([self.idle_since_ms + IDLE_LIMIT_MS])
             .chain(asks_again_ms)
@@ -253,10 +287,13 @@ impl Hub {
         match input {
             Input::Herdr(event) => self.handle_herdr(event, now_ms),
             Input::Client(client, event) => self.handle_client(client, event, now_ms),
+            Input::WaitWritten(client, call, outcome) => {
+                self.wait_written(client, call, outcome, now_ms)
+            }
             Input::Files(project, files) => self.core.set_files(project, files),
-            Input::Overlaps(project, overlaps) => self.core.set_overlaps(project, overlaps),
-            Input::Sent(address, sent) => {
-                self.core.sent(&address, sent, now_ms);
+            Input::Overlaps(project, edits) => self.core.set_edits(project, edits),
+            Input::Sent(terminal, sent) => {
+                self.core.sent_to(&terminal, sent, now_ms);
                 for (client, message) in std::mem::take(&mut self.held) {
                     self.take_call(client, message, now_ms);
                 }
@@ -272,8 +309,12 @@ impl Hub {
                     }
                 }
             }
-            Input::Offer(id, offer) => {
-                if let Err(error) = self.clis.learned(self.location.directory(), &id, offer) {
+            Input::FoundClis(found) => self.found_clis(found, now_ms),
+            Input::Offer(program, offer) => {
+                if let Err(error) = self
+                    .clis
+                    .learned(self.location.directory(), &program, offer)
+                {
                     log::warn!("{error:#}");
                 }
                 self.core.set_clis(self.clis.list());
@@ -286,6 +327,9 @@ impl Hub {
             }
             Input::ScreenRead(address, screen) => self.core.screen_read(&address, screen, now_ms),
             Input::History(lookup) => self.answer_history(*lookup),
+            Input::Recap(lookup) => self.answer_recap(lookup),
+            Input::PlacesChecked(checked) => self.finish_reply(*checked, now_ms),
+            Input::BranchesChecked(checked) => self.branches_checked(*checked, now_ms),
             Input::LookedOverFacts(project, taken_out) => {
                 self.looks_over_facts.remove(&project);
                 if let Some(taken_out) = taken_out {
@@ -363,7 +407,7 @@ impl Hub {
             }
             ClientEvent::Called(message) => self.take_call(id, message, now_ms),
             ClientEvent::Disconnected => {
-                self.waits.retain(|wait| wait.client != id);
+                self.disconnect_waits(id, now_ms);
                 self.held.retain(|(client, _)| *client != id);
                 if let Some(client) = self.clients.remove(&id) {
                     if let Some(program) = client.service {
@@ -381,6 +425,14 @@ impl Hub {
     }
 
     fn take_call(&mut self, id: ClientId, message: Message, now_ms: u64) {
+        if message.method == WatchProject::METHOD
+            && self
+                .clients
+                .get(&id)
+                .is_some_and(|client| client.caller.is_some())
+        {
+            return self.look_for_clis(id, message);
+        }
         if AFTER_WHAT_COMES_IN.contains(&message.method.as_str())
             && self.is_being_told(id, message.chat.clone())
         {
@@ -388,9 +440,13 @@ impl Hub {
         }
         let call = message.id;
         let answer = self.call(id, message, now_ms);
+        self.finish_call(id, call, answer);
+    }
+
+    fn finish_call(&mut self, id: ClientId, call: u64, answer: Result<Answer>) {
         // Whatever a client is told must be saved by then.
         if let Err(error) = self.flush_effects() {
-            self.is_over = true;
+            self.status = Status::Failed;
             return self.reply(id, call, Err(error));
         }
         let reply = match answer {
@@ -412,41 +468,7 @@ impl Hub {
 
     fn reply(&self, client: ClientId, call: u64, reply: Result<Value>) {
         if let Some(client) = self.clients.get(&client) {
-            client.outbox.reply(call, reply);
-        }
-    }
-
-    fn answer_waits(&mut self) {
-        let now_ms = now_ms();
-        let (over, waits) = std::mem::take(&mut self.waits)
-            .into_iter()
-            .partition::<Vec<_>, _>(|wait| {
-                now_ms >= wait.until_ms
-                    || !self
-                        .core
-                        .request(wait.request)
-                        .is_some_and(|request| request.outcome.is_open())
-            });
-        self.waits = waits;
-        for wait in over {
-            let id = wait.request;
-            let progress = self
-                .core
-                .request(id)
-                .cloned()
-                .with_context(|| format!("request {id} was forgotten"))
-                .and_then(|request| {
-                    let note = match request.outcome {
-                        Outcome::Waiting | Outcome::Working => self.core.note(&request, now_ms),
-                        _ => String::new(),
-                    };
-                    if !request.outcome.is_open() && wait.shown == Shown::ToAsker {
-                        self.core.looked_at(request.id);
-                    }
-                    Ok(serde_json::to_value(RequestProgress { request, note })?)
-                });
-            self.do_effects();
-            self.reply(wait.client, wait.call, progress);
+            client.outbox.reply(call, reply, None);
         }
     }
 
@@ -510,7 +532,7 @@ impl Hub {
             self.idle_since_ms = now_ms;
         } else if now_ms >= self.idle_since_ms + IDLE_LIMIT_MS {
             log::info!("nobody needs the hub any more");
-            self.is_over = true;
+            self.status = Status::Leaving;
         }
     }
 }

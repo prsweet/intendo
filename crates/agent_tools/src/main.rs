@@ -56,8 +56,8 @@ fn main() {
         Some("hook") => {
             log_to(Box::new(std::io::stderr()), log::LevelFilter::Warn);
             match arguments.get(1) {
-                Some(cli) => hook::run(cli),
-                None => Err(anyhow!("usage: intendo-agents hook <cli>")),
+                Some(cli) => hook::run(cli, arguments.get(2).map(String::as_str)),
+                None => Err(anyhow!("usage: intendo-agents hook <cli> [<what it says>]")),
             }
         }
         Some("list" | "ls") => {
@@ -72,6 +72,9 @@ fn main() {
     if let Err(error) = result {
         log::error!("{error:#}");
         eprintln!("intendo-agents: {error:#}");
+        if error.is::<agent_hub_client::CannotSave>() {
+            std::process::exit(agent_hub_client::CannotSave::EXIT_CODE);
+        }
         std::process::exit(1);
     }
 }

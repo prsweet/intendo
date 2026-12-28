@@ -44,7 +44,7 @@ use crate::detail::Detail;
 use crate::edits::Edits;
 use crate::header::OtherPlan;
 use crate::layout::{Direction, Layout, Spot};
-use crate::sending::send;
+use crate::sending::{Sending, send};
 use crate::tree::{Place, Tree, TreeBranch, TreeStep};
 
 pub use branch_actions::{BranchActions, ToolbarOf};
@@ -95,7 +95,7 @@ pub struct PlanView {
     rules: Option<Rules>,
     plans: Vec<OtherPlan>,
     /// Chosen by the user or whoever embeds this, instead of the newest.
-    pinned: Option<PlanId>,
+    pinned: Option<Pin>,
     /// The plan that is shown. It stays while nobody knows how it stands.
     tree: Option<Tree>,
     layout: Rc<Layout>,
@@ -109,6 +109,12 @@ pub struct PlanView {
     is_hovered: bool,
     has_uncommitted_changes: bool,
     _subscription: Subscription,
+}
+
+#[derive(Clone, Copy)]
+enum Pin {
+    Follow(PlanId),
+    Explicit(PlanId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +167,15 @@ impl PlanView {
 
     /// Shows this plan instead of the newest open one.
     pub fn show(&mut self, plan: PlanId, cx: &mut Context<Self>) {
-        self.pinned = Some(plan);
+        self.pinned = Some(Pin::Follow(plan));
+        self.project_changed(None, cx);
+    }
+
+    /// A choice from history stays visible even when the plan was cancelled.
+    pub fn show_explicitly(&mut self, plan: PlanId, cx: &mut Context<Self>) {
+        self.pinned = Some(Pin::Explicit(plan));
+        self.shows = Layouts::Chart;
+        self.close_detail(cx);
         self.project_changed(None, cx);
     }
 
@@ -236,8 +250,10 @@ impl PlanView {
             )
         };
         self.pinned
-            .and_then(find)
-            .filter(|plan| !is_replaced(plan))
+            .and_then(|pin| match pin {
+                Pin::Follow(id) => find(id).filter(|plan| !is_replaced(plan)),
+                Pin::Explicit(id) => find(id),
+            })
             .or(shown.filter(|plan| is_in_use && !is_replaced(plan)))
             .or_else(|| newest(|plan| plan.state.is_open()))
             .or(shown)
@@ -309,17 +325,31 @@ impl PlanView {
         }
     }
 
-    fn choose_agent(&mut self, place: &Place, chosen: AgentChoice, cx: &mut Context<Self>) {
+    fn choose_agent(
+        &mut self,
+        plan: PlanId,
+        proposal: Option<agent_hub_client::Proposed>,
+        revision: u64,
+        place: &Place,
+        chosen: AgentChoice,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tree) = &self.tree else {
             return;
         };
+        if tree.plan.id != plan || tree.proposal.as_ref().map(|_| tree.plan.proposed()) != proposal
+        {
+            *self.sending_of(plan) =
+                Sending::Failed(Decides::ChooseAgent, agent_hub_client::STALE.into());
+            cx.notify();
+            return;
+        }
         if let Some(proposal) = &tree.proposal {
             self.draft.edits.choose_agent(place, chosen, proposal);
             cx.notify();
             return;
         }
         // The plan runs, so there is nothing to approve this with.
-        let plan = tree.plan.id;
         let chosen = ChosenAgent {
             branch: place.branch.clone(),
             step: place.step.clone(),
@@ -329,7 +359,11 @@ impl PlanView {
             self,
             move |this| this.sending_of(plan),
             Decides::ChooseAgent,
-            ChooseAgent { plan, chosen },
+            ChooseAgent {
+                plan,
+                chosen,
+                revision,
+            },
             |_, _| {},
             cx,
         );

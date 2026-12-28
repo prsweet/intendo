@@ -52,6 +52,15 @@ pub(super) fn agent_program(
     (program_icon(cli), label)
 }
 
+pub(super) fn program_label(model: Option<SharedString>) -> Div {
+    div().min_w_0().children(model.map(|model| {
+        Label::new(model)
+            .size(LabelSize::Small)
+            .color(Color::Muted)
+            .truncate()
+    }))
+}
+
 pub(super) fn branch_label(branch: SharedString) -> impl IntoElement {
     h_flex()
         .id("terminal-git-branch")
@@ -433,9 +442,13 @@ impl AgentPanel {
         let status = terminal_agent_status(terminal_id, cx);
         let branch = self.tile_branch(terminal_id, cx);
         let program = self.tile_program(terminal_id, cx);
-        let named = hc_terminal::HcTerminals::try_global(cx).and_then(|terminals| {
-            let record = terminals.read(cx).record(&terminal_id.to_key_string())?;
-            Some(SharedString::from(given_name(record)?.to_owned()))
+        let record = HcTerminals::try_global(cx)
+            .and_then(|terminals| terminals.read(cx).record(&terminal_id.to_key_string()));
+        let named = record
+            .and_then(given_name)
+            .map(|name| SharedString::from(name.to_owned()));
+        let requester = record.and_then(|record| {
+            Self::requester_label(self.herdr.project_state(cx)?, &record.address, cx)
         });
         let title = named.unwrap_or_else(|| terminal.title(cx));
         let title = if title.is_empty() {
@@ -515,14 +528,8 @@ impl AgentPanel {
                             .truncate(),
                     ),
                 )
-                .children(program.map(|(_, model)| {
-                    div().min_w_0().child(
-                        Label::new(model)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    )
-                }))
+                .children(requester)
+                .children(program.map(|(_, model)| program_label(Some(model))))
                 .into_any_element(),
         };
 

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Agent, AgentChoice, BranchId, ChatMessage, InstalledCli, OpenTryOut, Party, Plan, PlanId,
-    Request, Rules, SavedAgent, Seat, StepDraft, Typical,
+    Agent, AgentChoice, BeingWritten, BranchId, ChatMessage, InstalledCli, OpenPoint, OpenTryOut,
+    Party, Plan, PlanId, Request, Rules, SavedAgent, Seat, StepDraft, Typical,
 };
 
 /// What the user starts the project with, to try what a branch does.
@@ -71,6 +71,11 @@ pub struct ProjectState {
     /// With all managers. See [`ProjectState::chat_with`].
     #[serde(default)]
     pub chat: Vec<ChatMessage>,
+    #[serde(default)]
+    pub points: Vec<OpenPoint>,
+    /// What managers are writing now, of those whose CLI shows it.
+    #[serde(default)]
+    pub writing: Vec<BeingWritten>,
 }
 
 impl ProjectState {
@@ -158,6 +163,8 @@ impl ProjectState {
                     Err(index) => self.chat.insert(index, message),
                 }
             }
+            Change::Writing { writing } => self.writing = writing,
+            Change::Points { points } => self.points = points,
         }
     }
 }
@@ -214,6 +221,12 @@ pub enum Change {
     Chat {
         message: ChatMessage,
     },
+    Points {
+        points: Vec<OpenPoint>,
+    },
+    Writing {
+        writing: Vec<BeingWritten>,
+    },
 }
 
 #[cfg(test)]
@@ -247,7 +260,14 @@ mod tests {
         };
         for (id, outcome) in [
             (3, Outcome::Waiting),
-            (5, Outcome::Answered { text: "ok".into() }),
+            (
+                5,
+                Outcome::Answered {
+                    text: "ok".into(),
+                    places: vec![],
+                    sure: None,
+                },
+            ),
         ] {
             let change = ProjectChange {
                 project: "p".into(),

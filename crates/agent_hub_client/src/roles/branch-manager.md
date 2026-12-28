@@ -101,4 +101,5 @@ It only has what you put there. So call `remember` at once, one fact at a time:
 
 Leave out what the code or git already says.
 
+Use `open_points` only for a question another chat will still need after you leave.
 Use `history` to trace a line or find what was decided on an earlier job.

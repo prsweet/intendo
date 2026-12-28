@@ -1,7 +1,12 @@
 //! What goes on only when the user does something: a card for each, at the bottom of
 //! every view, so that nobody has to be looked for.
 
-use agent_hub_client::{Agent, AgentStatus, AnswerPermission, FileProblem, Need};
+use std::collections::BTreeMap;
+
+use agent_hub_client::{
+    Agent, AgentStatus, AnswerPermission, FileProblem, Need, OpenPoints, PointId, PointState,
+    UserPoints,
+};
 
 use super::*;
 
@@ -13,9 +18,10 @@ pub(super) struct Attention {
     shows_all: bool,
     /// How far the user's answers are, by the number of the permission.
     answers: HashMap<u64, Answer>,
+    closing: BTreeMap<PointId, Answer>,
 }
 
-enum Answer {
+pub(super) enum Answer {
     OnItsWay,
     Failed(SharedString),
 }
@@ -40,6 +46,14 @@ fn cards(project: &ProjectState, since: impl Fn(&str) -> Option<u64>) -> Vec<Car
 }
 
 impl Attention {
+    pub(super) fn answer(&self, id: u64) -> Option<&Answer> {
+        self.answers.get(&id)
+    }
+
+    pub(super) fn point_answer(&self, id: PointId) -> Option<&Answer> {
+        self.closing.get(&id)
+    }
+
     pub(super) fn forget_answered(&mut self, project: &ProjectState) {
         let agents = project.agents.iter();
         let asked = agents
@@ -49,11 +63,53 @@ impl Attention {
             })
             .collect::<HashSet<_>>();
         self.answers.retain(|id, _| asked.contains(id));
+        self.closing.retain(|id, _| {
+            project
+                .points
+                .iter()
+                .any(|point| point.id == *id && matches!(point.state, PointState::Open { .. }))
+        });
     }
 }
 
 impl AgentPanel {
-    fn answer_permission(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
+    pub(super) fn close_point(&mut self, id: PointId, cx: &mut Context<Self>) {
+        let Some(project) = &self.herdr.project else {
+            return;
+        };
+        if matches!(
+            self.herdr.attention.point_answer(id),
+            Some(Answer::OnItsWay)
+        ) {
+            return;
+        }
+        let close = UserPoints {
+            directory: project.agents.read(cx).directory().to_path_buf(),
+            action: OpenPoints::Close {
+                id,
+                result: "Done by the user".into(),
+                users_words: None,
+            },
+        };
+        self.herdr.attention.closing.insert(id, Answer::OnItsWay);
+        let answered = agent_hub_store::call(close, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = answered.await {
+                this.update(cx, |this, cx| {
+                    // The point may have closed in the chat or the user changed projects.
+                    if let Some(answer) = this.herdr.attention.closing.get_mut(&id) {
+                        *answer = Answer::Failed(format!("{error:#}").into());
+                        cx.notify();
+                    }
+                })?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+
+    pub(super) fn answer_permission(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
         self.herdr.attention.answers.insert(id, Answer::OnItsWay);
         let answered = agent_hub_store::call(AnswerPermission { id, allow }, cx);
         cx.spawn(async move |this, cx| {
@@ -158,7 +214,7 @@ impl AgentPanel {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.show_agent(&address, window, cx);
             }));
-        let answer = permission.and_then(|asked| self.herdr.attention.answers.get(&asked.id));
+        let answer = permission.and_then(|asked| self.herdr.attention.answer(asked.id));
         let is_on_its_way = matches!(answer, Some(Answer::OnItsWay));
         let error = match answer {
             Some(Answer::Failed(error)) => Some(error.clone()),

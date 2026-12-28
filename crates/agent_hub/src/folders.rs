@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use agent_files::Home;
 use agent_hub_client::BranchPlace;
-use agent_worktrees::{BroughtIn, Changed, Joint, Merged, Outcome, Repository};
+use agent_worktrees::{Acceptance, BroughtIn, Changed, Joint, Outcome, Repository};
 use anyhow::{Context as _, Result};
 
 use crate::checks::Checks;
-use crate::core::{Done, Job, Merge, SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, StepCheck, Trial};
+use crate::core::{Done, Job, SHOWN_AT_MOST, SHOWN_IN_THE_CHAT, StepCheck, Trial};
 
 #[derive(Clone)]
 pub struct Repositories {
@@ -40,13 +40,13 @@ impl Repositories {
         let repository = self.open(root).await?;
         Ok(match job {
             Job::StartBranch {
-                name,
+                owner,
                 from,
                 builds_on,
             } => {
                 let worktrees = self.worktrees(root).await?;
                 let place = repository
-                    .start_branch(&worktrees, &name, &from, &builds_on)
+                    .start_branch(&worktrees, &owner, &from, &builds_on)
                     .await?;
                 self.set_up(root, &place.folder).await?;
                 Done::BranchStarted(place)
@@ -116,23 +116,37 @@ impl Repositories {
                 Done::BroughtIn(repository.bring_in(&folder, &git_branch).await?)
             }
             Job::Check { folder, command } => {
+                let tree = repository.committed_tree(&folder).await?;
                 let checked = self.checks.run(&folder, &command, Some(stopped)).await;
                 // What a check leaves behind is not part of the work.
                 let cleared = repository.discard_uncommitted(&folder).await;
                 checked?;
                 cleared?;
-                Done::Passed
+                anyhow::ensure!(
+                    repository.committed_tree(&folder).await? == tree,
+                    "the committed files changed while the check was running"
+                );
+                Done::Passed { tree }
             }
             Job::Accept {
                 branch,
                 step,
                 message,
+                checked_tree,
             } => {
                 repository.keep_edits(&branch).await?;
                 let brought_in = repository.bring_in(&step.folder, &branch.git_branch);
                 match brought_in.await? {
                     BroughtIn::NothingNew => {
-                        let commit = repository.accept(&branch, &step, &message).await?;
+                        let accepted = repository
+                            .accept(&branch, &step, &message, checked_tree.as_deref())
+                            .await?;
+                        let (commit, unchanged) = match accepted {
+                            Acceptance::Committed(commit) => (Some(commit), None),
+                            Acceptance::Unchanged(commit) => (None, Some(commit)),
+                            Acceptance::AlreadyRemoved => (None, None),
+                            Acceptance::Moved => return Ok(Done::Moved(BroughtIn::NothingNew)),
+                        };
                         let started_from = repository.starting_point(&branch).await?;
                         // The work is in the branch, so it can only be looked up there now.
                         let or_nothing = |changed: Result<Vec<Changed>>| {
@@ -149,16 +163,6 @@ impl Repositories {
                                 repository.changes_since(&started_from, commit, SHOWN_IN_THE_CHAT);
                             in_branch = or_nothing(all.await);
                         }
-                        let unchanged = if commit.is_none() {
-                            crate::git::head(&step.folder)
-                                .await
-                                .inspect_err(|error| {
-                                    log::warn!("reading what commit the work is at: {error:#}")
-                                })
-                                .ok()
-                        } else {
-                            None
-                        };
                         Done::Accepted {
                             commit,
                             unchanged,
@@ -200,12 +204,7 @@ impl Repositories {
                 let checked = checked
                     .as_ref()
                     .map(|(onto, work)| (onto.as_str(), work.as_str()));
-                let merged = repository.merge(&branch, &message, checked).await?;
-                Done::Merged(match merged {
-                    Merged::Done(commit) => Merge::Done(commit),
-                    Merged::Conflict(files) => Merge::Conflict(files),
-                    Merged::Moved => Merge::Moved,
-                })
+                Done::Merged(repository.merge(&branch, &message, checked).await?)
             }
             Job::Push { branch, from } => {
                 repository.keep_edits(&branch).await?;
@@ -223,14 +222,9 @@ impl Repositories {
                 repository.remove_branch(&branch).await?;
                 Done::Removed
             }
-            Job::RemoveAbandoned { folder_name, name } => {
+            Job::RemoveAbandoned(target) => {
                 let worktrees = self.worktrees(root).await?;
-                // Git knows its worktrees by their real paths. One that is not
-                // there has no real path, and nothing to remove.
-                let folder = worktrees.join(folder_name).join(name);
-                if let Ok(folder) = smol::fs::canonicalize(folder).await {
-                    repository.remove_if_saved(&folder).await?;
-                }
+                repository.remove_abandoned(&worktrees, &target).await?;
                 Done::Removed
             }
         })
@@ -256,6 +250,7 @@ impl Repositories {
             return Ok(Trial::Passed {
                 onto: joint.onto,
                 work: joint.work,
+                tree: joint.tree,
             });
         }
         let folder = repository.start_trial(branch, &joint).await?;
@@ -274,6 +269,7 @@ impl Repositories {
             Ok(Trial::Passed {
                 onto: joint.onto,
                 work: joint.work,
+                tree: joint.tree,
             })
         };
         let tried = tried.await;

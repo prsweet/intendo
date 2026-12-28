@@ -19,6 +19,7 @@ pub enum Tool {
     MyWork,
     LeadProject,
     History,
+    OpenPoints,
     ListAgents,
     ProposePlan,
     ChangePlan,
@@ -84,6 +85,7 @@ impl Tool {
             Self::LeadProject | Self::NameAgent => (Acts, &[]),
             Self::History => (Reads, ALL_BUT_RUNNER),
             Self::ListAgents => (Reads, &[ProjectManager, BranchManager, Solo]),
+            Self::OpenPoints => (Acts, &[ProjectManager, BranchManager, Solo]),
             Self::ProposePlan | Self::ChangePlan => (Acts, &[ProjectManager, Solo]),
             Self::CheckPlan => (Reads, &[ProjectManager, Solo]),
             Self::TryOut => (Acts, &[ProjectManager]),
@@ -199,6 +201,19 @@ mod tests {
             assert!(!(role.is_manager() && role.may_change_files()));
             let is_led = !matches!(role, Role::ProjectManager | Role::Solo);
             assert_eq!(Tool::Finish.is_for(Audience::Role(*role)), is_led);
+        }
+    }
+
+    #[test]
+    fn open_points_are_for_managers_and_the_users_own_chats() {
+        let points = Tool::OpenPoints;
+        assert_eq!(points.access(), Access::Acts);
+        assert!(points.is_for(Audience::Own) && points.is_for(Audience::Leading));
+        for role in Role::ALL {
+            assert_eq!(
+                points.is_taken_from(Audience::Role(*role)),
+                role.is_manager() || *role == Role::Solo
+            );
         }
     }
 

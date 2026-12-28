@@ -1,4 +1,7 @@
-use agent_hub_client::{FoundBy, History, HistoryAnswer};
+use agent_files::Fact;
+use agent_hub_client::{
+    FoundBy, History, HistoryAnswer, ProjectRecap, Recap, RecapMemory, RecapOutcome,
+};
 
 use super::comments::comment;
 use super::sentences::approved;
@@ -12,6 +15,205 @@ impl World {
         self.core
             .history(project, request, evidence, Facts::new("", &none))
     }
+
+    fn cancel_proposal(&mut self, id: PlanId) {
+        let decide = DecidePlan {
+            id,
+            about: self.core.plan(id).unwrap().proposed(),
+            decision: Decision::Cancel,
+        };
+        self.core.decide_plan(decide, self.now_ms).unwrap();
+        self.settle();
+    }
+}
+
+#[test]
+fn only_the_editor_gets_a_recap_and_a_later_merge_counts_once_after_restart() {
+    let (mut world, plan) = approved(false, vec![writes("api", None)]);
+    world.may::<ProjectRecap>(&Caller::Editor).unwrap();
+    assert!(
+        world
+            .may::<ProjectRecap>(&Caller::Agent(USER_AGENT.into()))
+            .is_err()
+    );
+    let project = world.core.plan(plan).unwrap().project.clone();
+    let recap = |world: &World, since| world.core.recap(&project, since, vec![], 0);
+    let since = world.now_ms;
+    world.finish("pr-1-api", "done", None).unwrap();
+    world.merges = [Merge::Conflict(vec!["src/cart.rs".into()])].into();
+    world.merge(plan, "pr-1").unwrap_err();
+    assert_eq!(recap(&world, since), Recap::default());
+    world.merge(plan, "pr-1").unwrap();
+    let result = recap(&world, since);
+    assert_eq!(result.outcomes.len(), 2);
+    let branch = &result.outcomes[0];
+    assert_eq!(branch.plan, plan);
+    assert_eq!(branch.title, "Branch pr-1");
+    assert_eq!(
+        branch.outcome,
+        RecapOutcome::BranchMerged(BranchId("pr-1".into()))
+    );
+    assert_eq!(result.outcomes[1].outcome, RecapOutcome::PlanFinished);
+    assert_eq!(result.outcomes[1].title, "Orders");
+    world.replace_hub();
+    assert_eq!(recap(&world, branch.at_ms - 1), result);
+    assert_eq!(recap(&world, branch.at_ms), Recap::default());
+    assert_eq!(world.core.recap("other", 0, vec![], 0), Recap::default());
+}
+
+#[test]
+fn a_failed_branch_stays_out_of_the_recap() {
+    let (mut world, plan) = approved(true, vec![writes("api", None)]);
+    for name in ["pr-1-api", "pr-1"] {
+        let address = world.address_of(name);
+        world
+            .core
+            .terminal_ended(&address, End::Finished, world.now_ms);
+        world.settle();
+    }
+    assert!(matches!(
+        world.state(plan, "pr-1"),
+        BranchState::Failed { .. }
+    ));
+    let project = &world.core.plan(plan).unwrap().project;
+    assert_eq!(world.core.recap(project, 0, vec![], 0), Recap::default());
+}
+
+#[test]
+fn a_plan_waiting_for_a_change_finishes_when_the_change_is_dismissed() {
+    let (mut world, plan) = approved(false, vec![writes("api", None)]);
+    let project = world.core.plan(plan).unwrap().project.clone();
+    world.change(
+        plan,
+        vec![branch("extra", false, vec![writes("docs", None)])],
+    );
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Drop)
+        .unwrap();
+    let before = world.core.recap(&project, 0, vec![], 0);
+    assert_eq!(before.outcomes.len(), 1);
+    let dismissed = world.now_ms;
+    world.cancel_proposal(plan);
+    let after = world
+        .core
+        .recap(&project, before.outcomes[0].at_ms, vec![], 0);
+    assert_eq!(after.outcomes.len(), 1);
+    assert_eq!(after.outcomes[0].outcome, RecapOutcome::PlanFinished);
+    assert_eq!(after.outcomes[0].at_ms, dismissed);
+}
+
+#[test]
+fn the_recap_distinguishes_read_closed_and_discarded_work() {
+    let mut world = World::new();
+    let plan = world
+        .propose(vec![
+            branch("read", false, vec![step("look", StepKind::Read, &[])]),
+            branch("edit", false, vec![writes("api", None)]),
+        ])
+        .unwrap();
+    let project = world.core.plan(plan).unwrap().project.clone();
+    world.approve(plan);
+    world.finish("read-look", "done", None).unwrap();
+    world
+        .decide_branch(plan, "read", BranchDecision::Close)
+        .unwrap();
+    world
+        .decide_branch(plan, "edit", BranchDecision::Drop)
+        .unwrap();
+    let cancelled = world
+        .propose(vec![branch("other", false, vec![writes("api", None)])])
+        .unwrap();
+    world.cancel_proposal(cancelled);
+    let result = world.core.recap(&project, 0, vec![], 4);
+    assert_eq!(result.answers, 4);
+    assert_eq!(
+        result
+            .outcomes
+            .into_iter()
+            .map(|event| event.outcome)
+            .collect::<Vec<_>>(),
+        [
+            RecapOutcome::PlanDropped,
+            RecapOutcome::BranchDropped(BranchId("edit".into())),
+            RecapOutcome::PlanFinished,
+            RecapOutcome::BranchFinished(BranchId("read".into())),
+        ]
+    );
+}
+
+#[test]
+fn long_absences_count_what_did_not_fit_in_each_list() {
+    let mut world = World::new();
+    let project = world.core.project_state(Path::new(ROOT)).project;
+    for _ in 0..23 {
+        let id = world
+            .propose(vec![branch("api", false, vec![writes("edit", None)])])
+            .unwrap();
+        world.cancel_proposal(id);
+    }
+    let mut memory = vec![Fact::decided("Keep it", "today".into(), "yes")];
+    memory.extend((1..22).map(|index| Fact::found_out(&format!("Fact {index}"))));
+    let result = world.core.recap(&project, 0, memory, 103);
+    assert_eq!((result.outcomes.len(), result.more_outcomes), (20, 3));
+    assert_eq!(result.outcomes[0].plan, PlanId(23));
+    assert_eq!(result.outcomes[19].plan, PlanId(4));
+    assert_eq!((result.memory.len(), result.more_memory), (20, 2));
+    assert_eq!(
+        result.memory[0],
+        RecapMemory::Decision {
+            text: "Keep it".into(),
+            day: "today".into(),
+            words: "yes".into()
+        }
+    );
+    assert_eq!(
+        result.memory[19],
+        RecapMemory::Fact {
+            text: "Fact 19".into()
+        }
+    );
+    assert_eq!(result.answers, 103);
+    let json = serde_json::to_value(&result).unwrap();
+    assert!(json.get("tokens").is_none());
+    assert_eq!(serde_json::from_value::<Recap>(json).unwrap(), result);
+}
+
+#[test]
+fn the_oldest_wait_comes_first_and_a_newer_change_is_still_named() {
+    let (mut world, ready) = approved(false, vec![writes("api", None)]);
+    world.finish("pr-1-api", "Done", None).unwrap();
+    let plan = world.core.plan(ready).unwrap();
+    let since = plan.waiting()[0].since_ms.unwrap();
+    let project = plan.project.clone();
+    let next = |world: &mut World, id: &str| {
+        world.now_ms += 1_000;
+        let draft = branch(id, false, vec![writes("code", None)]);
+        world.propose(vec![draft]).unwrap()
+    };
+    let older = next(&mut world, "pr-2");
+    world.approve(older);
+    let running = next(&mut world, "pr-3");
+    world.approve(running);
+    let review = next(&mut world, "pr-4");
+    let check = |world: &World, change: &str| {
+        let recent = world.core.recent_work(&project).unwrap();
+        let expected = format!(
+            "Active: {ready} Orders · {change}1 branch to merge, {review} Orders · approve plan, \
+             {running} Orders · running (+1 more)"
+        );
+        assert_eq!(recent.lines().next(), Some(expected.as_str()));
+    };
+    check(&world, "");
+
+    world.now_ms += 1_000;
+    let changed = world.now_ms;
+    let original = branch("pr-1", false, vec![writes("api", None)]);
+    let extra = branch("extra", false, vec![writes("docs", None)]);
+    world.change(ready, vec![original, extra]);
+    let waiting = world.core.plan(ready).unwrap().waiting();
+    assert_eq!(waiting[0].since_ms, Some(since));
+    assert_eq!(waiting[1].since_ms, Some(changed));
+    check(&world, "review change · ");
 }
 
 #[test]
@@ -257,8 +459,9 @@ fn stopping_a_plan_does_not_erase_a_commit_that_is_in_head() {
         .core
         .decide_plan(
             DecidePlan {
+                about: agent_hub_client::Proposed::Plan,
                 id: plan,
-                decision: Decision::Cancel,
+                decision: Decision::Stop,
             },
             world.now_ms,
         )

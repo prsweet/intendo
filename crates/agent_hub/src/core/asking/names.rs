@@ -27,7 +27,7 @@ impl World {
     }
 
     fn labelled(&mut self) -> Vec<(String, BTreeMap<String, String>)> {
-        let effects = self.core.take_effects().into_iter();
+        let effects = self.core.take_effects(self.now_ms).into_iter();
         let labels = effects.filter_map(|effect| match effect {
             Effect::Label { address, labels } => Some((address, labels)),
             _ => None,
@@ -35,7 +35,7 @@ impl World {
         labels.collect()
     }
 
-    fn my_work(&mut self, address: &str) -> String {
+    pub(super) fn my_work(&self, address: &str) -> String {
         let now_ms = self.now_ms;
         let work = self.core.recall(&World::agent(address), now_ms);
         work.unwrap().join("\n")
@@ -50,7 +50,7 @@ fn team() -> World {
         .lead_project(&World::agent("t1"), &LeadProject::default(), world.now_ms)
         .unwrap();
     assert_eq!(asked, None);
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     world
 }
 

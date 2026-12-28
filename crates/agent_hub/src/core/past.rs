@@ -8,7 +8,7 @@
 use agent_hub_client::{BranchId, Comment, Decision, StepId};
 use serde::{Deserialize, Serialize};
 
-use super::records::SavedPlan;
+use super::records::{BranchRecord, SavedPlan};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Moment {
@@ -89,12 +89,19 @@ impl What {
             Decision::Approve { .. } => Self::Approved,
             Decision::AskForChanges { note } => Self::said(note),
             Decision::Cancel if is_change => Self::ChangeDiscarded,
-            Decision::Cancel => Self::Stopped,
+            Decision::Cancel | Decision::Stop => Self::Stopped,
         }
     }
 }
 
 impl SavedPlan {
+    pub(super) fn passed(&self, record: &BranchRecord) -> Option<(&str, &str)> {
+        match &self.past.get(record.passed_at?)?.what {
+            What::Passed { check, commit } => Some((check, commit)),
+            _ => None,
+        }
+    }
+
     pub(super) fn keep(
         &mut self,
         at_ms: u64,

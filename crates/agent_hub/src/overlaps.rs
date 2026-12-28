@@ -21,7 +21,7 @@ use anyhow::Result;
 use futures::StreamExt as _;
 use hc_client::HcClient;
 
-use crate::core::Worker;
+use crate::core::{Edits, Worker};
 use crate::{git, herdr};
 
 use authors::Authors;
@@ -54,11 +54,8 @@ impl Work {
     }
 }
 
-/// Looks for overlaps whenever it is sent who works where, and calls `report`
-/// with those of a project when they change.
-pub fn follow(
-    report: impl Fn(String, Vec<Overlap>) + Send + 'static,
-) -> Result<mpsc::Sender<Work>> {
+/// Reports changes in who edited what, even before two agents touch the same file.
+pub fn follow(report: impl Fn(String, Edits) + Send + 'static) -> Result<mpsc::Sender<Work>> {
     let (sender, received) = mpsc::channel::<Work>();
     std::thread::Builder::new()
         .name("overlaps".into())
@@ -79,10 +76,9 @@ pub fn follow(
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
                 let read_terminal = |address: &str| work.read_terminal(address);
-                for (project, overlaps) in
-                    tracker.look(&work.workers, &read_terminal, Instant::now())
+                for (project, edits) in tracker.look(&work.workers, &read_terminal, Instant::now())
                 {
-                    report(project, overlaps);
+                    report(project, edits);
                 }
             }
         })?;
@@ -98,17 +94,16 @@ struct Tracker {
     is_behind: bool,
     authors: HashMap<PathBuf, Authors>,
     history: History,
-    reported: HashMap<String, Vec<Overlap>>,
+    reported: HashMap<String, Edits>,
 }
 
 impl Tracker {
     fn has_to_look_again(&self) -> bool {
         self.is_behind
             || !self.reported.is_empty()
-            || self
-                .authors
-                .values()
-                .any(|authors| authors.working.len() > 1)
+            || self.seen.values().any(|seen| {
+                seen.workers.len() > 1 && seen.workers.iter().any(|worker| worker.is_working)
+            })
     }
 
     /// `read_terminal` returns what the terminal at an address shows.
@@ -117,7 +112,7 @@ impl Tracker {
         workers: &[Worker],
         read_terminal: &dyn Fn(&str) -> String,
         now: Instant,
-    ) -> Vec<(String, Vec<Overlap>)> {
+    ) -> Vec<(String, Edits)> {
         let mut projects = BTreeMap::<&str, BTreeMap<PathBuf, Vec<&Worker>>>::new();
         for worker in workers {
             // This list may be older than the removal of a folder that it names.
@@ -149,22 +144,22 @@ impl Tracker {
             .collect::<Vec<_>>();
         let mut changes = gone
             .into_iter()
-            .map(|project| (project, Vec::new()))
+            .map(|project| (project, Edits::default()))
             .collect::<Vec<_>>();
         self.look_at_all(projects.values().flatten(), now);
+        let empty = Edits::default();
         for (project, checkouts) in projects {
-            let overlaps = self.overlaps_in(&checkouts, read_terminal);
-            let reported = self.reported.get(project);
-            if reported.map_or(&[][..], Vec::as_slice) != overlaps {
-                changes.push((project.to_owned(), overlaps));
+            let edits = self.edits_in(&checkouts, read_terminal);
+            if self.reported.get(project).unwrap_or(&empty) != &edits {
+                changes.push((project.to_owned(), edits));
             }
         }
         self.history.forget_unused();
-        for (project, overlaps) in &changes {
-            if overlaps.is_empty() {
+        for (project, edits) in &changes {
+            if edits.is_empty() {
                 self.reported.remove(project);
             } else {
-                self.reported.insert(project.clone(), overlaps.clone());
+                self.reported.insert(project.clone(), edits.clone());
             }
         }
         changes
@@ -198,11 +193,12 @@ impl Tracker {
         }
     }
 
-    fn overlaps_in(
+    fn edits_in(
         &mut self,
         checkouts: &BTreeMap<PathBuf, Vec<&Worker>>,
         read_terminal: &dyn Fn(&str) -> String,
-    ) -> Vec<Overlap> {
+    ) -> Edits {
+        let mut edits = Edits::default();
         let mut overlaps = BTreeMap::<PathBuf, Vec<Party>>::new();
         let checkouts = checkouts
             .iter()
@@ -218,9 +214,7 @@ impl Tracker {
         for checkout in &checkouts {
             let authors = self.authors.entry(checkout.folder.into()).or_default();
             authors.observe(&checkout.seen.uncommitted, checkout.workers, read_terminal);
-            for (path, parties) in authors.shared(checkout.workers) {
-                overlaps.entry(path).or_default().extend(parties);
-            }
+            authors.report(checkout.workers, &mut edits, &mut overlaps);
         }
 
         for (index, left) in checkouts.iter().enumerate() {
@@ -237,14 +231,15 @@ impl Tracker {
                 }
             }
         }
-        overlaps
+        edits.overlaps = overlaps
             .into_iter()
             .map(|(path, mut agents)| {
                 agents.sort_by(|left, right| left.address.cmp(&right.address));
                 agents.dedup();
                 Overlap { path, agents }
             })
-            .collect()
+            .collect();
+        edits
     }
 }
 

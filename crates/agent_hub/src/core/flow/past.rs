@@ -90,6 +90,31 @@ fn the_words_of_the_user_and_what_was_checked_outlast_the_branch() {
 }
 
 #[test]
+fn after_a_restart_only_the_tree_that_was_tried_gets_credit_for_the_checks() {
+    for tree in ["tree", "different"] {
+        let (mut world, plan) = approved(false, vec![writes("api", Some("cargo test"))]);
+        world.finish("pr-1-api", "written", None).unwrap();
+        world.holds = |job| matches!(job, Job::Merge { .. });
+        world
+            .decide_branch(plan, "pr-1", BranchDecision::Merge)
+            .unwrap();
+        world.merges.push_back(Merge::Done(Some(MergeCommit {
+            commit: "merged".into(),
+            tree: tree.into(),
+        })));
+        world.replace_hub();
+        let past = world.past(plan);
+        let is_checked = tree == "tree";
+        let expected = What::Merged {
+            commit: Some("merged".into()),
+            is_checked,
+        };
+        assert_eq!(past.last(), Some(&(None, &expected)));
+        assert_eq!(past.contains(&(Some("api"), &passed("merged"))), is_checked);
+    }
+}
+
+#[test]
 fn a_merge_that_was_not_checked_does_not_claim_it() {
     let (mut world, plan) = approved(false, vec![writes("api", Some("cargo test"))]);
     world.finish("pr-1-api", "written", None).expect("finish");
@@ -119,6 +144,7 @@ fn only_the_user_is_quoted_as_the_user() {
     world.finish("pr-1-api", "written", None).expect("finish");
     let manager = Caller::Agent(world.address_of("pr-1"));
     let back = DecideStep {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         step: StepId("api".into()),

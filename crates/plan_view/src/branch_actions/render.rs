@@ -49,11 +49,12 @@ impl Render for BranchActions {
                 .child(note.clone())
                 .into_any_element(),
             Some(Asks::WhetherTo {
+                revision,
                 button,
                 decision,
                 question,
             }) => self
-                .render_question(*button, decision.clone(), question.clone(), cx)
+                .render_question(*revision, *button, decision.clone(), question.clone(), cx)
                 .into_any_element(),
             None if branch.branch.state.is_over() => match &branch.branch.state {
                 BranchState::Merged {
@@ -230,6 +231,7 @@ impl BranchActions {
 
     /// Merging and what can come between, or closing a branch that changed nothing.
     fn render_ways_to_end(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let revision = branch.branch.revision;
         let this = cx.entity();
         let place = branch.branch.place.as_ref();
         let is_checking = branch.branch.is_merging();
@@ -243,7 +245,11 @@ impl BranchActions {
                 "Close branch".to_owned(),
                 Decides::Close,
                 &self.sending,
-                move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(Decides::Close, cx)),
+                move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.ask_or_decide(revision, Decides::Close, cx)
+                    })
+                },
                 cx,
             )
             .into_any_element()
@@ -252,7 +258,9 @@ impl BranchActions {
         let merge = merge.map(|place| {
             let label = format!("Merge into {}", place.into);
             let merge = move |_: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.ask_or_decide(Decides::Merge, cx))
+                this.update(cx, |this, cx| {
+                    this.ask_or_decide(revision, Decides::Merge, cx)
+                })
             };
             // The button to finish that is the strong one then.
             if self.unfinished(cx).is_nothing() {
@@ -269,7 +277,7 @@ impl BranchActions {
             let button = Decides::StopMerge;
             let stop = decides("stop-merge", "Stop", button, &self.sending, move |_, cx| {
                 let decision = BranchDecision::StopMerge;
-                this.update(cx, |this, cx| this.decide(button, decision, cx))
+                this.update(cx, |this, cx| this.decide(revision, button, decision, cx))
             });
             let stop = stop
                 .style(ButtonStyle::Outlined)
@@ -278,10 +286,10 @@ impl BranchActions {
                 .gap_1()
                 .flex_wrap()
                 .child(findable("stop-merge", stop))
-                .child(self.render_merge_unchecked("Merge without waiting", cx))
+                .child(self.render_merge_unchecked(revision, "Merge without waiting", cx))
                 .into_any_element()
         });
-        let sort_out = is_refused.then(|| self.render_ways_out(cx).into_any_element());
+        let sort_out = is_refused.then(|| self.render_ways_out(revision, cx).into_any_element());
         let close = close.map(|button| findable("close-branch", button).into_any_element());
         let merge = merge.map(|button| findable("merge-branch", button).into_any_element());
         let ways = [close, merge, checking, sort_out];
@@ -289,6 +297,7 @@ impl BranchActions {
     }
 
     fn render_buttons(&self, branch: &TreeBranch, cx: &mut Context<Self>) -> impl IntoElement {
+        let revision = branch.branch.revision;
         let this = cx.entity();
         let place = branch.branch.place.as_ref();
         let is_refused = is_refused(&branch.branch);
@@ -298,12 +307,13 @@ impl BranchActions {
         let can_merge = is_ready && !is_to_read;
         let can_send_back = is_ready || branch.standing == Standing::Failed;
         let has_begun = branch.branch.state != BranchState::Waiting;
-        let button = |id, label: SharedString, button, does: fn(&mut Self, &mut Context<Self>)| {
-            let this = this.clone();
-            decides(id, label, button, &self.sending, move |_, cx| {
-                this.update(cx, does)
-            })
-        };
+        let button =
+            |id, label: SharedString, button, does: fn(&mut Self, u64, &mut Context<Self>)| {
+                let this = this.clone();
+                decides(id, label, button, &self.sending, move |_, cx| {
+                    this.update(cx, |this, cx| does(this, revision, cx))
+                })
+            };
         let work = place.filter(|_| has_begun && !is_to_read);
         let review = work.map(|place| review_button(changes_in(place), cx));
         let files = work.map(|place| {
@@ -318,9 +328,12 @@ impl BranchActions {
         });
         let tries = place.filter(|_| has_begun).map(|_| self.render_tries(cx));
         let push = place.filter(|_| can_merge).map(|place| {
-            let push = button("push-branch", "Push".into(), Decides::Push, |this, cx| {
-                this.decide(Decides::Push, BranchDecision::Push, cx)
-            });
+            let push = button(
+                "push-branch",
+                "Push".into(),
+                Decides::Push,
+                |this, revision, cx| this.decide(revision, Decides::Push, BranchDecision::Push, cx),
+            );
             push.tooltip(Tooltip::text(match (&place.pushed, &branch.branch.from) {
                 (Some(_), _) => "Pushes what is new since the last time",
                 (None, agent_hub_client::Base::PullRequest(_)) => {
@@ -334,14 +347,16 @@ impl BranchActions {
             Button::new("send-branch-back", "Send back")
                 .tab_index(0_isize)
                 .disabled(is_sending)
-                .on_click(cx.listener(|this, _, window, cx| this.ask_for_note("", window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.ask_for_note(revision, "", window, cx)
+                }))
         });
         let discard = (!is_to_read).then(|| {
             let discard = button(
                 "discard-branch",
                 "Discard branch".into(),
                 Decides::Discard,
-                |this, cx| this.ask_or_decide(Decides::Discard, cx),
+                |this, revision, cx| this.ask_or_decide(revision, Decides::Discard, cx),
             );
             // Apart from the others, as it throws work away.
             findable("discard-branch", discard.color(Color::Muted)).ml_auto()
@@ -465,6 +480,7 @@ impl BranchActions {
 
     fn render_question(
         &self,
+        revision: u64,
         button: Decides,
         decision: BranchDecision,
         question: SharedString,
@@ -477,7 +493,9 @@ impl BranchActions {
         };
         let this = cx.entity();
         let confirm = decides("confirm", label, button, &self.sending, move |_, cx| {
-            this.update(cx, |this, cx| this.decide(button, decision.clone(), cx))
+            this.update(cx, |this, cx| {
+                this.decide(revision, button, decision.clone(), cx)
+            })
         });
         v_flex()
             .gap_1p5()
@@ -525,7 +543,7 @@ impl BranchActions {
     }
 
     /// What can be done when nothing was merged. Agents get to know why by themselves.
-    fn render_ways_out(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_ways_out(&self, revision: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (send_back, again) = (cx.entity(), cx.entity());
         let send_back = primary(
             "send-refusal-back",
@@ -534,7 +552,7 @@ impl BranchActions {
             &self.sending,
             move |window, cx| {
                 let note = "Sort out what kept it from being merged.";
-                send_back.update(cx, |this, cx| this.ask_for_note(note, window, cx))
+                send_back.update(cx, |this, cx| this.ask_for_note(revision, note, window, cx))
             },
             cx,
         );
@@ -544,7 +562,7 @@ impl BranchActions {
             "Try again",
             button,
             &self.sending,
-            move |_, cx| again.update(cx, |this, cx| this.ask_or_decide(button, cx)),
+            move |_, cx| again.update(cx, |this, cx| this.ask_or_decide(revision, button, cx)),
         );
         // Nothing but a check can be left out.
         let has_printed = !self.printed.read(cx).source().is_empty();
@@ -554,12 +572,13 @@ impl BranchActions {
             .child(findable("send-refusal-back", send_back))
             .child(findable("merge-branch", again))
             .when(has_printed, |this| {
-                this.child(self.render_merge_unchecked("Merge anyway", cx))
+                this.child(self.render_merge_unchecked(revision, "Merge anyway", cx))
             })
     }
 
     fn render_merge_unchecked(
         &self,
+        revision: u64,
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -570,7 +589,7 @@ impl BranchActions {
             label,
             button,
             &self.sending,
-            move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(button, cx)),
+            move |_, cx| this.update(cx, |this, cx| this.ask_or_decide(revision, button, cx)),
         );
         findable("merge-unchecked", merge)
     }

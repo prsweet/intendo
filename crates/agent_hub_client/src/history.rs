@@ -7,6 +7,7 @@ use crate::{BranchId, PlanId, StepId};
 #[serde(untagged, deny_unknown_fields)]
 pub enum History {
     Line { file: String, line: usize },
+    File { file: String },
     Search { query: String },
     Detail { id: String },
     Recent {},
@@ -67,6 +68,8 @@ mod tests {
             json!({}),
             json!({"query":"colour"}),
             json!({"id":"1/ui/icon"}),
+            json!({"id":"answer-14"}),
+            json!({"file":"main.rs"}),
             json!({"file":"main.rs", "line":1}),
         ] {
             let request: History = serde_json::from_value(arguments.clone()).unwrap();
@@ -74,7 +77,7 @@ mod tests {
         }
         for arguments in [
             json!({"line":1}),
-            json!({"file":"main.rs"}),
+            json!({"file":"main.rs", "query":"colour"}),
             json!({"file":"main.rs", "line":1, "query":"colour"}),
             json!({"id":"1/ui/icon", "project":"elsewhere"}),
             json!({"text":"colour"}),

@@ -362,6 +362,7 @@ mod tests {
         assert_eq!(news(&plan), refused);
 
         plan.change = Some(PlanChange {
+            number: 1,
             by: plan.by.clone(),
             why: "One more".into(),
             branches: vec![],

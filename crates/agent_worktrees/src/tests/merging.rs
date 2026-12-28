@@ -1,6 +1,118 @@
 use super::*;
 
 #[cfg(unix)]
+fn after_merge(root: &Path, command: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = ".git/hooks/post-merge";
+    write(root, path, &format!("#!/bin/sh\nset -e\n{command}\n"));
+    fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_later_commit_does_not_get_credit_for_the_merge() {
+    let project = Project::new();
+    let root = project.root();
+    let branch = project.branch_with("pr-1", "new.txt", "new");
+    after_merge(
+        root,
+        "echo later > later.txt\ngit add later.txt\ngit commit -m Later",
+    );
+    let result = project.merge(&branch).unwrap();
+    assert_eq!(titles(root, "main"), ["Later", "Merge it", "First"]);
+    assert_eq!(
+        result,
+        Merged::Done(Some(MergeCommit {
+            commit: git(root, &["rev-parse", "HEAD^"]),
+            tree: git(root, &["rev-parse", "HEAD^^{tree}"]),
+        }))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_parents_identify_a_merge_even_when_a_hook_changes_its_files() {
+    let project = Project::new();
+    let root = project.root();
+    let branch = project.branch_with("pr-1", "new.txt", "new");
+    let before = head(root);
+    let work = head(&branch.folder);
+    // Git can still have MERGE_HEAD during post-merge, so commit --amend would refuse.
+    after_merge(
+        root,
+        r#"echo changed > new.txt
+git add new.txt
+original=$(git rev-parse HEAD)
+tree=$(git write-tree)
+changed=$(git commit-tree "$tree" -p "$original^1" -p "$original^2" -m 'Merge it')
+git update-ref HEAD "$changed" "$original""#,
+    );
+    let result = project.merge(&branch).unwrap();
+    assert_eq!(git(root, &["show", "HEAD:new.txt"]), "changed");
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%P"]),
+        format!("{before} {work}")
+    );
+    assert!(project.is_clean());
+    assert_eq!(
+        result,
+        Merged::Done(Some(MergeCommit {
+            commit: head(root),
+            tree: git(root, &["rev-parse", "HEAD^{tree}"]),
+        }))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_left_by_a_post_merge_hook_stays_outside_the_reported_tree() {
+    let project = Project::new();
+    let root = project.root();
+    let branch = project.branch_with("pr-1", "new.txt", "new");
+    after_merge(root, "echo changed > new.txt");
+    let result = project.merge(&branch).unwrap();
+    assert_eq!(read(root, "new.txt"), "changed\n");
+    assert_eq!(git(root, &["show", ":new.txt"]), "new");
+    assert_eq!(git(root, &["show", "HEAD:new.txt"]), "new");
+    assert_eq!(
+        result,
+        Merged::Done(Some(MergeCommit {
+            commit: head(root),
+            tree: git(&branch.folder, &["rev-parse", "HEAD^{tree}"]),
+        }))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_destination_that_took_the_work_another_way_has_nothing_left_to_merge() {
+    let project = Project::new();
+    let root = project.root();
+    let branch = project.branch_with("pr-1", "new.txt", "new");
+    after_merge(root, "git update-ref HEAD HEAD^2");
+    assert_eq!(project.merge(&branch).unwrap(), Merged::Done(None));
+    assert_eq!(head(root), head(&branch.folder));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_taken_back_at_once_is_reported_and_the_branch_stays() {
+    let project = Project::new();
+    let root = project.root();
+    let branch = project.branch_with("pr-1", "new.txt", "new");
+    let before = head(root);
+    after_merge(root, "git update-ref HEAD HEAD^1");
+    let error = refusal(project.merge(&branch));
+    assert!(
+        error.contains("`main` does not have it any more"),
+        "{error}"
+    );
+    assert_eq!(head(root), before);
+    assert_eq!(read(&branch.folder, "new.txt"), "new");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_merge_of_the_same_branch_that_is_under_way_is_waited_for() {
     use std::os::unix::fs::PermissionsExt as _;

@@ -11,7 +11,7 @@ use crate::builds::Builds;
 use crate::git::{Git, Joined, listed};
 use crate::remove::{self, delete_leftovers};
 use crate::turns::Turns;
-use crate::{StepPlace, include, work};
+use crate::{BranchOwner, StepPlace, include, work};
 
 const LONGEST_NAME: usize = 40;
 /// Among the folders of the branches. None of those begins with a dot.
@@ -20,7 +20,7 @@ pub const ASIDE: &str = ".builds";
 pub async fn start_branch(
     root: &Path,
     worktrees: &Path,
-    id: &str,
+    owner: &BranchOwner,
     from: &Base,
     builds_on: &[BranchPlace],
     turns: &Turns,
@@ -34,68 +34,137 @@ pub async fn start_branch(
         let turn = ONE_BY_ONE.lock().await;
         let worktrees = ready_for_folders(worktrees).await?;
         let settings = turns.with_settings().await;
-        let (name, existing) = branch_name(&git, &worktrees, id).await?;
+        if let Some(place) = owned_branch(&git, &worktrees, owner).await? {
+            drop(settings);
+            include::copy(root, &place.folder).await?;
+            return Ok(place);
+        }
+        let name = branch_name(&git, &worktrees, &owner.branch.0).await?;
         let folder = worktrees.join(&name).join("branch");
         let git_branch = format!("intendo/{name}");
-        let (started_from, into) = if let Some(place) = existing {
+        // During the fetch another start may take the name or finish this very branch.
+        if builds_on.is_empty() && matches!(from, Base::PullRequest(_)) && fetched.is_none() {
             drop(settings);
-            place
-        } else {
-            // During the fetch another start may take the name or finish this very branch.
-            if builds_on.is_empty() && matches!(from, Base::PullRequest(_)) && fetched.is_none() {
-                drop(settings);
-                drop(turn);
-                drop(project);
-                fetched = Some(start_of(&git, from, builds_on).await?);
-                continue;
-            }
-            let (start, into) = match fetched {
-                Some(place) => place,
-                None => start_of(&git, from, builds_on).await?,
-            };
-            let start_setting = format!("branch.{git_branch}.intendoStart");
-            let into_setting = format!("branch.{git_branch}.intendoInto");
-            git.run(["config", &start_setting, &start]).await?;
-            git.run(["config", &into_setting, &into]).await?;
-            git.run(["branch", "--no-track", &git_branch, &start])
-                .await?;
-            drop(settings);
-            let aside = worktrees.join(ASIDE).join(&name);
-            make_folder(root, root, aside, &folder, CheckOut::Branch(&git_branch)).await?;
-            (start, into)
+            drop(turn);
+            drop(project);
+            fetched = Some(start_of(&git, from, builds_on).await?);
+            continue;
+        }
+        let (start, into) = match fetched {
+            Some(place) => place,
+            None => start_of(&git, from, builds_on).await?,
         };
+        let start_setting = format!("branch.{git_branch}.intendoStart");
+        let into_setting = format!("branch.{git_branch}.intendoInto");
+        git.run(["config", &start_setting, &start]).await?;
+        git.run(["config", &into_setting, &into]).await?;
+        let owner_setting = format!("branch.{git_branch}.intendoOwner");
+        git.run(["config", &owner_setting, &owner.value()]).await?;
+        git.run(["branch", "--no-track", &git_branch, &start])
+            .await?;
+        drop(settings);
+        let aside = worktrees.join(ASIDE).join(&name);
+        make_folder(root, root, aside, &folder, CheckOut::Branch(&git_branch)).await?;
         include::copy(root, &folder).await?;
         return Ok(BranchPlace {
             folder,
             git_branch,
-            started_from,
+            started_from: start,
             into,
             pushed: None,
         });
     }
 }
 
-async fn branch_name(
+impl BranchOwner {
+    fn value(&self) -> String {
+        format!("{}/{}", self.plan, self.branch)
+    }
+}
+
+pub(super) async fn owned_branch(
     git: &Git<'_>,
     worktrees: &Path,
-    id: &str,
-) -> Result<(String, Option<(String, String)>)> {
-    for name in names_like(id) {
-        let around = worktrees.join(&name);
+    owner: &BranchOwner,
+) -> Result<Option<BranchPlace>> {
+    // An earlier name may have become free since the first start.
+    let output = git
+        .output([
+            "config",
+            "--local",
+            "-z",
+            "--get-regexp",
+            r"^branch\.intendo/[a-z0-9-]+\.intendoowner$",
+        ])
+        .await?;
+    match output.status.code() {
+        Some(1) => return Ok(None),
+        Some(0) => {}
+        _ => bail!(crate::git::complaint(&output)),
+    }
+    let wanted = owner.value();
+    let settings = String::from_utf8_lossy(&output.stdout);
+    for setting in settings.split_terminator('\0') {
+        let Some((key, value)) = setting.split_once('\n') else {
+            continue;
+        };
+        if value != wanted {
+            continue;
+        }
+        let name = key
+            .strip_prefix("branch.intendo/")
+            .and_then(|key| key.strip_suffix(".intendoowner"))
+            .context("reading the name of a branch folder")?;
         let git_branch = format!("intendo/{name}");
-        if around.join("branch").exists() {
-            // The project may be on another git branch when this is called again.
-            let start = git
-                .setting(&format!("branch.{git_branch}.intendoStart"))
-                .await?;
-            let into = git
-                .setting(&format!("branch.{git_branch}.intendoInto"))
-                .await?;
-            if let Some(place) = start.zip(into) {
-                return Ok((name, Some(place)));
-            }
-        } else if !around.exists() && !is_taken(git, &git_branch).await? {
-            return Ok((name, None));
+        let folder = worktrees.join(name).join("branch");
+        if !folder.try_exists()? {
+            forget_owner(git, &git_branch).await?;
+            continue;
+        }
+        anyhow::ensure!(
+            git.worktrees()
+                .await?
+                .iter()
+                .skip(1)
+                .any(|tree| tree.folder == folder && tree.git_branch.as_ref() == Some(&git_branch)),
+            "{} no longer has the expected git branch",
+            folder.display()
+        );
+        let started_from = git
+            .setting(&format!("branch.{git_branch}.intendoStart"))
+            .await?
+            .context("reading where the branch started")?;
+        let into = git
+            .setting(&format!("branch.{git_branch}.intendoInto"))
+            .await?
+            .context("reading where the branch goes")?;
+        return Ok(Some(BranchPlace {
+            folder,
+            git_branch,
+            started_from,
+            into,
+            pushed: None,
+        }));
+    }
+    Ok(None)
+}
+
+pub(super) async fn forget_owner(git: &Git<'_>, git_branch: &str) -> Result<()> {
+    for setting in ["intendoStart", "intendoInto", "intendoOwner"] {
+        let key = format!("branch.{git_branch}.{setting}");
+        if git.is_so(["config", "--local", "--get", &key]).await? {
+            git.run(["config", "--local", "--unset-all", &key]).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn branch_name(git: &Git<'_>, worktrees: &Path, id: &str) -> Result<String> {
+    for name in names_like(id) {
+        if !worktrees.join(&name).try_exists()?
+            && !is_taken(git, &format!("intendo/{name}")).await?
+        {
+            return Ok(name);
         }
     }
     bail!("there is no free name for `{id}`")

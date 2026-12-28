@@ -471,6 +471,7 @@ pub(crate) fn plan(branches: Vec<BranchDraft>) -> Plan {
 
 pub(crate) fn change(branches: Vec<BranchDraft>) -> PlanChange {
     PlanChange {
+        number: 1,
         by: Party {
             address: Some("t1".into()),
             name: "manager".into(),

@@ -145,7 +145,11 @@ pub(super) fn definition(tool: Tool, audience: Audience) -> Definition {
              ask you to.",
         ),
         Tool::History => takes::<input::History>(
-            "Project history. Give file and line, query, id, or nothing for recent work.",
+            "Project history. Give file with or without line, query, id, or nothing for recent work.",
+        ),
+        Tool::OpenPoints => takes::<super::points::Points>(
+            "Project questions across chats. Skip tasks, plans and facts. {} lists. \
+             Give add with optional for or close with result.",
         ),
         Tool::ListAgents => takes::<input::ListAgents>(
             "Who works in this project and what they are doing, which agents and teams are saved, \

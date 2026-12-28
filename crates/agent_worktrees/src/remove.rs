@@ -9,11 +9,30 @@ use agent_hub_client::BranchPlace;
 use anyhow::{Context as _, Result, bail};
 
 use crate::git::{Git, Joined, reference};
-use crate::{StepPlace, copies, trial, work};
+use crate::{Abandoned, StepPlace, copies, start, trial, work};
 
 /// Where a removed folder waits until it is deleted, which can take long: builds have
 /// many files. Among the folders of the branches. None of those begins with a dot.
 const REMOVED: &str = ".removed";
+
+/// A process can still report its folder after move_aside. The parent of
+/// .removed is configurable, and an unrelated project can itself be called .removed.
+pub fn is_being_removed(directory: &Path) -> bool {
+    directory.ancestors().any(|folder| {
+        if !folder
+            .parent()
+            .is_some_and(|parent| parent.ends_with(REMOVED))
+        {
+            return false;
+        }
+        let Some(name) = folder.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        name.split_once('-').is_some_and(|(process, number)| {
+            process.parse::<u32>().is_ok() && number.parse::<u64>().is_ok()
+        })
+    })
+}
 
 pub async fn remove_step(root: &Path, branch: &BranchPlace, step: &StepPlace) -> Result<()> {
     let git = Git::with_our_rules(root);
@@ -80,6 +99,7 @@ pub async fn remove_branch(root: &Path, branch: &BranchPlace) -> Result<()> {
     } else {
         remove_git_branch(&git, &branch.git_branch, &branch.into).await?;
     }
+    start::forget_owner(&git, &branch.git_branch).await?;
     remove_if_empty(branch.folder.parent()).await
 }
 
@@ -115,6 +135,56 @@ pub async fn keep_aside(git: &Git<'_>, folder: &Path, git_branch: &str) -> Resul
     keep(git, folder, &left).await?;
     // It is all kept, so the folder can be left as committed.
     work::discard_uncommitted(folder).await
+}
+
+pub async fn remove_abandoned(root: &Path, worktrees: &Path, abandoned: &Abandoned) -> Result<()> {
+    let git = Git::with_our_rules(root);
+    match abandoned {
+        Abandoned::Branch(owner) => {
+            let worktrees = start::ready_for_folders(worktrees).await?;
+            if let Some(branch) = start::owned_branch(&git, &worktrees, owner).await?
+                && remove_if_saved(root, &branch.folder).await?
+            {
+                start::forget_owner(&git, &branch.git_branch).await?;
+                remove_if_empty(branch.folder.parent()).await?;
+            }
+        }
+        Abandoned::Steps { branch, saved } => {
+            let around = branch
+                .folder
+                .parent()
+                .context("the branch has no parent folder")?;
+            for tree in git.worktrees().await?.iter().skip(1) {
+                let folder = &tree.folder;
+                if folder.parent() != Some(around)
+                    || folder == &branch.folder
+                    || saved.contains(folder)
+                {
+                    continue;
+                }
+                if let Some(name) = &tree.git_branch {
+                    if !name.starts_with(&format!("{}-", branch.git_branch))
+                        || git
+                            .setting(&format!("branch.{name}.intendoStep"))
+                            .await?
+                            .is_none()
+                    {
+                        continue;
+                    }
+                } else if !copies::is_copy(folder) {
+                    continue;
+                }
+                remove_if_saved(root, folder).await?;
+            }
+        }
+        Abandoned::TryOut { folder_name, step } => {
+            let worktrees = start::ready_for_folders(worktrees).await?;
+            let folder = worktrees.join(folder_name).join(copies::name_of(step));
+            remove_if_saved(root, &folder).await?;
+            remove_if_empty(folder.parent()).await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn remove_if_saved(root: &Path, folder: &Path) -> Result<bool> {

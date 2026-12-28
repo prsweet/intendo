@@ -8,7 +8,38 @@ use super::*;
 const STATED: &str = "The user writes to you in Intendo:";
 
 fn managed() -> (World, PlanId, String, Seat) {
-    let (world, plan) = super::sentences::approved(true, vec![]);
+    with_branch_manager(with_tell_user())
+}
+
+/// The manager's CLI does not hand over what is said.
+fn with_tell_user() -> World {
+    let mut world = World::with_manager_window();
+    let project = Project::of(Path::new(ROOT));
+    let files = world.core.files.get_mut(project.id()).expect("files");
+    let lead = files
+        .agents
+        .iter_mut()
+        .find(|agent| agent.name == "lead")
+        .expect("lead");
+    lead.program = agent_files::Program::Cli {
+        id: "opencode".into(),
+        model: None,
+        effort: None,
+    };
+    world.core.clis.push(InstalledCli {
+        id: "opencode".into(),
+        name: "OpenCode".into(),
+        roles: Role::ALL.to_vec(),
+        ..InstalledCli::default()
+    });
+    world
+}
+
+pub(super) fn with_branch_manager(mut world: World) -> (World, PlanId, String, Seat) {
+    let plan = world
+        .propose(vec![branch("pr-1", true, vec![])])
+        .expect("propose");
+    world.approve(plan);
     let seat = Seat::BranchManager {
         plan,
         branch: BranchId("pr-1".into()),
@@ -18,7 +49,7 @@ fn managed() -> (World, PlanId, String, Seat) {
 }
 
 fn led() -> World {
-    let mut world = World::new();
+    let mut world = World::with_manager_window();
     lead(&mut world, USER_AGENT);
     world
 }
@@ -52,8 +83,8 @@ fn lead(world: &mut World, address: &str) {
 }
 
 impl World {
-    fn write(&mut self, with: &Seat, text: &str) -> Result<ChatMessage> {
-        let id = format!("{text} at {}", self.now_ms);
+    pub(super) fn write(&mut self, with: &Seat, text: &str) -> Result<ChatMessage> {
+        let id = format!("write-{}", self.core.last_message + 1);
         self.write_as(with, text, &id)
     }
 
@@ -76,23 +107,23 @@ impl World {
     }
 
     /// Does what is asked now, and lets no time pass in which somebody could be reminded.
-    fn carry_out_now(&mut self) {
-        for effect in self.core.take_effects() {
+    pub(super) fn carry_out_now(&mut self) {
+        for effect in self.core.take_effects(self.now_ms) {
             self.carry_out(effect);
         }
     }
 
-    fn is_at_work(&mut self, address: &str) {
+    pub(super) fn is_at_work(&mut self, address: &str) {
         self.core.terminal_updated(address, self.now_ms, |it| {
             it.status = Some("working".into())
         });
     }
 
-    fn chat(&mut self, with: &Seat) -> Vec<(String, Option<MessageState>)> {
+    pub(super) fn chat(&mut self, with: &Seat) -> Vec<(String, Option<MessageState>)> {
         let state = self.core.project_state(Path::new(&self.root));
         let chat = state.chat_with(with).map(|it| {
             let state = match it.from {
-                Speaker::User { state } => Some(state),
+                Speaker::User { state, .. } => Some(state),
                 Speaker::Manager { .. } => None,
             };
             (it.text.clone(), state)
@@ -100,16 +131,16 @@ impl World {
         chat.collect()
     }
 
-    fn times_typed(&self, address: &str, text: &str) -> usize {
+    pub(super) fn times_typed(&self, address: &str, text: &str) -> usize {
         self.typed_to(address).matches(text).count()
     }
 }
 
-fn user(text: &str, state: MessageState) -> (String, Option<MessageState>) {
+pub(super) fn user(text: &str, state: MessageState) -> (String, Option<MessageState>) {
     (text.into(), Some(state))
 }
 
-fn manager(text: &str) -> (String, Option<MessageState>) {
+pub(super) fn manager(text: &str) -> (String, Option<MessageState>) {
     (text.into(), None)
 }
 
@@ -236,6 +267,7 @@ fn what_a_manager_changes_in_its_branch_is_an_answer_too() {
     world.write(&branch, "It is too slow").expect("write");
     world.carry_out_now();
     let back = DecideStep {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         step: StepId("api".into()),
@@ -279,7 +311,7 @@ fn a_message_that_may_have_arrived_is_not_typed_again_but_named_with_the_next() 
     for lost in [Sent::Unknown, Sent::Refused("cannot type".into())] {
         let (mut world, _, lead, branch) = managed();
         world.write(&branch, "Use Postgres").expect("write");
-        world.core.take_effects();
+        world.core.take_effects(world.now_ms);
         world.core.sent(&lead, lost, world.now_ms);
         world.settle();
         world.replace_hub();
@@ -334,7 +366,7 @@ fn a_hub_that_ends_while_it_types_leaves_it_uncertain() {
     let (mut world, _, lead, branch) = managed();
     world.write(&branch, "Use Postgres").expect("write");
     let is_typed = |effect: &Effect| matches!(effect, Effect::Send { .. });
-    assert!(world.core.take_effects().iter().any(is_typed));
+    assert!(world.core.take_effects(world.now_ms).iter().any(is_typed));
     world.replace_hub();
     let uncertain = user("Use Postgres", MessageState::Uncertain);
     assert_eq!(world.chat(&branch), [uncertain]);
@@ -354,7 +386,7 @@ fn an_idle_chat_reports_a_model_limit_even_without_a_message_to_send() {
             record.status = Some("working".into());
         });
     world.ends_its_turn(USER_AGENT);
-    let effects = world.core.take_effects();
+    let effects = world.core.take_effects(world.now_ms);
     assert!(
         effects
             .iter()
@@ -377,7 +409,7 @@ fn a_model_limit_keeps_the_message_waiting_without_asking_a_question() {
     let (mut world, _, lead, branch) = managed();
     let before = world.need_of("pr-1");
     world.write(&branch, "Use Postgres").unwrap();
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     world.core.sent(&lead, Sent::ModelLimit, world.now_ms);
     assert_eq!(world.need_of("pr-1"), Some(Need::ModelLimit));
     assert_eq!(
@@ -394,7 +426,7 @@ fn what_could_not_be_typed_yet_is_typed_later() {
     for not_yet in [Sent::NotNow, Sent::Question] {
         let (mut world, _, lead, branch) = managed();
         world.write(&branch, "Use Postgres").expect("write");
-        world.core.take_effects();
+        world.core.take_effects(world.now_ms);
         world.core.sent(&lead, not_yet, world.now_ms);
         let waiting = user("Use Postgres", MessageState::Waiting);
         assert_eq!(world.chat(&branch), [waiting]);
@@ -410,7 +442,7 @@ fn what_becomes_known_late_changes_nothing_for_whoever_has_it_now() {
         let with = Seat::ProjectManager;
         world.write(&with, "Which ones?").expect("write");
         // It is on its way to the first one when the second takes over.
-        world.core.take_effects();
+        world.core.take_effects(world.now_ms);
         lead(&mut world, "second");
         world.carry_out_now();
         world.says("second", "Login.").expect("answer");
@@ -445,7 +477,7 @@ fn whoever_gets_the_address_of_a_manager_later_is_somebody_else() {
 #[test]
 fn a_word_in_between_is_not_the_answer_while_something_is_tried_out() {
     use super::trying::{RUNNER, claim, try_out, with_manager};
-    let (mut world, caller) = with_manager(World::new());
+    let (mut world, caller) = with_manager(with_tell_user());
     let Caller::Agent(address) = caller.clone() else {
         panic!("a manager is an agent")
     };
@@ -463,6 +495,10 @@ fn a_word_in_between_is_not_the_answer_while_something_is_tried_out() {
         .finish(RUNNER, "It does not", Some(Verdict::NeedsChanges))
         .expect("finish");
     assert_eq!(world.times_typed(&address, "no answer yet"), 1);
+    assert_eq!(
+        world.chat(&with)[0],
+        user("It adds nothing", MessageState::NoAnswer)
+    );
     world.says(&address, "You are right.").expect("answer");
     // The user had been told already that nothing came.
     assert_eq!(world.chat(&with).len(), 3);
@@ -492,6 +528,18 @@ fn a_manager_that_has_left_is_called_back_for_a_message() {
     let next = world.address_of("pr-1");
     assert_ne!(next, lead);
     assert_eq!(world.times_typed(&next, "Is it fast?"), 1);
+
+    // This one leaves without an answer.
+    world.write(&branch, "And on a phone?").expect("write");
+    world.carry_out_now();
+    assert_eq!(world.times_typed(&next, "And on a phone?"), 1);
+    world
+        .core
+        .terminal_ended(&next, End::Finished, world.now_ms);
+    world.settle();
+    let last = world.address_of("pr-1");
+    assert_ne!(last, next);
+    assert_eq!(world.times_typed(&last, "And on a phone?"), 1);
 }
 
 #[test]
@@ -559,6 +607,30 @@ fn a_branch_is_not_handed_in_over_what_the_user_just_wrote() {
 }
 
 #[test]
+fn a_command_that_waits_hides_nothing_from_a_branch_that_is_handed_in() {
+    let (mut world, _, lead, branch) = managed();
+    let change = ChangeBranch {
+        why: String::new(),
+        steps: vec![writes("api", None)],
+    };
+    world
+        .core
+        .change_branch(&Caller::Agent(lead.clone()), change, world.now_ms)
+        .expect("plan");
+    world.settle();
+    world.finish("pr-1-api", "Done", None).expect("finish");
+    world.is_at_work(&lead);
+    world.write(&branch, "/compact").expect("write");
+    world.write(&branch, "Only for admins").expect("write");
+    assert_refused(world.finish("pr-1", "It works", None), "Only for admins");
+    let chat = [
+        user("/compact", MessageState::Waiting),
+        user("Only for admins", MessageState::Given),
+    ];
+    assert_eq!(world.chat(&branch), chat);
+}
+
+#[test]
 fn a_message_that_is_sent_again_is_there_once() {
     let (mut world, _, lead, branch) = managed();
     let first = world.write_as(&branch, "Hello", "a").expect("write");
@@ -573,7 +645,11 @@ fn a_message_that_is_sent_again_is_there_once() {
 
 #[test]
 fn it_is_between_the_user_and_a_manager() {
-    let (mut world, plan) = super::sentences::approved(false, vec![writes("api", None)]);
+    let mut world = World::with_manager_window();
+    let plan = world
+        .propose(vec![branch("pr-1", false, vec![writes("api", None)])])
+        .expect("propose");
+    world.approve(plan);
     let writer = world.address_of("pr-1-api");
     assert_refused(world.says(&writer, "Hello"), "is not for an employee");
     assert_refused(world.says(USER_AGENT, "Hello"), "outside of a plan");
@@ -587,7 +663,7 @@ fn it_is_between_the_user_and_a_manager() {
 
 #[test]
 fn a_long_chat_keeps_its_end_and_what_still_waits() {
-    let mut world = World::new();
+    let mut world = World::with_manager_window();
     let with = Seat::ProjectManager;
     world.write(&with, "Nobody leads yet").expect("write");
     lead(&mut world, USER_AGENT);

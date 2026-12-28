@@ -32,6 +32,12 @@ impl Core {
         let before = saved.clone();
         let result = change(self, &mut saved);
         if saved != before {
+            for branch in &mut saved.plan.branches {
+                if before.plan.branch(&branch.id) != Some(&*branch) {
+                    saved.last_revision += 1;
+                    branch.revision = saved.last_revision;
+                }
+            }
             self.changed_plans.insert(id);
             self.has_changed = true;
         }

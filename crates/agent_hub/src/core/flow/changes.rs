@@ -1,6 +1,187 @@
 //! What the user and the agents change while it runs.
 
+use agent_hub_client::Proposed;
+
 use super::*;
+
+fn proposal() -> Vec<BranchDraft> {
+    vec![branch("pr-1", false, vec![writes("api", None)])]
+}
+
+fn stale(world: &mut World, click: DecidePlan) {
+    let before = world.core.plan(click.id).unwrap().clone();
+    assert_refused(world.core.agents_to_save(&click), STALE);
+    assert_refused(world.core.decide_plan(click, world.now_ms), STALE);
+    assert_eq!(world.core.plan(before.id).unwrap(), &before);
+}
+
+#[test]
+fn two_windows_can_decide_only_once_about_each_proposal() {
+    for decision in [
+        Decision::Approve {
+            choices: vec![],
+            limits: Default::default(),
+        },
+        Decision::AskForChanges {
+            note: "Smaller steps".into(),
+        },
+        Decision::Cancel,
+    ] {
+        for about in [Proposed::Plan, Proposed::Change { number: 1 }] {
+            let mut world = World::new();
+            let id = world.propose(proposal()).unwrap();
+            if about != Proposed::Plan {
+                world.approve(id);
+                world.change(id, proposal());
+            }
+            let click = DecidePlan {
+                id,
+                about,
+                decision: decision.clone(),
+            };
+            world.core.decide_plan(click.clone(), world.now_ms).unwrap();
+            stale(&mut world, click);
+            if about != Proposed::Plan {
+                assert_eq!(world.core.plan(id).unwrap().state, PlanState::Running);
+            }
+        }
+    }
+}
+
+#[test]
+fn proposing_again_leaves_the_first_buttons_without_effect() {
+    let mut world = World::new();
+    let id = world.propose(proposal()).unwrap();
+    let next = world.propose(proposal()).unwrap();
+    stale(
+        &mut world,
+        DecidePlan {
+            id,
+            about: Proposed::Plan,
+            decision: Decision::Cancel,
+        },
+    );
+    assert_eq!(world.core.plan(next).unwrap().state, PlanState::Proposed);
+}
+
+#[test]
+fn a_change_from_an_older_plan_has_number_zero() {
+    let mut world = World::new();
+    let id = world.propose(proposal()).unwrap();
+    world.approve(id);
+    world.change(id, proposal());
+    let mut old = serde_json::to_value(&world.core.plans[&id]).unwrap();
+    old.as_object_mut().unwrap().remove("last_change");
+    old.as_object_mut().unwrap().remove("last_revision");
+    old["plan"]["change"]
+        .as_object_mut()
+        .unwrap()
+        .remove("number");
+    old["plan"]["branches"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("revision");
+    old["branches"]["pr-1"]
+        .as_object_mut()
+        .unwrap()
+        .remove("folder");
+    old["branches"]["pr-1"]["folder_name"] = "pr-1".into();
+    let saved: SavedPlan = serde_json::from_value(old).unwrap();
+    assert_eq!(saved.plan.proposed(), Proposed::Change { number: 0 });
+    let place = saved.plan.branches[0].place.clone();
+    world.core.plans.insert(id, saved);
+    world.replace_hub();
+    assert_eq!(world.core.plan(id).unwrap().branches[0].place, place);
+    world.change(id, proposal());
+    assert_eq!(
+        world.core.plan(id).unwrap().proposed(),
+        Proposed::Change { number: 1 }
+    );
+}
+
+#[test]
+fn changes_in_one_millisecond_stay_apart_even_after_dismissal_and_restart() {
+    let mut world = World::new();
+    let id = world.propose(proposal()).unwrap();
+    world.approve(id);
+    let caller = Caller::Agent(USER_AGENT.into());
+    let change = ChangePlan {
+        id,
+        asked: String::new(),
+        why: "Less work".into(),
+        branches: proposal(),
+    };
+    let time = world.now_ms;
+    let first = world
+        .core
+        .change_plan(&caller, change.clone(), time)
+        .unwrap();
+    let second = world.core.change_plan(&caller, change, time).unwrap();
+    assert_eq!(
+        first.change.as_ref().unwrap().proposed_ms,
+        second.change.as_ref().unwrap().proposed_ms
+    );
+    stale(
+        &mut world,
+        DecidePlan {
+            id,
+            about: first.proposed(),
+            decision: Decision::Approve {
+                choices: vec![],
+                limits: Default::default(),
+            },
+        },
+    );
+    let keep = DecidePlan {
+        id,
+        about: second.proposed(),
+        decision: Decision::Cancel,
+    };
+    world.core.decide_plan(keep.clone(), time).unwrap();
+    world.settle();
+    world.replace_hub();
+    world.change(id, proposal());
+    assert_eq!(
+        world.core.plan(id).unwrap().proposed(),
+        Proposed::Change { number: 3 }
+    );
+    stale(&mut world, keep);
+}
+
+#[test]
+fn an_old_step_or_branch_button_cannot_decide_about_new_work() {
+    let mut world = World::new();
+    let plan = world.propose(proposal()).unwrap();
+    world.approve(plan);
+    let revision = world.revision(plan, "pr-1");
+    world.finish("pr-1-api", "done", None).unwrap();
+    let branch = BranchId("pr-1".into());
+    let step = DecideStep {
+        plan,
+        revision,
+        branch: branch.clone(),
+        step: StepId("api".into()),
+        decision: StepDecision::SendBack {
+            note: "Again".into(),
+        },
+    };
+    let drop = DecideBranch {
+        plan,
+        revision,
+        branch,
+        decision: BranchDecision::Drop,
+    };
+    assert_refused(
+        world.core.decide_step(&Caller::Editor, step, world.now_ms),
+        STALE,
+    );
+    assert_refused(
+        world
+            .core
+            .decide_branch(&Caller::Editor, drop, world.now_ms),
+        STALE,
+    );
+}
 
 #[test]
 fn a_change_waits_for_the_user_and_starts_only_what_differs_again() {
@@ -73,8 +254,9 @@ fn cancelling_stops_a_check_that_runs() {
     world.finish("pr-1-api", "done", None).expect("finish");
     assert_eq!(world.held.len(), 1);
     let decide = DecidePlan {
+        about: Proposed::Plan,
         id: plan,
-        decision: Decision::Cancel,
+        decision: Decision::Stop,
     };
     world
         .core

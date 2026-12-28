@@ -3,15 +3,17 @@
 use std::time::{Duration, Instant};
 
 use agent_hub_client::{
-    AgentChoice, AgentProgram, AnswerLater, Ask, NameAgent, Outcome, ProjectState, Reply, Request,
-    RequestId, StartAgent, StopAgent, WaitForRequest,
+    AgentChoice, AgentProgram, AnswerLater, Ask, NameAgent, Outcome, ProjectState, Rejected, Reply,
+    Request, RequestId, StartAgent, StopAgent, Unanswered, WaitForRequest,
 };
 use agent_launch::agent_name;
 use anyhow::{Context as _, Result, bail};
 use futures::executor::block_on;
 use futures::future::{Either, select};
+use serde_json::{Map, Value};
 
 use super::definitions::{Context, Input};
+use super::schema::{self, Choices, Problems};
 use super::words::who_can_be_asked;
 use super::{ToolOutput, Tools, input};
 use crate::mcp::Call;
@@ -28,7 +30,7 @@ impl Input for input::AskAgent {
         if wait == Some(false) {
             return tools.answer_later(request.id, "was asked");
         }
-        tools.wait_for_answer(request.id, call)
+        tools.wait_for_answer(request.id, request.from.address.as_deref(), call)
     }
 
     fn also(project: &ProjectState) -> String {
@@ -38,15 +40,51 @@ impl Input for input::AskAgent {
 
 impl Input for input::CheckRequest {
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let Context { tools, call, .. } = context;
-        tools.wait_for_answer(RequestId(self.id), call)
+        let Context {
+            tools,
+            project,
+            call,
+        } = context;
+        let terminal = tools
+            .hub
+            .caller_in(project)
+            .map(|agent| agent.address.as_str());
+        tools.wait_for_answer(RequestId(self.id), terminal, call)
     }
 }
 
 impl Input for input::Reply {
+    const NEEDS_THE_PROJECT: bool = false;
+
+    fn read(
+        mut arguments: Map<String, Value>,
+        choices: &Choices,
+        problems: &mut Problems,
+    ) -> Result<Self> {
+        // A bad citation must never cost the asker the answer.
+        match arguments.get_mut("places") {
+            Some(Value::Array(places)) => places.retain(Value::is_string),
+            Some(Value::String(_)) | None => {}
+            Some(_) => {
+                arguments.remove("places");
+            }
+        }
+        schema::read(arguments, choices, problems)
+    }
+
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let Self { id, text } = self;
-        let Request { from, id, .. } = context.tools.hub.call(Reply { id, text })?;
+        let Self {
+            id,
+            text,
+            places,
+            sure,
+        } = self;
+        let Request { from, id, .. } = context.tools.hub.call(Reply {
+            id,
+            text,
+            places: places.unwrap_or_default(),
+            sure,
+        })?;
         Ok(format!("{} has your answer to request {id}.", from.name).into())
     }
 }
@@ -126,7 +164,28 @@ impl Input for input::NameAgent {
 }
 
 impl Tools {
-    fn wait_for_answer(&self, id: RequestId, mut call: Call) -> Result<ToolOutput> {
+    fn wait_for_answer(
+        &self,
+        id: RequestId,
+        terminal: Option<&str>,
+        call: Call,
+    ) -> Result<ToolOutput> {
+        self.wait_for_progress(id, call).or_else(|error| {
+            if error.downcast_ref::<Rejected>() != Some(&Rejected::HubIsNewer) {
+                return Err(error);
+            }
+            let how = match terminal {
+                Some(address) => format!("The answer will come as a message in {address}."),
+                None => format!("Call check_request with id {id} to get the answer."),
+            };
+            Ok(
+                format!("Intendo was updated. The other agent continues with request {id}. {how}")
+                    .into(),
+            )
+        })
+    }
+
+    fn wait_for_progress(&self, id: RequestId, mut call: Call) -> Result<ToolOutput> {
         let started = Instant::now();
         let mut interval = FIRST_PROGRESS;
         loop {
@@ -157,7 +216,7 @@ impl Tools {
                 }
                 Ok(progress) => return Ok(answer(&progress.request)),
                 // A new hub goes on with the same requests.
-                Err(_) if !client.is_connected() => {}
+                Err(error) if error.is::<Unanswered>() => {}
                 Err(error) => return Err(error),
             }
             interval = PROGRESS_INTERVAL;

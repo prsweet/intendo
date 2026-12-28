@@ -6,12 +6,24 @@ use std::path::Path;
 use agent_hub_client::{Need, Outcome, Party, RequestId};
 use agent_launch::AgentCli;
 use hc_client::TerminalRecord;
+use serde::{Deserialize, Serialize};
 
-use super::Core;
 use super::delivery::{BEGIN_LIMIT_MS, Message, TOOLS_GRACE_MS};
 use super::directory::Starter;
 use super::membership::Places;
 use super::news::Told;
+use super::turns::{Turn, Typed};
+use super::{Core, Delivery};
+
+const ENDED: &str = "ended before it answered";
+
+/// Herdr can give the address to another terminal after a restart.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TerminalId {
+    pub address: String,
+    #[serde(rename = "made_ms")]
+    pub created_ms: u64,
+}
 
 /// A program that was started and has not been given anything yet.
 #[derive(Clone, Debug)]
@@ -70,6 +82,9 @@ pub(super) struct Terminal {
     /// Herdr refused the letters or lost the connection before confirming delivery.
     pub(super) unconfirmed_letters: bool,
     pub(super) stop: StopReport,
+    pub(super) typed: VecDeque<Typed>,
+    /// As far as its CLI tells.
+    pub(super) reported: Option<Turn>,
 }
 
 /// What was found out about why it does nothing now.
@@ -85,6 +100,13 @@ pub(super) enum StopReport {
 }
 
 impl Terminal {
+    pub(super) fn id(&self) -> TerminalId {
+        TerminalId {
+            address: self.record.address.clone(),
+            created_ms: self.record.created_ms,
+        }
+    }
+
     fn new(record: TerminalRecord, places: Places) -> Self {
         let mut terminal = Self {
             record,
@@ -104,6 +126,8 @@ impl Terminal {
             is_asking: false,
             unconfirmed_letters: false,
             stop: StopReport::Nothing,
+            typed: VecDeque::new(),
+            reported: None,
         };
         terminal.last_cli = terminal.cli();
         terminal
@@ -230,6 +254,10 @@ impl End {
 
 /// What Herdr says about its terminals.
 impl Core {
+    pub(crate) fn terminal_id(&self, address: &str) -> Option<TerminalId> {
+        self.terminals.get(address).map(Terminal::id)
+    }
+
     pub fn herdr_connected(&mut self, records: Vec<TerminalRecord>, now_ms: u64) {
         let is_first = !self.is_connected && self.terminals.is_empty();
         self.is_connected = true;
@@ -255,10 +283,10 @@ impl Core {
             .collect::<Vec<_>>();
         for address in missing {
             let end = ends.get(address.as_str()).copied();
-            self.remove_terminal(&address, end.unwrap_or(End::Finished), now_ms);
+            self.remove_terminal(&address, end.unwrap_or(End::Finished), ENDED, now_ms);
         }
         for record in running {
-            self.put_terminal(record);
+            self.observe_terminal(record, now_ms);
         }
         // What the hub wanted to end when the connection broke is still there.
         for terminal in self.terminals.values_mut() {
@@ -278,8 +306,27 @@ impl Core {
     }
 
     pub fn terminal_changed(&mut self, record: TerminalRecord, now_ms: u64) {
-        self.put_terminal(record);
+        self.observe_terminal(record, now_ms);
         self.advance(now_ms);
+    }
+
+    pub(super) fn address_reused(&self, record: &TerminalRecord) -> bool {
+        self.terminals
+            .get(&record.address)
+            .is_some_and(|terminal| terminal.record.created_ms != record.created_ms)
+    }
+
+    fn observe_terminal(&mut self, record: TerminalRecord, now_ms: u64) {
+        if self.address_reused(&record) {
+            // A new Herdr has no exit status for the old program. Its plan can resume.
+            self.remove_terminal(
+                &record.address,
+                End::Lost,
+                "lost its terminal. Check list_agents and ask the intended agent again.",
+                now_ms,
+            );
+        }
+        self.put_terminal(record);
     }
 
     pub fn terminal_updated(
@@ -301,7 +348,7 @@ impl Core {
     }
 
     pub fn terminal_ended(&mut self, address: &str, end: End, now_ms: u64) {
-        self.remove_terminal(address, end, now_ms);
+        self.remove_terminal(address, end, ENDED, now_ms);
         self.advance(now_ms);
     }
 
@@ -344,23 +391,34 @@ impl Core {
         }
     }
 
-    fn remove_terminal(&mut self, address: &str, end: End, now_ms: u64) {
+    fn remove_terminal(&mut self, address: &str, end: End, reason: &str, now_ms: u64) {
         self.look_at_use(address);
         let Some(terminal) = self.terminals.remove(address) else {
             return;
         };
-        self.fail_requests_to(&terminal.party(), "ended before it answered", now_ms);
+        if terminal
+            .messages
+            .iter()
+            .chain(&terminal.sending)
+            .any(|message| matches!(message, Message::First { .. }))
+        {
+            log::warn!(
+                "the terminal at {address} ended before delivery of its first message was confirmed"
+            );
+        }
+        self.fail_requests_to(&terminal.party(), reason, now_ms);
         // Nobody is left to be told.
         let untold = self
             .requests
             .values()
             .filter(|saved| {
-                saved.answer_later && saved.request.from.address.as_deref() == Some(address)
+                saved.delivery != Delivery::None
+                    && saved.request.from.address.as_deref() == Some(address)
             })
             .map(|saved| saved.request.id)
             .collect::<Vec<_>>();
         for id in untold {
-            self.update_request(id, |saved| saved.answer_later = false);
+            self.update_request(id, |saved| saved.delivery = Delivery::None);
         }
         self.leave_seat(address, end);
         self.withdraw_permissions_of(address);

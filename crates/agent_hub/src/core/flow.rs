@@ -10,7 +10,7 @@ use agent_hub_client::{
 
 use agent_hub_client::{BranchPlace, Pushed};
 use agent_launch::Usage;
-use agent_worktrees::{BroughtIn, Changed, StepPlace, WorkCopy};
+use agent_worktrees::{BroughtIn, Changed, MergeCommit, StepPlace, WorkCopy};
 use hc_client::{Foreground, TerminalRecord};
 
 use agent_hub_client::{AgentStatus, ChangePlan, DecideStep, Merging, Need, StepDecision};
@@ -26,6 +26,7 @@ mod history;
 mod judging;
 mod leading;
 mod merging;
+mod open_points;
 mod past;
 mod races;
 mod real;
@@ -33,6 +34,7 @@ mod refusals;
 mod sentences;
 mod straight;
 mod trying;
+mod turns;
 mod user_chat;
 
 const ROOT: &str = "/projects/app";
@@ -150,9 +152,18 @@ impl World {
         Self::at(ROOT, None)
     }
 
+    fn with_manager_window() -> Self {
+        let mut world = Self::new();
+        world.core.managers_answer = ManagersAnswer::InIntendo;
+        world
+    }
+
     fn at(root: &str, repositories: Option<Repositories>) -> Self {
         let hub = SavedHub::new("hub".into());
-        let mut core = Core::new(vec![], vec![], vec![], hub, 1_000_000);
+        let mut core = Core::new(Saved {
+            hub,
+            ..Default::default()
+        });
         let agent = |name: &str| AgentFile {
             name: name.into(),
             description: String::new(),
@@ -213,13 +224,15 @@ impl World {
         for _ in 0..200 {
             self.now_ms += 10_000;
             self.core.advance(self.now_ms);
-            let effects = self.core.take_effects();
+            let effects = self.core.take_effects(self.now_ms);
             let is_quiet = effects.iter().all(|effect| {
                 matches!(
                     effect,
                     Effect::SavePlan(_)
                         | Effect::Save(_)
                         | Effect::SaveMessage(_)
+                        | Effect::SavePoint(_)
+                        | Effect::ForgetPoint(_)
                         | Effect::ClearSessions { .. }
                 )
             });
@@ -268,11 +281,15 @@ impl World {
                 self.jobs.push(job);
                 self.core.done(ticket, done, now_ms);
             }
-            Effect::Send { address, text, .. } => {
-                self.typed.push((address.clone(), text));
-                let turn = self.core.terminals.get(&address).map_or(0, |it| it.turn());
-                self.core.sent(&address, Sent::In { turn }, now_ms);
-                self.ends_its_turn(&address);
+            Effect::Send { terminal, text, .. } => {
+                self.typed.push((terminal.address.clone(), text));
+                let turn = self
+                    .core
+                    .terminals
+                    .get(&terminal.address)
+                    .map_or(0, |it| it.turn());
+                self.core.sent_to(&terminal, Sent::In { turn }, now_ms);
+                self.ends_its_turn(&terminal.address);
             }
             Effect::LookWhyStopped { address, cli } => {
                 if let Some(resets_ms) = self.limit_found.filter(|_| cli.is_some()) {
@@ -330,7 +347,17 @@ impl World {
         let mut next = Self::at(&self.root, None).core;
         let hub = self.core.hub.clone();
         let chat = self.core.chat.values().cloned().collect();
-        let mut core = Core::new(vec![], plans, chat, hub, self.now_ms);
+        let mut core = Core::new(Saved {
+            plans,
+            chat,
+            hub,
+            last_plan: self.core.last_plan,
+            last_message: self.core.last_message,
+            points: self.core.points.values().cloned().collect(),
+            last_point: self.core.last_point,
+            ..Default::default()
+        });
+        core.managers_answer = self.core.managers_answer;
         std::mem::swap(&mut core.files, &mut next.files);
         std::mem::swap(&mut core.clis, &mut next.clis);
         for record in &terminals {
@@ -370,7 +397,7 @@ impl World {
             pushed: None,
         };
         Ok(match job {
-            Job::StartBranch { name, .. } => Done::BranchStarted(place(name)),
+            Job::StartBranch { owner, .. } => Done::BranchStarted(place(&owner.branch.0)),
             Job::StartStep { id, .. } => Done::StepStarted {
                 place: StepPlace {
                     folder: format!("/worktrees/{id}").into(),
@@ -402,7 +429,9 @@ impl World {
             Job::BringIn { .. } => Done::BroughtIn(BroughtIn::NothingNew),
             Job::Check { .. } => {
                 self.checks.pop_front().unwrap_or(Ok(()))?;
-                Done::Passed
+                Done::Passed {
+                    tree: "tree".into(),
+                }
             }
             Job::Accept { .. } if self.moves > 0 => {
                 self.moves -= 1;
@@ -418,10 +447,14 @@ impl World {
             Job::TryMerge { .. } => Done::Tried(self.trials.pop_front().unwrap_or(Trial::Passed {
                 onto: "abc".into(),
                 work: "cab".into(),
+                tree: "tree".into(),
             })),
             Job::Merge { .. } => {
                 let merge = self.merges.pop_front();
-                Done::Merged(merge.unwrap_or(Merge::Done(Some("fed".into()))))
+                Done::Merged(merge.unwrap_or(Merge::Done(Some(MergeCommit {
+                    commit: "fed".into(),
+                    tree: "tree".into(),
+                }))))
             }
             Job::Push { .. } => Done::Pushed(Pushed {
                 commit: "def".into(),
@@ -430,7 +463,7 @@ impl World {
             Job::RemoveStep { .. }
             | Job::RemoveCopy { .. }
             | Job::RemoveBranch { .. }
-            | Job::RemoveAbandoned { .. } => Done::Removed,
+            | Job::RemoveAbandoned(_) => Done::Removed,
         })
     }
 
@@ -454,6 +487,7 @@ impl World {
 
     fn approve(&mut self, plan: PlanId) {
         let decide = DecidePlan {
+            about: self.core.plan(plan).unwrap().proposed(),
             id: plan,
             decision: Decision::Approve {
                 choices: vec![],
@@ -464,6 +498,15 @@ impl World {
         self.settle();
     }
 
+    fn revision(&self, plan: PlanId, branch: &str) -> u64 {
+        self.core
+            .plan(plan)
+            .unwrap()
+            .branch(&BranchId(branch.into()))
+            .unwrap()
+            .revision
+    }
+
     fn decide_branch(
         &mut self,
         plan: PlanId,
@@ -471,6 +514,7 @@ impl World {
         decision: BranchDecision,
     ) -> Result<()> {
         let decide = DecideBranch {
+            revision: self.revision(plan, branch),
             plan,
             branch: BranchId(branch.into()),
             decision,
@@ -531,6 +575,7 @@ impl World {
 
     fn decide_step(&mut self, plan: PlanId, step: &str, decision: StepDecision) -> Result<()> {
         let decide = DecideStep {
+            revision: self.revision(plan, "pr-1"),
             plan,
             branch: BranchId("pr-1".into()),
             step: StepId(step.into()),

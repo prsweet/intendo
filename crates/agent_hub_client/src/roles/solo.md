@@ -24,4 +24,5 @@ Call `remember` for one fact that others would get wrong or find out again, such
 user or a trap in this project. Leave out what the code or git already says, and what only holds for
 this folder or this run.
 
+Use `open_points` only for a question another chat will still need after you leave.
 Use `history` to trace a line or find what was decided on an earlier job.

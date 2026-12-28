@@ -2,8 +2,7 @@
 
 ## Install
 
-You need a Mac with Apple silicon, and at least one of these, installed and signed in: Claude Code
-(`claude`), Codex (`codex`) or Antigravity (`agy`).
+You need a Mac with Apple silicon. You can write and run code without an agent.
 
 There is no download yet, so build it:
 
@@ -11,14 +10,17 @@ There is no download yet, so build it:
 ./script/bundle-mac -i   # builds Intendo.app and puts it in Applications
 ```
 
-[building.md](./building.md) says what that needs. There is nothing to set up afterwards.
+[building.md](./building.md) says what that needs.
 
 ## Your first plan
 
-1. **Open a project** that is a Git repository. Commit or put aside your own changes, so that a merge has
-   nothing in its way.
-2. **Switch to AI**, top right, and press **Start**. Next to it you choose which agent is your project
-   manager.
+For a plan, install and sign in to an agent such as Claude Code, Codex, OpenCode or Antigravity.
+If you install one while Intendo is open, return to **Manager** to find it beside **Start**.
+If it hasn't appeared yet, give it a minute and open **Manager** again.
+
+1. **Open a project** with at least one Git commit. Branches start from committed work. If Git is missing,
+   the folder has no repository or you need a first commit, the manager gets a hint with the command to run.
+2. **Switch to AI**, top right, choose your project manager and press **Start**.
 3. **Say what you want**, as you would to a colleague. For example:
 
    > Solve issues 1 and 2 in ISSUES.md, each on a branch of its own.
@@ -30,8 +32,8 @@ There is no download yet, so build it:
    do something.
 6. **Open a branch** in the sidebar to watch its agents, or do something else. You will be told when
    something needs you.
-7. **When a branch is ready**, read its changes, try it with **Run**, and press **Merge into main**. If it
-   changed nothing, such as the review of a pull request, read what it found and press **Close branch**.
+7. **When a branch is ready**, read its changes, try it with **Run**, then check the name on **Merge into …**
+   before pressing it. For a review that changes nothing, read what it found and press **Close branch**.
 
 [demo.md](./demo.md) shows the same with pictures.
 
@@ -53,8 +55,8 @@ There is no download yet, so build it:
   itself. "Look at it with 80 columns too" in your request makes it try that size as well.
 - What it saw last is on the page of the finished branch, with one picture for every version. Left and right switch between
   them, a click makes it large. **Comment on this** works there too, also on an earlier version.
-- "Why is this line here?" and "what did I decide about the footer?" get an answer from what was done here before. Every agent
-  can look it up. If nobody knows, it says so.
+- Ask "Why is this line here?" or "What did I decide about the footer?" The manager looks it up in the
+  project's history. If nobody knows, it says so.
 - You can say who should do it: "let Codex write it", "use Haiku for all of them".
 - Is your computer too slow while a plan runs? Let fewer agents work at once, below the chart.
 
@@ -71,7 +73,7 @@ There is no download yet, so build it:
    for a new one, which is often cheaper and knows only the task, the last answer and the changes. Both say what they take.
 
 You don't have to send small things: change the file yourself and save it. It becomes part of the branch, and the checks run again.
-A new file does too, once you have saved it.
+Save new files too. Files that Git ignores stay out.
 
 ## Where a merge goes
 
@@ -99,10 +101,36 @@ While the checks run, **Stop** leaves everything as it was, and **Merge without 
 
 | Place | What you find there |
 | --- | --- |
-| **Manager** | The project manager's terminal, and the chart beside it |
+| **Manager** | The project manager's terminal and the plan. **Show plan** brings the chart back |
 | **Swarm** | A page for each branch: its agents, its manager on the right, and what you can do with it. The last page has your own agents |
 | **Sidebar** | The project manager, what it has tried out, the branches and your own agents, each with how it stands |
 | **…** at the top right | New agent, start an agent, save a branch as a team, planning notes, project memory, start another project manager, and everything you saved |
+
+### Open points
+
+Tell the manager or a connected chat, "Keep this question open for me to decide. Should the export
+include prices?" It stays with the project even if you close the chat. If anybody can settle it, say so.
+
+In the same chat or another one on the project, ask "What points are still open?" Answer by number,
+for example "Close point 3. Include prices." The chat quotes your answer when it closes the point.
+
+### Try the work overview
+
+These four changes are still being tried and are off by default.
+Choose **Intendo → Settings → Open Settings File** and add
+`"terminal": { "agent_work_overview": true }`. If you already have a `"terminal"` section,
+put `"agent_work_overview": true` inside it. Save the file to try it.
+
+- **Waiting for you** at the bottom of AI mode shows who needs what, oldest first. Click the heading
+  to fold the list. Allow or deny a request there, open an agent's terminal, or choose **View map**
+  for a plan and **View changes** for a branch. For an open point, press **Done** to close it here.
+  If the project manager is running, you can open its terminal from the same row and answer there.
+- **While you were away** appears when you return after half an hour or more, if there is news.
+  It shows results, new decisions and facts, and how many questions agents answered for each other.
+  Click a result to open it or **Dismiss** to put the recap away. **3 things need you** opens the list.
+- If you see **for June** beside an agent, June asked that agent to do the work.
+- In a narrow window the plan goes below the terminal. If it takes the whole space, press
+  **Project manager** to get back to the terminal.
 
 ## Shortcuts on the Mac
 
@@ -127,8 +155,8 @@ agent knows it too. A chat that is open already has to be opened again. The firs
 
 **An old chat as the project manager:** open a terminal in your project in Intendo, resume the chat there, and tell it: "Lead
 this project." It gets the rules, the plans and the project memory, and goes on with what it knows from your conversation. If
-another project manager is there, or Intendo can't be sure in which terminal the chat is (always with OpenCode and Codex), it
-asks you first. A chat that you brought along is never closed by Intendo, also when somebody else leads later. It is told to
+another project manager is there, or Intendo can't be sure which terminal shows the chat, it
+asks you first. Your chat stays open when somebody else takes over. It is told to
 plan the work and leave the writing to others. If you want it to do some of the work itself, tell it so: what you say about
 who does what counts more.
 
@@ -156,6 +184,10 @@ by Codex to changes in `billing/`."
 yourself says so.
 Comments in both files, `<!-- like this -->` on lines of their own, are for you: agents don't get them.
 What you decide about one branch is kept with the branch: tell its manager.
+
+Intendo keeps project decisions and facts in `~/.intendo/projects/<project>/memory.md`.
+When Git is available, Intendo saves the history of that file alone on this computer in `.history`.
+To see what changed, run `git --git-dir=.history --work-tree=. log -p -- memory.md` in the folder containing `memory.md`.
 
 All of it is plain text in your home folder:
 
@@ -206,9 +238,10 @@ computer to communicate with Zotero" ticked in its advanced settings.
 | What you see | What to do |
 | --- | --- |
 | An agent **needs you** | Open it. Most often it asks whether to trust the folder or to allow a command |
+| "This was changed meanwhile" | Read the plan or branch again. Your click applied to the earlier version, so nothing was decided |
 | "Not merged" because of your own changes | Commit them or put them aside, then **Try again** |
 | A step **failed** | Its branch manager was told, or you were. Send the branch back with a note, hand the step over to another agent, or ask the project manager for another plan |
-| A subscription is used up | Nothing: the work goes on by itself when it is new. If you don't want to wait, hand the step over to another agent |
+| A subscription is used up | Work goes on when the allowance is new. If the agent asks about a model's limit, open its terminal. You can also hand the step over to another agent |
 | An agent is stuck, or not up to its step | Click the agent in the step's card, choose another one and press **Hand over**. The work so far stays |
 | "Intendo was updated" in place of your agents | Press **Reopen Intendo**. The agents and plans go on meanwhile |
 | "Your agents can't be reached" | The reason is below it. Intendo keeps trying by itself, or press **Try again** |

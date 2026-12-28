@@ -6,20 +6,44 @@ use smol::net::TcpListener;
 #[test]
 fn a_project_without_git_or_commits_is_refused_with_what_to_do() {
     let around = tempfile::tempdir().unwrap();
-    let open = |folder: &Path| refusal(block_on(Repository::open(folder.to_path_buf())));
-    assert!(open(&around.path().join("none")).contains("there is no folder"));
-    assert!(open(around.path()).contains("run `git init` there and commit once"));
+    let check = |folder: &Path, missing: Missing, command: &str| {
+        assert_eq!(block_on(check_branches(folder)).unwrap_err(), missing);
+        let words = refusal(block_on(Repository::open(folder.to_path_buf())));
+        assert_eq!(words, missing.to_string());
+        assert!(words.contains(command), "{words}");
+    };
+    let gone = around.path().join("none");
+    check(&gone, Missing::Folder(gone.clone()), "open the project");
+    check(around.path(), Missing::Repository, "git init");
+    assert!(!around.path().join(".git").exists());
     init(around.path());
-    assert!(open(around.path()).contains("commit once first"));
+    check(around.path(), Missing::FirstCommit, "git commit");
     git(
         around.path(),
         &["commit", "--quiet", "--allow-empty", "-m", "First"],
     );
+    assert_eq!(block_on(check_branches(around.path())), Ok(()));
     block_on(Repository::open(around.path().to_path_buf())).unwrap();
-    git(around.path(), &["config", "--unset", "user.name"]);
-    git(around.path(), &["config", "--unset", "user.email"]);
     git(around.path(), &["config", "user.useConfigOnly", "true"]);
-    assert!(open(around.path()).contains("tell me who you are"));
+    git(around.path(), &["config", "--unset", "user.name"]);
+    check(around.path(), Missing::Identity, "git config user.name");
+    git(around.path(), &["config", "user.name", "Me"]);
+    git(around.path(), &["config", "--unset", "user.email"]);
+    check(around.path(), Missing::Identity, "git config user.email");
+}
+
+#[test]
+fn checking_a_moved_project_does_not_repair_its_branches() {
+    let project = Project::new();
+    let branch = project.branch("shop");
+    let link = branch.folder.join(".git");
+    let before = fs::read(&link).unwrap();
+    let moved = project.path("moved");
+    fs::rename(project.root(), &moved).unwrap();
+    block_on(check_branches(&moved)).unwrap();
+    assert_eq!(fs::read(&link).unwrap(), before);
+    block_on(Repository::open(moved)).unwrap();
+    assert_ne!(fs::read(link).unwrap(), before);
 }
 
 #[test]
@@ -90,9 +114,10 @@ fn a_pull_request_waiting_for_origin_does_not_block_another_start() {
         git(project.root(), &["remote", "add", "origin", &url]);
         let worktrees = project.worktrees();
         let repository = &project.repository;
+        let remote = owner(1, "remote");
         let mut fetching = std::pin::pin!(repository.start_branch(
             &worktrees,
-            "remote",
+            &remote,
             &Base::PullRequest(7),
             &[]
         ));
@@ -104,7 +129,7 @@ fn a_pull_request_waiting_for_origin_does_not_block_another_start() {
                 "the fetch is holding the repository"
             );
             let local = repository
-                .start_branch(&worktrees, "local", &Base::Project, &[])
+                .start_branch(&worktrees, &owner(1, "local"), &Base::Project, &[])
                 .await
                 .unwrap();
             assert_eq!(local.started_from, head(project.root()));
@@ -176,6 +201,90 @@ fn a_branch_that_has_its_folder_is_the_answer_again() {
     write(project.root(), "other.txt", "other");
     save(project.root(), "Other");
     assert_eq!(project.branch("pr-1"), branch);
+}
+
+#[test]
+fn a_numbered_name_and_two_plans_with_the_same_branch_keep_their_own_work() {
+    for order in [
+        [owner(2, "ui"), owner(1, "ui-2")],
+        [owner(1, "ui-2"), owner(2, "ui")],
+    ] {
+        let project = Project::new();
+        let start = |who: &BranchOwner| {
+            block_on(project.repository.start_branch(
+                &project.worktrees(),
+                who,
+                &Base::Project,
+                &[],
+            ))
+            .unwrap()
+        };
+        let first = project.branch("ui");
+        let [second, third] = order;
+        let two = start(&second);
+        let three = start(&third);
+        assert_ne!(first.folder, two.folder);
+        assert_ne!(first.folder, three.folder);
+        assert_ne!(two.folder, three.folder);
+        block_on(project.repository.remove_branch(&first)).unwrap();
+        assert_eq!(start(&second), two);
+        assert_eq!(start(&third), three);
+        block_on(
+            project
+                .repository
+                .remove_abandoned(&project.worktrees(), &Abandoned::Branch(second)),
+        )
+        .unwrap();
+        assert!(!two.folder.exists());
+        assert!(three.folder.exists());
+    }
+}
+
+#[test]
+fn an_older_folder_without_an_owner_stays_available_by_its_saved_place_only() {
+    let project = Project::new();
+    let old = project.branch("ui");
+    git(
+        project.root(),
+        &["config", "--unset", "branch.intendo/ui.intendoOwner"],
+    );
+    let new = project.branch("ui");
+    assert_ne!(old.folder, new.folder);
+    let step = project.step(&old, "api");
+    assert_eq!(step.folder.parent(), old.folder.parent());
+    assert!(new.folder.exists());
+}
+
+#[test]
+fn a_missing_folder_loses_its_owner_but_keeps_its_commits() {
+    let project = Project::new();
+    let old = project.branch("ui");
+    git(
+        project.root(),
+        &["worktree", "remove", old.folder.to_str().unwrap()],
+    );
+    let next = project.branch("ui");
+    assert_ne!(next.git_branch, old.git_branch);
+    for key in ["intendoOwner", "intendoStart", "intendoInto"] {
+        let key = format!("branch.{}.{}", old.git_branch, key);
+        assert_eq!(
+            try_git(project.root(), &["config", "--local", "--get", &key])
+                .status
+                .code(),
+            Some(1)
+        );
+    }
+    assert_eq!(
+        git(project.root(), &["rev-parse", &old.git_branch]),
+        old.started_from
+    );
+}
+
+#[test]
+fn a_branch_cannot_be_named_like_a_try_out() {
+    let project = Project::new();
+    let branch = project.branch(".try-out-1");
+    assert_eq!(branch.folder, project.worktrees().join("try-out-1/branch"));
 }
 
 #[test]

@@ -6,23 +6,23 @@ use std::path::{Path, PathBuf};
 use agent_hub_client::Party;
 
 use super::changes::Stamp;
-use crate::core::Worker;
+use crate::core::{Edits, TerminalId, Worker};
 
-/// An uncommitted file, and the addresses of who changed it.
+/// An uncommitted file and who changed it.
 struct ChangedFile {
     stamp: Stamp,
-    authors: BTreeSet<String>,
+    authors: BTreeSet<TerminalId>,
     /// Who was working, though not alone, when it changed. An agent may show what
     /// it did a little later, so it stays here until it stops.
-    suspects: BTreeSet<String>,
+    suspects: BTreeSet<TerminalId>,
 }
 
 /// Who changed which uncommitted file of a checkout.
 #[derive(Default)]
 pub(super) struct Authors {
     files: BTreeMap<PathBuf, ChangedFile>,
-    /// The addresses of who was working when this was last looked at.
-    pub(super) working: BTreeSet<String>,
+    /// Who was working when this was last looked at.
+    working: BTreeSet<TerminalId>,
     has_looked: bool,
 }
 
@@ -36,7 +36,7 @@ impl Authors {
         let working = workers
             .iter()
             .filter(|worker| worker.is_working)
-            .filter_map(|worker| worker.party.address.clone())
+            .filter_map(|worker| worker.author())
             .collect();
         let worked = std::mem::replace(&mut self.working, working);
         let mut before = std::mem::take(&mut self.files);
@@ -58,8 +58,8 @@ impl Authors {
             }
             for suspect in std::mem::take(&mut file.suspects) {
                 let terminal = terminals
-                    .entry(suspect.clone())
-                    .or_insert_with(|| read_terminal(&suspect));
+                    .entry(suspect.address.clone())
+                    .or_insert_with(|| read_terminal(&suspect.address));
                 if names_file(terminal, path) {
                     file.authors.insert(suspect);
                 } else if self.working.contains(&suspect) {
@@ -71,25 +71,35 @@ impl Authors {
         self.has_looked = true;
     }
 
-    pub(super) fn shared(&self, workers: &[&Worker]) -> Vec<(PathBuf, Vec<Party>)> {
-        self.files
+    pub(super) fn report(
+        &self,
+        workers: &[&Worker],
+        edits: &mut Edits,
+        overlaps: &mut BTreeMap<PathBuf, Vec<Party>>,
+    ) {
+        let here = workers
             .iter()
-            .map(|(path, file)| {
-                let parties = workers
-                    .iter()
-                    .map(|worker| &worker.party)
-                    .filter(|party| {
-                        party
-                            .address
-                            .as_ref()
-                            .is_some_and(|it| file.authors.contains(it))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                (path.clone(), parties)
-            })
-            .filter(|(_, parties)| parties.len() > 1)
-            .collect()
+            .filter_map(|worker| Some((worker.author()?, &worker.party)))
+            .collect::<BTreeMap<_, _>>();
+        for (path, file) in &self.files {
+            let mut parties = Vec::new();
+            for author in &file.authors {
+                if let Some(&party) = here.get(author) {
+                    edits
+                        .by_chat
+                        .entry(author.clone())
+                        .or_default()
+                        .insert(path.clone());
+                    parties.push(party);
+                }
+            }
+            if parties.len() > 1 {
+                overlaps
+                    .entry(path.clone())
+                    .or_default()
+                    .extend(parties.into_iter().cloned());
+            }
+        }
     }
 }
 

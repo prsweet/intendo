@@ -44,24 +44,29 @@ impl StepActions {
         }
     }
 
-    /// Whether it failed, and there is no branch manager who would see to it.
-    fn is_up_to_the_user(&self, cx: &App) -> bool {
+    fn failed_revision(&self, cx: &App) -> Option<u64> {
         let project = self.project.read(cx);
-        let Some(state) = project.state() else {
-            return false;
-        };
-        let plan = project
-            .plan(self.plan)
-            .filter(|plan| plan.state == PlanState::Running);
-        let step = plan
-            .and_then(|plan| plan.branch(&self.branch))
-            .and_then(|branch| branch.step(&self.step));
-        step.is_some_and(|step| matches!(step.state, StepState::Failed { .. }))
-            && state.branch_manager(self.plan, &self.branch).is_none()
+        let plan = project.plan(self.plan)?;
+        let branch = plan.branch(&self.branch)?;
+        let step = branch.step(&self.step)?;
+        (plan.state == PlanState::Running
+            && matches!(step.state, StepState::Failed { .. })
+            && project
+                .state()?
+                .branch_manager(self.plan, &self.branch)
+                .is_none())
+        .then_some(branch.revision)
     }
 
-    fn decide(&mut self, button: Decides, decision: StepDecision, cx: &mut Context<Self>) {
+    fn decide(
+        &mut self,
+        revision: u64,
+        button: Decides,
+        decision: StepDecision,
+        cx: &mut Context<Self>,
+    ) {
         let call = DecideStep {
+            revision,
             plan: self.plan,
             branch: self.branch.clone(),
             step: self.step.clone(),
@@ -92,12 +97,12 @@ impl StepActions {
         }
     }
 
-    fn ask_for_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_for_note(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
         let note = cx.new(|cx| Note::new("", "Send back", window, cx));
         let subscriptions = [
-            cx.subscribe(&note, |this, _, SendNote(note), cx| {
+            cx.subscribe(&note, move |this, _, SendNote(note), cx| {
                 let decision = StepDecision::SendBack { note: note.clone() };
-                this.decide(Decides::SendBack, decision, cx)
+                this.decide(revision, Decides::SendBack, decision, cx)
             }),
             cx.subscribe(&note, |this, _, _: &DismissEvent, cx| {
                 this.note = None;
@@ -113,9 +118,9 @@ impl StepActions {
 
 impl Render for StepActions {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.is_up_to_the_user(cx) {
+        let Some(revision) = self.failed_revision(cx) else {
             return v_flex();
-        }
+        };
         let this = cx.entity();
         let accept = decides(
             "accept-step",
@@ -124,7 +129,7 @@ impl Render for StepActions {
             &self.sending,
             move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.decide(Decides::Accept, StepDecision::Accept, cx)
+                    this.decide(revision, Decides::Accept, StepDecision::Accept, cx)
                 })
             },
         )
@@ -132,7 +137,9 @@ impl Render for StepActions {
         let send_back = Button::new("send-step-back", "Send back")
             .tab_index(0_isize)
             .disabled(self.sending.is_busy())
-            .on_click(cx.listener(|this, _, window, cx| this.ask_for_note(window, cx)));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.ask_for_note(revision, window, cx)),
+            );
         v_flex()
             .w_full()
             .gap_1p5()

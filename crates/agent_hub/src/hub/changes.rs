@@ -1,5 +1,8 @@
 //! What a client has to be told about a project it watches.
 
+#[cfg(test)]
+use agent_hub_client::{OpenPoints, UserPoints, WaitsFor};
+
 use super::*;
 
 pub(super) fn changes_between(known: &ProjectState, state: &ProjectState) -> Vec<Change> {
@@ -77,5 +80,90 @@ pub(super) fn changes_between(known: &ProjectState, state: &ProjectState) -> Vec
             changes.push(Change::Chat { message });
         }
     }
+    if known.writing != state.writing {
+        let writing = state.writing.clone();
+        changes.push(Change::Writing { writing });
+    }
+    if known.points != state.points {
+        let points = state.points.clone();
+        changes.push(Change::Points { points });
+    }
     changes
+}
+
+#[test]
+fn the_window_and_the_next_hub_keep_open_points_and_the_last_fifty_results() {
+    let temporary = tempfile::tempdir().unwrap();
+    let database = temporary.path().join("hub.db");
+    let mut store = Store::open(&database).unwrap();
+    let mut core = Core::new(store.load().unwrap());
+    let root = temporary.path().join("app");
+    let other = temporary.path().join("other");
+    let mut window = core.project_state(&root);
+    let add = |text: &str| OpenPoints::Add {
+        text: text.into(),
+        waits_for: WaitsFor::User,
+    };
+    let close = |id| OpenPoints::Close {
+        id,
+        result: "Done".into(),
+        users_words: None,
+    };
+    let change = |core: &mut Core, directory: &Path, action, time| {
+        let points = core
+            .user_points(
+                UserPoints {
+                    directory: directory.into(),
+                    action,
+                },
+                time,
+            )
+            .unwrap();
+        points[0].id
+    };
+    let oldest = change(&mut core, &root, add("Oldest question"), 1);
+    let open = change(&mut core, &root, add("Keep open"), 2);
+    let separate = change(&mut core, &other, add("Separate"), 3);
+    change(&mut core, &other, close(separate), 4);
+    for time in 5..55 {
+        let id = change(&mut core, &root, add("Try again"), time);
+        change(&mut core, &root, close(id), time);
+    }
+    store.persist(&core.take_effects(54)).unwrap();
+    let update = |window: &mut ProjectState, state: ProjectState| {
+        for change in changes_between(window, &state) {
+            window.apply(ProjectChange {
+                project: state.project.clone(),
+                change,
+            });
+        }
+        assert_eq!(*window, state);
+    };
+    update(&mut window, core.project_state(&root));
+    assert_eq!(window.points.len(), 52);
+    let chat = Caller::Assistant {
+        name: "June".into(),
+        directory: root.clone(),
+        chat: None,
+    };
+    let answered = OpenPoints::Close {
+        id: oldest,
+        result: "Keep both".into(),
+        users_words: Some("I need both.".into()),
+    };
+    core.open_points(&chat, answered, 55).unwrap();
+    store.persist(&core.take_effects(55)).unwrap();
+    update(&mut window, core.project_state(&root));
+    assert_eq!(window.points.len(), 51);
+    assert_eq!(window.points[0].id, oldest);
+    assert_eq!(window.points[1].id, open);
+    assert_eq!(window.points[2].id.0, 5);
+    assert_eq!(window.waiting().len(), 1);
+    drop(store);
+    let store = Store::open(&database).unwrap();
+    let mut core = Core::new(store.load().unwrap());
+    assert_eq!(core.project_state(&root).points, window.points);
+    assert!(window.points[0].in_words().contains("I need both."));
+    assert_eq!(core.project_state(&other).points.len(), 1);
+    assert_eq!(change(&mut core, &root, add("New"), 56).0, 54);
 }

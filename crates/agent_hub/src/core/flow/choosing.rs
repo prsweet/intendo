@@ -5,8 +5,9 @@ use agent_hub_client::{Seat, Step};
 use super::sentences::tell;
 use super::*;
 
-fn choose(plan: PlanId, step: Option<&str>, who: AgentChoice) -> ChooseAgent {
+fn choose(world: &World, plan: PlanId, step: Option<&str>, who: AgentChoice) -> ChooseAgent {
     ChooseAgent {
+        revision: world.revision(plan, "pr-1"),
         plan,
         chosen: ChosenAgent {
             branch: BranchId("pr-1".into()),
@@ -35,9 +36,11 @@ fn the_user_gives_a_step_that_waits_to_somebody_else() {
     let manager = Caller::Agent(world.address_of("pr-1"));
 
     assert_refused(world.may::<ChooseAgent>(&manager), "only the user");
-    let choice = choose(plan, Some("docs"), on_opus());
-    let chosen = world.core.choose_agent(choice, world.now_ms);
+    let choice = choose(&world, plan, Some("docs"), on_opus());
+    let chosen = world.core.choose_agent(choice.clone(), world.now_ms);
     chosen.expect("choose");
+    assert_refused(world.core.agent_of_choice(&choice), STALE);
+    assert_refused(world.core.choose_agent(choice, world.now_ms), STALE);
     world.settle();
 
     // The manager may change what is done, and not by whom.
@@ -93,7 +96,7 @@ fn whoever_gets_a_step_that_has_begun_goes_on_with_what_is_there() {
     assert!(folder.is_some());
     tell(&mut world, "pr-1", "api", "Leave the cache files alone");
 
-    let given = choose(plan, Some("api"), on_opus());
+    let given = choose(&world, plan, Some("api"), on_opus());
     let given = world.core.choose_agent(given, world.now_ms);
     given.expect("choose");
     let seat = Seat::Employee {
@@ -116,7 +119,7 @@ fn whoever_gets_a_step_that_has_begun_goes_on_with_what_is_there() {
     assert_eq!(models, [None, Some("opus")], "each with its own");
 
     world.finish("pr-1-api", "done", None).expect("finish");
-    let again = choose(plan, Some("api"), on_opus());
+    let again = choose(&world, plan, Some("api"), on_opus());
     let again = world.core.choose_agent(again, world.now_ms);
     assert_refused(again, "api is done");
 }
@@ -137,7 +140,7 @@ fn what_failed_goes_on_when_somebody_else_gets_it() {
     assert!(matches!(branch.steps[0].state, StepState::Failed { .. }));
 
     // Its manager is needed for that too, so another one comes as well.
-    let given = choose(plan, Some("api"), on_opus());
+    let given = choose(&world, plan, Some("api"), on_opus());
     let given = world.core.choose_agent(given, world.now_ms);
     given.expect("choose");
     world.settle();
@@ -156,7 +159,7 @@ fn the_lead_of_a_branch_that_has_begun_goes_to_somebody_else() {
     let mut world = World::new();
     let plan = running(&mut world);
     let (first, writer) = (world.address_of("pr-1"), world.address_of("pr-1-api"));
-    let given = choose(plan, None, on_opus());
+    let given = choose(&world, plan, None, on_opus());
     let given = world.core.choose_agent(given, world.now_ms);
     given.expect("choose");
     world.settle();
@@ -306,7 +309,7 @@ fn a_writer_is_counted_on_the_cli_it_was_launched_on_whatever_shows_in_front() {
 
     let mut clis = Vec::new();
     let mut read_clis = |world: &mut World| {
-        for effect in world.core.take_effects() {
+        for effect in world.core.take_effects(world.now_ms) {
             if let Effect::ReadUse { start, .. } = effect {
                 clis.push(start.cli.id);
             }

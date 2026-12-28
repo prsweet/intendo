@@ -11,7 +11,11 @@ fn budget(at_once: u32, tokens: Option<u64>) -> Budget {
 }
 
 fn set(world: &mut World, plan: PlanId, budget: Budget) {
-    let set = SetBudget { plan, budget };
+    let set = SetBudget {
+        plan,
+        before: world.core.plan(plan).unwrap().budget,
+        budget,
+    };
     world.core.set_budget(set, world.now_ms).expect("a budget");
     world.settle();
 }
@@ -21,6 +25,21 @@ fn proposed(branches: Vec<BranchDraft>, budget: Budget) -> (World, PlanId) {
     let plan = world.propose(branches).expect("a plan");
     set(&mut world, plan, budget);
     (world, plan)
+}
+
+#[test]
+fn a_second_window_cannot_overwrite_a_new_budget() {
+    let branches = vec![branch("pr-1", false, vec![writes("api", None)])];
+    let before = budget(2, None);
+    let (mut world, plan) = proposed(branches, before);
+    set(&mut world, plan, budget(3, None));
+    let old = SetBudget {
+        plan,
+        before,
+        budget: budget(1, None),
+    };
+    assert_refused(world.core.set_budget(old, world.now_ms), STALE);
+    assert_eq!(world.core.plan(plan).unwrap().budget, budget(3, None));
 }
 
 fn at_work(world: &World, plan: PlanId) -> u32 {
@@ -85,6 +104,7 @@ fn nothing_new_begins_once_the_tokens_are_used_up_until_the_user_gives_more() {
 
     let agent = Caller::Agent(USER_AGENT.into());
     let more = SetBudget {
+        before: world.core.plan(plan).unwrap().budget,
         plan,
         budget: budget(6, Some(200_000)),
     };

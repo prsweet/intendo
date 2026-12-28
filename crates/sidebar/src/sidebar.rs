@@ -1014,6 +1014,8 @@ impl Sidebar {
                 this.set_width(None, cx);
                 this.serialize(cx);
             }
+            // INTENDO: the work overview can change while the project list stays the same.
+            cx.notify();
         })
         .detach();
 

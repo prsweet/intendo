@@ -33,7 +33,7 @@ pub use branch_terminals::{
 };
 pub use project_agents::{ProjectAgents, ProjectAgentsEvent};
 pub use unfinished::{Unfinished, UnfinishedWork};
-pub use words::{given_name, merging_in_words, need_in_words};
+pub use words::{given_name, merging_in_words, need_in_words, permission_in_words, working_for};
 
 /// The program that is the hub, and also the tools inside each agent. It ships
 /// next to the editor.
@@ -187,11 +187,15 @@ impl AgentHubStore {
         let project = cx.new(|_| ProjectAgents::new(directory.to_owned()));
         self.projects
             .insert(directory.to_owned(), project.downgrade());
+        self.refresh(&project);
+        self.herdr_changed(cx);
+        project
+    }
+
+    pub fn refresh(&self, project: &Entity<ProjectAgents>) {
         if let Connection::Open { watches, .. } = &self.connection {
             watches.unbounded_send(project.downgrade()).log_err();
         }
-        self.herdr_changed(cx);
-        project
     }
 
     fn client(&mut self, cx: &mut Context<Self>) -> Task<Result<HubClient>> {

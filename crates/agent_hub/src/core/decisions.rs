@@ -24,6 +24,7 @@ impl Core {
         now_ms: u64,
     ) -> Result<Plan> {
         let DecideStep {
+            revision,
             plan,
             branch,
             step,
@@ -44,6 +45,9 @@ impl Core {
         }
         let found = self.plan(plan)?.branch(&branch);
         let found = found.with_context(|| format!("there is no branch {branch}"))?;
+        if found.revision != revision {
+            bail!(super::STALE);
+        }
         if found.state.is_over() {
             bail!("{branch} is closed already");
         }

@@ -3,7 +3,7 @@
 ```
  Agents' CLIs ─(MCP)─ intendo-agents ─┐        ┌─ Herdr (hc) ── agents in terminals
  Their hooks ──────── intendo-agents ─┼─ hub ──┼─ git worktrees in ~/.intendo
- Editor ────────────────── (socket) ──┘        └─ SQLite: plans, requests, chats
+ Editor ────────────────── (socket) ──┘        └─ SQLite: plans, requests, points, chats
 ```
 
 **The hub decides, the rest shows and asks.** One hub runs per Herdr, started on demand by
@@ -53,13 +53,12 @@ so a wrong call is rare, and it is refused all the same.
   agent with a certain tool. `Hub::call` checks that before anything else. A call itself checks only what it is about, such
   as whether a branch is the caller's own.
 
-A chat of the user's own can take the seat of the project manager with `lead_project`, at once if it is empty, and with the
-user's answer in the window if it is not (`core/permissions.rs`). It is written down as adopted (`SavedHub::adopted`), and
-`Core::end_terminal` never ends such a chat, whoever leads now. Its tools change while it runs, so what a CLI is told only
-once, at the start, has those of a project manager in it too.
+A chat of the user's own can lead with `lead_project`. The user confirms a change of project, a choice of
+terminal or the replacement of a manager. An adopted chat keeps its own permissions and stays open when
+it loses the seat. Its tools change while it runs, so lists fixed at the start include the manager's tools too.
 
-**Which terminal a chat is in** can't be read from `HC_TERMINAL_ID`. OpenCode and Codex run the tools of all chats in one
-service in the background, which has the variables of the chat that was opened first and goes on when that one is closed. So a
+**Which terminal a chat is in** can't be read from `HC_TERMINAL_ID`. A background service can start the tools
+of several chats with the environment of the first terminal, even after it closes. So a
 chat of the user's own is in a terminal only if its tools run in the session of that terminal (`agent_tools/src/hub_link.rs`).
 All others are assistants: they may look things up, ask and propose. What Intendo starts itself is believed, with a role or
 without one (`OWN_TOOLS_VARIABLE`), as its tools are for that chat alone.
@@ -100,7 +99,11 @@ editor's alone. This is what makes approval the user's.
 
 ## How a plan runs
 
-**Proposed.** `plan.propose` is checked: ids, `after` without circles, a review names a step that
+**Proposed.** The hub checks in the background that Git can make branches here. It tells the project
+manager what is missing with `my_work` too. When Git answers, the hub checks the caller and project
+again, as a chat can move meanwhile.
+
+`plan.propose` is checked: ids, `after` without circles, a review names a step that
 writes, a test names the steps whose result it tries, every agent is saved or new, its CLI is installed
 and suited for the role, at most 12 branches and 20 steps in each. A newer proposal of the same agent replaces the older one.
 
@@ -110,6 +113,8 @@ what the user approved differently. Then every branch starts whose `after` are a
 
 **A branch starts** with a folder of its own, from its `Base`, or from the branch it builds on. If
 it has a manager, that one is started there with the goal. If not, its steps run as they are.
+If the hub loses the result of a start, it finds the folder by `branch.<name>.intendoOwner` and checks
+the worktree against Git. The owner includes the plan number because two plans can use the same branch id.
 
 What the user wants about who does the work ("let Codex write it") is the branch's `staffing`. Only
 the branch's manager is told, because an employee would take it for its own task. So a branch without
@@ -208,10 +213,9 @@ only told.
   to the hub: whoever plans quotes it with the plan (`user_asked`), and it is shown as a quote. A merge says that it was checked
   only if git merged exactly what the checks ran on. When a step gets another task, that is written down too, as what
   was said before is not about the new one.
-- `history` answers from the plans (`core/history.rs`), and from git for a line or an exact text (`hub/history.rs`), which is read
-  outside of the hub's own loop. A commit that a step has recorded is proof. The title of a step in a commit is only
-  "possible". It gives no more than about 500 tokens, except for one job by its id. The facts of the project that share words
-  with the job come first, as the reason for something is often no part of the job that did it.
+- `history` looks in the plans, project facts and answers between agents. Git can trace a line or an exact
+  text. A commit recorded by a step is proof. A matching title or an answer that cites the file is a clue.
+  Up to five answers come as excerpts. Ask by id (`answer-14`) for the whole answer.
 - What the user edited in the folder is committed as theirs before anybody goes on (`keep_edits`), and the checks run
   again before a merge.
 
@@ -243,8 +247,9 @@ changes, it inherits the first one's destination instead. The hub tells the mana
 1. `Checking`: the checks of all its steps run on what the merge would result in, in a folder
    `worktrees/<branch>/.trial` that is thrown away afterwards. A check that passed on this very work
    does not run again if the project has nothing new. The user can stop it, or merge without waiting.
-2. `Joining`: git merges, but only if the project is still at the commit that was tried. Otherwise it
-   is tried again.
+2. `Joining`: after a check, a change of either commit means another try. The two parents identify the
+   merge even if a hook has already put another commit above it. Only the files of the merge itself count
+   when saying whether it was checked.
 3. `Refused`: a check failed, both changed the same lines, or the user's own unsaved changes are in the
    way. Nothing in the project was changed. The user can send the branch back, try again, or merge in
    spite of a failed check. Whoever is sent the branch gets the reason and what the check printed, and
@@ -278,14 +283,15 @@ or open an old one in the same agent, such as with `/resume`. The hub keeps this
 | What holds for the project | `projects/<project>/memory.md` | Everybody who starts in the project, and every connected chat that calls `my_work` |
 | What one saved agent keeps in mind | Its own `memory.md` | That agent |
 
-**Two tools do all of it, the same in every CLI.** `remember` writes the last three; the agent says what the fact
-is about, and takes back one that is not true any more with `instead_of`. Whoever is told facts is told that too,
-as a fault that a tester notes is often repaired minutes later. On a branch only its manager takes one back, as
-what the user decided is among them. If two facts differ, the later one counts. What the user decided says so, with the
-day and their words, as nobody who comes later could tell it from what an agent found out. An agent can take its own
-conclusion for a decision, so it has to give the words, and the user finds them in the project memory. `my_work` gives everything in the
-table back, as it is now. A chat of the user's own has no rules and no task, and gets what is known about the project. What the user writes between `<!--` and `-->` in these files is left out
-(`agent_files::notes`).
+`my_work` gives the agent its rules, current task, requests and what is known now. `remember` writes the last
+three kinds of memory. A decision carries the day and the user's words. If two facts differ, the later one
+counts. An agent can replace or withdraw one with `instead_of`. On a branch only its manager may do that.
+Comments between `<!--` and `-->` in the files are left out.
+
+**An open point** is a question for the project that outlives a chat. Managers and the user's own chats
+can list or settle points with `open_points`. The project manager gets the oldest three with `my_work`.
+For a point that needs the user, a chat must give their answer in `users_words`, read as for `remember`.
+The chat stays the author of the result. The hub keeps up to 20 open points and the last 50 results per project.
 
 **A fact is told with what the code has lost since** (`agent_hub/src/facts.rs`), such as "Not in the code of the project's own
 folder any more: `old_name` since 2026-12-26 (6f6681b)". Git says that, and no model: something that the fact quotes was there
@@ -299,14 +305,18 @@ conversation. What our tool server says about itself (`instructions` in MCP) and
 it too, for a conversation without the rules. Claude goes by those alone. Codex shows them to its model, which
 did not act on them (gpt-5.6-luna, 26 Dec 2026). No CLI has a hook or a file of its own for this.
 
-What the role may do holds in any case, because the CLI is held to that from outside.
-
 ## Messages to agents
 
-An agent never waits in a call for others: its turn ends, so the user can talk to it at any time.
-What happens meanwhile comes to it as a message, typed into its terminal once it is idle, several at
-once if there are several. It says who it is from, so that nobody takes what another agent wants for what the
-user wants.
+**A request between chats** waits in `ask_agent`. With `wait: false` or when the call runs out of time,
+the answer comes later in the asker's terminal. Without a terminal the chat calls `check_request` by number.
+
+When the last wait breaks or the hub restarts, the asker has 30 seconds to come back. Then the hub
+queues the answer for its terminal, even if it came in the gap. A new wait cancels a queued message.
+Count the answer as given only once written to the socket. If the hub can't tell whether a message
+reached the terminal, `my_work` gives the number for `check_request`.
+
+**News of a plan** comes in messages when the terminal is idle, several at once if there are several.
+Each says who it is from, so that nobody takes another agent's words for the user's.
 
 | To | About |
 | --- | --- |
@@ -337,15 +347,42 @@ manager is started again by the user.
 What an agent has to be told is kept with the plan as a fact, such as "step `tests` has failed", and
 put into words when it can be delivered. So nobody hears of something that is no longer true.
 
-"Needs you" is never stored in the plan. It is the status of the agent, and `Branch::standing` works
-out what is most urgent.
+## What waits for the user
+
+`ProjectState::waiting()` puts decisions on plans and branches, agents that need the user, questions for
+the user and problems in files in one list. The oldest comes first, unknown dates last. The recap counts
+that list. The active plans in `history` use its part for each plan, `Plan::waiting()`.
+
+`Core::take_effects(now_ms)` dates a new or changed branch wait after the revision comparison and
+before saving. Dating alone must never make a click stale. Only the time is saved. On load the branch
+gives the reason again, so an old wait without a date stays undated. Starting a merge check ends the
+wait. Stopping the check starts a new one.
 
 ## The chat of the user with a manager
 
-The user can write to the manager of a project or of a branch in Intendo, and gets the answer there (`core/user_chat.rs`,
-[`ChatMessage`](../../crates/agent_hub_client/src/user_chat.rs)). It is the same for every CLI, because nothing of a CLI is read
-for it: what the user writes (`WriteToManager`) is typed like every other message to an agent, and the manager answers with the
-tool `tell_user`. The words it writes into its own terminal are not shown in the chat.
+The app does not show a separate manager chat. You talk to each manager in its terminal.
+To try the answer handling for the window, set `INTENDO_MANAGER_WINDOW=1` in the environment of
+`intendo-agents hub` before it starts, then start a new manager. This leaves running managers alone.
+
+The code for the window (`agent_chat`) uses [`ChatMessage`](../../crates/agent_hub_client/src/user_chat.rs).
+What the user writes (`WriteToManager`) is typed like every other message to an agent (`core/user_chat.rs`).
+The answer comes in one of two ways, and never from the screen or the files of a CLI:
+
+- **The CLI hands it over** (`core/turns.rs`, [`ReportTurn`](../../crates/agent_hub_client/src/turn.rs)). It runs our program when a
+  turn begins, while the manager writes, and when the turn ends. The manager answers as in its terminal, so the user reads it as
+  it is written and it costs nothing more. The recipe of each CLI translates its words (`Recipe::reports_turns`): Claude tells all of
+  it, Codex only the end. During a trial, `core/starts.rs` marks these managers with `intendo.turns` when it starts them.
+- **The manager uses the tool `tell_user`**, in every other CLI and in a chat that the user brought along. That is one more
+  request to the model for each answer, about 3,400 tokens in a new conversation.
+
+What the user writes goes in as it is if the CLI hands the answer over. Otherwise a sentence about `tell_user` stands below it.
+
+- **A turn belongs to whoever began it.** A CLI reports all of its turns. One that began with a message of the user is shown, and so is
+  one that began with news for the project manager. When another chat has asked, that one gets the answer, and when the user types into
+  the terminal, the answer stays there. The hub knows it because it compares the words that a turn began with to what it has typed.
+- **A `/command` is typed alone**, and its message stays `Given`: what it does is in the terminal.
+- **Whoever is stopped has not answered.** Claude says so. Codex says nothing, so a turn that has ended without a report counts as one
+  without an answer.
 
 - **The chat belongs to the seat**, not to the terminal or the conversation. A new manager is told what was said last and gets what
   the one before left open. `my_work` gives it back to one whose conversation was shortened. A manager that has left its branch is
@@ -354,13 +391,17 @@ tool `tell_user`. The words it writes into its own terminal are not shown in the
   typed. So one that may have arrived is never typed again by itself. It is named with the next one, or when the manager
   hands in its branch.
 - **What a manager changes in a plan is an answer too**: a proposal, other steps, work that it sends back. Whoever ends their turn
-  without an answer is reminded once. After that the message says that none came, and the user can look into the terminal.
+  without an answer is reminded once, unless the CLI hands over what is said: then nothing was. After that the message says that none
+  came, and the user can look into the terminal.
 - **A manager that waits for something has not answered yet**, whatever it says in between. The hub knows that from what is open: a
   try-out, a request, a question to its own manager. No model has to say so.
+- **Choices are part of the text.** If a manager ends with a question and a line `- [ ] ...` for each choice (`ChatMessage::choices`),
+  they are buttons, and a click sends those words. A tool for it would cost one more request for each question, and a
+  terminal would not show it.
 - **Nothing is approved here.** A "yes" is a message like any other. Plans, permissions and merges have their buttons.
 
-`ProjectState::chat_with` has the messages, and `Change::Chat` each new or changed one. Employees have no such chat. The
-hub gives it to the editor alone.
+`ProjectState::chat_with` has the messages, and `Change::Chat` each new or changed one. `ProjectState::written_by` has what a
+manager is writing now, which is not saved. Employees have no such chat. The hub gives all of it to the editor alone.
 
 ## Limits of a plan
 
@@ -386,9 +427,10 @@ every five minutes, because the user may have paid for more.
 
 ## Models, limits and tokens
 
-The hub asks each installed CLI for its models with their efforts, and for what is left of the user's
-limits (`agent_launch::models`). None of these questions uses tokens. The project manager gets the
-answers with its tools, and the picker shows them. Whatever a CLI can't say is unknown, never made up.
+When a client watches a project the hub looks again for installed CLIs. On a Mac it reads the login
+shell's search path at most once a minute, as an installer can change it after the app starts.
+That scan asks only new or changed programs for models and limits. These questions use no tokens.
+The project manager and the picker get the answers.
 
 What the user saved an agent with is the user's decision, and what a branch manager plans later is not approved by
 anybody. So the tools refuse another model or effort for a saved agent without a reason (`why_not_its_own`,
@@ -433,6 +475,11 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
     worktrees/.removed              folders that are being deleted
 ```
 
+- The file watcher commits only the project's `memory.md` to the local Git directory `.history` beside it.
+  The recap takes new lines still present there, outcomes from plans and a count of answers from SQLite.
+- SQLite keeps the answers between chats. The hub loads pending requests and a recent set, and reads
+  older answers on demand. Create the `keep_requests` trigger **after** migrations. An older hub
+  (protocol 6) would refuse a migration containing it, and without it would delete the older answers.
 - A project is known by `intendo.project` in its git configuration. All its worktrees see it, it is
   not a file of the project, and it survives moving and renaming. Without git it is the path.
 - An agent's standing instructions are, in this order: the rules of its role, its `agent.md`, the memory of
@@ -460,6 +507,8 @@ agent. Before a branch is merged or discarded the editor ends them, after it ask
 - **A removed folder** is only moved to `.removed`, which takes no time, and deleted from there in the background.
 - **Whether two branches change the same file** (`agent_hub/src/overlaps.rs`) is found out by looking into each folder
   once, not once for each pair. A folder where nobody began or stopped is looked at again after 20 seconds.
+  Chats working in one folder hear about uncommitted files attributed to the others. This is a warning.
+  Only separate folders keep the changes apart.
 
 ## Starting an agent
 

@@ -63,6 +63,35 @@ fn a_branch_is_tried_before_it_is_merged_and_again_if_the_project_has_news() {
 }
 
 #[test]
+fn a_check_without_a_saved_tree_is_repeated_before_acceptance() {
+    let mut world = World::new();
+    let steps = vec![writes("api", Some("true"))];
+    let plan = world.propose(vec![branch("pr-1", false, steps)]).unwrap();
+    world.approve(plan);
+    world.holds = |job| matches!(job, Job::Accept { .. });
+    world.finish("pr-1-api", "done", None).unwrap();
+    world.core.change_plan_of(plan, |_, saved| {
+        let (_, record) = saved
+            .step_mut(&BranchId("pr-1".into()), &StepId("api".into()))
+            .unwrap();
+        record.handover.as_mut().unwrap().needs = crate::core::records::Needs::CheckAndReviews;
+    });
+    world.replace_hub();
+    assert_eq!(
+        world
+            .jobs
+            .iter()
+            .filter(|job| matches!(job, Job::Check { .. }))
+            .count(),
+        2
+    );
+    assert!(matches!(
+        world.step_state(plan, "pr-1", "api"),
+        StepState::Done { .. }
+    ));
+}
+
+#[test]
 fn an_older_hub_that_only_recorded_the_destination_needs_another_trial() {
     let (mut world, plan) = ready(false);
     let old = serde_json::from_str(r#"{"phase":"joining","onto":"abc"}"#).expect("old plan");
@@ -79,6 +108,40 @@ fn a_trial_with_nothing_left_never_starts_an_unchecked_merge() {
     world.trials.push_back(Trial::NothingNew);
     world.merge(plan, "pr-1").expect("already merged");
     assert_eq!(world.merge_jobs(), ["try"]);
+    let heard = world
+        .core
+        .hear_user(&Caller::Agent(USER_AGENT.into()))
+        .unwrap()
+        .join(" ");
+    assert!(
+        heard.contains("`main` already contains the work of `pr-1`"),
+        "{heard}"
+    );
+}
+
+#[test]
+fn a_merge_taken_back_at_once_leaves_the_branch_ready_with_its_files() {
+    let (mut world, plan) = ready(false);
+    world.holds = |job| matches!(job, Job::Merge { .. });
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Merge)
+        .unwrap();
+    let reason = "Git made the merge, but `main` does not have it any more";
+    world
+        .core
+        .done(world.held[0], Err(reason.into()), world.now_ms);
+    world.settle();
+    let branch = &world.core.plan(plan).unwrap().branches[0];
+    assert!(branch.place.is_some());
+    assert!(
+        matches!(branch.merging(), Some(Merging::Refused(refusal)) if refusal.reason == reason)
+    );
+    assert!(
+        !world
+            .jobs
+            .iter()
+            .any(|job| matches!(job, Job::RemoveBranch { .. }))
+    );
 }
 
 #[test]
@@ -121,8 +184,8 @@ fn a_branch_that_changes_nothing_is_read_and_closed() {
     assert!(fixes.contains("it is slow"), "{fixes}");
     let builds_on = world.jobs.iter().find_map(|job| match job {
         Job::StartBranch {
-            name, builds_on, ..
-        } if name == "pr-2" => Some(builds_on.as_slice()),
+            owner, builds_on, ..
+        } if owner.branch.0 == "pr-2" => Some(builds_on.as_slice()),
         _ => None,
     });
     let nothing = "what was only looked at isn't merged with the repair";
@@ -253,27 +316,102 @@ fn a_branch_without_a_manager_is_reviewed_again_after_it_was_sorted_out() {
 }
 
 #[test]
+fn a_refusal_while_disconnected_is_dated_without_changing_the_revision() {
+    let (mut world, plan) = ready(false);
+    world.holds = |job| matches!(job, Job::TryMerge { .. });
+    world
+        .decide_branch(plan, "pr-1", BranchDecision::Merge)
+        .unwrap();
+    world.core.herdr_disconnected();
+    let refused = world.now_ms + 1_000;
+    let result = Done::Tried(failed("The test failed"));
+    world.core.done(world.held[0], Ok(result), refused);
+    let revision = world.revision(plan, "pr-1");
+    assert_eq!(world.core.plan(plan).unwrap().waiting()[0].since_ms, None);
+    let effects = world.core.take_effects(refused);
+    let saved = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::SavePlan(saved) if saved.plan.id == plan => Some(&saved.plan),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(saved.waiting()[0].since_ms, Some(refused));
+    assert_eq!(saved.branches[0].revision, revision);
+    assert_eq!(world.revision(plan, "pr-1"), revision);
+    world.now_ms = refused + 20_000;
+    world.replace_hub();
+    assert_eq!(
+        world.core.plan(plan).unwrap().waiting()[0].since_ms,
+        Some(refused)
+    );
+}
+
+#[test]
+fn an_undated_wait_stays_unknown_until_the_reason_changes() {
+    let (mut world, plan) = ready(false);
+    // The field is omitted from the saved plan, as in older versions.
+    world.core.plans.get_mut(&plan).unwrap().plan.branches[0].waiting_since_ms = None;
+    world.replace_hub();
+    let original = branch("pr-1", false, vec![writes("api", Some("cargo test"))]);
+    let extra = branch("extra", false, vec![writes("docs", None)]);
+    world.change(plan, vec![original, extra]);
+    assert_eq!(world.core.plan(plan).unwrap().waiting()[1].since_ms, None);
+
+    world
+        .core
+        .change_plan_of(plan, |_, saved| {
+            saved.plan.branches[0].state = BranchState::Failed {
+                reason: "Folder lost".into(),
+            };
+        })
+        .unwrap();
+    let failed = world.now_ms + 1;
+    world.core.take_effects(failed);
+    assert_eq!(
+        world.core.plan(plan).unwrap().waiting()[1].since_ms,
+        Some(failed)
+    );
+}
+
+#[test]
 fn the_user_can_stop_the_checks_of_a_merge() {
     let (mut world, plan) = ready(true);
+    let first = world.core.plan(plan).unwrap().waiting()[0]
+        .since_ms
+        .unwrap();
     world.holds = |job| matches!(job, Job::TryMerge { .. });
     world
         .decide_branch(plan, "pr-1", BranchDecision::Merge)
         .expect("merge");
     assert_eq!(world.merging(plan), Some(Merging::Checking));
+    assert_eq!(
+        world.core.plan(plan).unwrap().branches[0].waiting_since_ms,
+        None
+    );
     assert_refused(world.finish("pr-1", "even more", None), "is being merged");
 
     world
         .decide_branch(plan, "pr-1", BranchDecision::StopMerge)
         .expect("stop");
     assert_eq!(world.stopped, world.held);
+    let since = world.core.plan(plan).unwrap().waiting()[0]
+        .since_ms
+        .unwrap();
+    assert!(since > first);
     let passed = Trial::Passed {
         onto: "abc".into(),
         work: "cab".into(),
+        tree: "tree".into(),
     };
     let late = Ok(Done::Tried(passed));
     world.core.done(world.held[0], late, world.now_ms);
     world.settle();
     assert_eq!(world.merging(plan), None);
+    assert_eq!(
+        world.core.plan(plan).unwrap().waiting()[0].since_ms,
+        Some(since)
+    );
     assert_eq!(world.merge_jobs(), ["try"]);
     assert_refused(
         world.decide_branch(plan, "pr-1", BranchDecision::StopMerge),

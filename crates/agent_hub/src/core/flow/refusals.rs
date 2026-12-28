@@ -125,17 +125,16 @@ fn questions_and_messages_have_to_say_something_to_somebody_there() {
 fn what_is_decided_has_to_be_open_to_decide() {
     let (mut world, plan) = running();
     let again = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
         decision: Decision::Approve {
             choices: vec![],
             limits: Default::default(),
         },
     };
-    assert_refused(
-        world.core.decide_plan(again, world.now_ms),
-        "does not wait to be approved",
-    );
+    assert_refused(world.core.decide_plan(again, world.now_ms), STALE);
     let merge = DecideBranch {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         decision: BranchDecision::Merge,
@@ -255,6 +254,7 @@ fn a_plan_needs_a_title_and_two_new_agents_two_names() {
         .propose(vec![branch("pr-1", false, vec![one, other])])
         .expect("propose");
     let decide = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
         decision: Decision::Approve {
             choices: vec![],
@@ -287,17 +287,15 @@ fn a_change_comes_from_whoever_may_with_a_reason() {
         why: String::new(),
     };
     let decide = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
-        decision: Decision::Cancel,
+        decision: Decision::Stop,
     };
     world
         .core
         .decide_plan(decide.clone(), world.now_ms)
         .expect("cancel");
-    assert_refused(
-        world.core.decide_plan(decide, world.now_ms),
-        "is over already",
-    );
+    assert_refused(world.core.decide_plan(decide, world.now_ms), STALE);
     assert_refused(
         world.core.change_plan(&own, change("x"), world.now_ms),
         "is not running, so propose it anew",
@@ -334,7 +332,9 @@ fn a_branch_that_is_being_merged_or_closed_is_left_alone() {
     world.settle();
     finish(&mut world, "pr-1", "all there", None).expect("finish");
     world.settle();
+    let revision = world.revision(plan, "pr-1");
     let decide = |decision| DecideBranch {
+        revision,
         plan,
         branch: BranchId("pr-1".into()),
         decision,
@@ -363,12 +363,70 @@ fn a_branch_that_is_being_merged_or_closed_is_left_alone() {
         world
             .core
             .decide_branch(&Caller::Editor, decide(BranchDecision::Merge), world.now_ms),
-        "pr-1 is being merged",
+        STALE,
     );
     assert_refused(
         world.decide_step(plan, "api", StepDecision::Accept),
         "pr-1 is being merged",
     );
+}
+
+#[test]
+fn a_permission_expires_even_before_the_next_timer() {
+    let mut world = World::new();
+    let ask = AskPermission {
+        tool: "Bash".into(),
+        detail: "ls".into(),
+        seconds: 1,
+    };
+    let caller = Caller::Agent(USER_AGENT.into());
+    let id = world
+        .core
+        .ask_permission(&caller, ask, world.now_ms)
+        .unwrap()
+        .0;
+    let answer = AnswerPermission { id, allow: true };
+    assert_refused(
+        world.core.answer_permission(answer, world.now_ms + 1000),
+        "expired",
+    );
+    assert_refused(
+        world.core.answer_permission(answer, world.now_ms + 1000),
+        "nothing waits",
+    );
+}
+
+#[test]
+fn a_permission_does_not_inherit_the_age_of_a_blocked_screen() {
+    let mut world = World::new();
+    let since = world.now_ms - 500;
+    world
+        .core
+        .terminal_updated(USER_AGENT, world.now_ms, |record| {
+            record.status = Some("blocked".into());
+            record.status_ms = Some(since);
+        });
+    let state = world.core.project_state(Path::new(ROOT));
+    assert_eq!(state.waiting()[0].since_ms, Some(since));
+
+    let ask = AskPermission {
+        tool: "Bash".into(),
+        detail: "ls".into(),
+        seconds: 60,
+    };
+    let caller = Caller::Agent(USER_AGENT.into());
+    world
+        .core
+        .ask_permission(&caller, ask, world.now_ms)
+        .unwrap();
+    let state = world.core.project_state(Path::new(ROOT));
+    assert!(matches!(
+        state.agent(USER_AGENT).unwrap().status,
+        AgentStatus::NeedsUser(Need::Permission(_))
+    ));
+    let waiting = state.waiting();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].since_ms, None);
 }
 
 #[test]
@@ -432,6 +490,7 @@ fn only_the_user_or_the_right_agent_may_do_the_rest() {
         "only whoever leads the branch takes back",
     );
     let accept = DecideStep {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         step: StepId("api".into()),

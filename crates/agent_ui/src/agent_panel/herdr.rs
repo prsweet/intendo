@@ -13,6 +13,7 @@ mod manager_view;
 mod new_agent;
 mod notices;
 mod opening;
+mod recap;
 mod running;
 mod saved;
 mod start;
@@ -24,6 +25,7 @@ mod test_project;
 mod test_support;
 mod tile;
 mod tiles;
+mod waiting_list;
 
 use agent_changes::ChangeTracker;
 use agent_hub_client::{BranchId, PlanId, ProjectState};
@@ -37,7 +39,7 @@ use terminal::terminal_settings::TerminalSettings;
 use self::{
     branch_page::BranchPanels,
     grid::DIVIDER_HITBOX,
-    manager_view::ManagerView,
+    manager_view::{ManagerView, NarrowMap},
     opening::{AgentTile, Opening},
     swarm::{Page, Place, SavedSwarm, Swarm, page_of, place_of},
 };
@@ -71,6 +73,7 @@ pub(super) struct HerdrView {
     manager: ManagerView,
     pub(super) swarm: Swarm,
     attention: attention::Attention,
+    waiting_list: waiting_list::WaitingList,
     changes: Entity<ChangeTracker>,
     /// The folder that is followed in git for each agent on screen.
     tracked: HashMap<TerminalId, PathBuf>,
@@ -103,12 +106,18 @@ struct FollowedProject {
 pub(super) struct SavedLayout {
     view: View,
     swarm: SavedSwarm,
+    #[serde(default)]
+    waiting_folded: bool,
 }
 
 /// Whether agents are command line programs here, which is what the panel then
 /// offers. The built-in chat stays available.
 pub fn agents_are_terminals(cx: &App) -> bool {
     HcTerminals::try_global(cx).is_some() && TerminalSettings::get_global(cx).persistent_agents
+}
+
+fn work_overview(cx: &App) -> bool {
+    TerminalSettings::get_global(cx).agent_work_overview
 }
 
 pub(super) fn register_actions(workspace: &mut Workspace) {
@@ -178,7 +187,8 @@ impl HerdrView {
                 _ => {}
             }),
             cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
-                this.follow_project(window, cx)
+                this.follow_project(window, cx);
+                cx.notify();
             }),
         ];
         if let Some(terminals) = HcTerminals::try_global(cx) {
@@ -192,6 +202,7 @@ impl HerdrView {
             manager: ManagerView::default(),
             swarm: Swarm::default(),
             attention: attention::Attention::default(),
+            waiting_list: waiting_list::WaitingList::new(cx),
             changes,
             tracked: HashMap::default(),
             openings: HashMap::default(),
@@ -206,6 +217,7 @@ impl HerdrView {
         SavedLayout {
             view: self.view,
             swarm: self.swarm.to_save(),
+            waiting_folded: self.waiting_list.folded,
         }
     }
 
@@ -220,6 +232,25 @@ impl HerdrView {
 }
 
 impl AgentPanel {
+    pub fn requester_label(project: &ProjectState, address: &str, cx: &App) -> Option<Div> {
+        let text = work_overview(cx)
+            .then(|| agent_hub_store::working_for(project, address))
+            .flatten()?;
+        Some(
+            div()
+                .debug_selector(|| format!("requester-{address}"))
+                .min_w_0()
+                .max_w_1_2()
+                .child(
+                    Label::new(text)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .single_line()
+                        .truncate(),
+                ),
+        )
+    }
+
     pub fn offers_agents(&self, cx: &App) -> bool {
         // On a remote project the panel's terminals run over there, without Herdr.
         self.supports_terminal(cx) && self.project.read(cx).is_local() && agents_are_terminals(cx)
@@ -228,6 +259,17 @@ impl AgentPanel {
     /// Shows the project manager, or how to start one.
     pub fn show_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.go_to(Place::Manager, window, cx);
+    }
+
+    pub(super) fn refresh_manager_choices(&self, cx: &App) {
+        if (self.herdr.view == View::Manager || self.shows_pinned_manager())
+            && let Some(project) = &self.herdr.project
+            && let Some(state) = project.agents.read(cx).state()
+            && (state.project_manager().is_none() || self.herdr.manager.is_replacing)
+            && let Some(store) = AgentHubStore::try_global(cx)
+        {
+            store.read(cx).refresh(&project.agents);
+        }
     }
 
     /// Shows the page of a branch.
@@ -300,6 +342,7 @@ impl AgentPanel {
         }
         self.restore_manager_layout();
         self.set_place(place);
+        self.refresh_manager_choices(cx);
         if matches!(self.base_view, BaseView::AgentThread { .. }) {
             self.set_base_view(BaseView::Uninitialized, false, window, cx);
         }
@@ -398,6 +441,7 @@ impl AgentPanel {
         if self.offers_agents(cx) {
             self.herdr.view = layout.view;
             self.herdr.swarm = Swarm::restore(layout.swarm);
+            self.herdr.waiting_list.folded = layout.waiting_folded;
         }
     }
 
@@ -421,7 +465,10 @@ impl AgentPanel {
                 let agents = store.update(cx, |store, cx| store.project(&folder, cx));
                 FollowedProject::new(agents, window, cx)
             });
+        // The sidebar can keep a project alive across a new installation.
+        self.refresh_manager_choices(cx);
         self.herdr.attention = attention::Attention::default();
+        self.herdr.waiting_list.reset();
         self.project_changed(window, cx);
     }
 
@@ -530,20 +577,25 @@ impl AgentPanel {
     }
 
     /// Everything of AI mode, for the space that Zed's panel has for a chat.
-    pub(super) fn render_agents(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_agents(&self, narrow: NarrowMap, cx: &mut Context<Self>) -> AnyElement {
         let page = match self.place(cx) {
             Place::Manager => None,
             Place::Page(Page::Own) => Some(self.render_own_agents(cx)),
             Place::Page(Page::Branch(plan, branch)) => Some(self.render_branch(plan, &branch, cx)),
         };
-        self.render_manager(page, cx)
+        self.render_manager(page, narrow, cx)
     }
 
     /// Puts the switch above whatever the panel shows, and what needs the user
     /// below it.
     pub(super) fn render_ai_mode(&self, main: Div, cx: &mut Context<Self>) -> AnyElement {
         if !self.offers_agents(cx) || !self.has_open_project(cx) {
-            return main.into_any_element();
+            return main
+                .when(
+                    matches!(self.visible_surface(), VisibleSurface::Terminal(_)),
+                    |main| main.child(self.render_agents(NarrowMap::Full, cx)),
+                )
+                .into_any_element();
         }
         // A chat is neither of the two.
         let shown = match self.visible_surface() {
@@ -573,17 +625,37 @@ impl AgentPanel {
                     .child(ui::Divider::vertical())
                     .child(self.render_tabs(cx)),
                 Some(View::Manager) | None => header.child(div().flex_1()),
-            })
-            .when(shown == Some(View::Manager), |header| {
-                header.children(self.render_chart_button(cx))
-            })
-            .child(self.render_menu(cx));
-        v_flex()
-            .size_full()
-            .child(header)
-            .child(div().relative().flex_1().min_h_0().child(main))
-            .children(self.render_attention(cx))
-            .into_any_element()
+            });
+        let panel = |main: AnyElement, narrow: NarrowMap, cx: &mut Context<Self>| {
+            let header = header
+                .when(shown == Some(View::Manager), |header| {
+                    header.children(self.render_chart_button(narrow, cx))
+                })
+                .child(self.render_menu(cx));
+            v_flex()
+                .size_full()
+                .child(header)
+                .child(div().relative().flex_1().min_h_0().child(main))
+        };
+        if work_overview(cx) {
+            let narrow = self.narrow_map(cx);
+            let main = if shown.is_some() {
+                let main = main.child(self.render_agents(narrow, cx));
+                let main = self.measure_map_space(main, narrow, cx);
+                self.with_recap(main.into_any_element(), cx)
+            } else {
+                main.into_any_element()
+            };
+            self.with_waiting_list(panel(main, narrow, cx), cx)
+                .into_any_element()
+        } else {
+            let main = main.when(shown.is_some(), |main| {
+                main.child(self.render_agents(NarrowMap::Full, cx))
+            });
+            panel(main.into_any_element(), NarrowMap::Full, cx)
+                .children(self.render_attention(cx))
+                .into_any_element()
+        }
     }
 
     fn render_switch(

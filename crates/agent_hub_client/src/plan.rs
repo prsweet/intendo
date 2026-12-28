@@ -161,6 +161,8 @@ impl PlanState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanChange {
+    #[serde(default)]
+    pub number: u32,
     pub by: Party,
     /// What is different, in a sentence for the user.
     pub why: String,
@@ -170,6 +172,15 @@ pub struct PlanChange {
 }
 
 impl Plan {
+    pub fn proposed(&self) -> Proposed {
+        match &self.change {
+            Some(change) => Proposed::Change {
+                number: change.number,
+            },
+            None => Proposed::Plan,
+        }
+    }
+
     /// Proposed, with nothing started.
     pub fn new(
         id: PlanId,

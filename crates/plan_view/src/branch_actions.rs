@@ -57,6 +57,7 @@ pub enum ToolbarOf {
 /// What it wants to know from the user before it goes on.
 enum Asks {
     WhetherTo {
+        revision: u64,
         button: Decides,
         decision: BranchDecision,
         question: SharedString,
@@ -245,7 +246,22 @@ impl BranchActions {
         Some(Tree::of(&plan, project.agents()))
     }
 
-    fn decide(&mut self, button: Decides, decision: BranchDecision, cx: &mut Context<Self>) {
+    fn decide(
+        &mut self,
+        revision: u64,
+        button: Decides,
+        decision: BranchDecision,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .plan(cx)
+            .and_then(|plan| plan.branch(&self.branch))
+            .is_none_or(|branch| branch.revision != revision)
+        {
+            self.sending = Sending::Failed(button, agent_hub_client::STALE.into());
+            cx.notify();
+            return;
+        }
         // They would be left in a folder that is gone.
         let folder_is_free = match decision {
             BranchDecision::Merge
@@ -255,6 +271,7 @@ impl BranchActions {
             _ => Task::ready(Ok(())),
         };
         let call = DecideBranch {
+            revision,
             plan: self.plan,
             branch: self.branch.clone(),
             decision,
@@ -286,7 +303,7 @@ impl BranchActions {
     }
 
     /// Asks once more if something would be lost or stopped by it.
-    pub(crate) fn ask_or_decide(&mut self, button: Decides, cx: &mut Context<Self>) {
+    pub(crate) fn ask_or_decide(&mut self, revision: u64, button: Decides, cx: &mut Context<Self>) {
         let Some(tree) = self.tree(cx) else {
             return;
         };
@@ -321,22 +338,29 @@ impl BranchActions {
         match loses {
             Some(loses) => {
                 self.asks = Some(Asks::WhetherTo {
+                    revision,
                     button,
                     decision,
                     question: loses.into(),
                 });
                 cx.notify();
             }
-            None => self.decide(button, decision, cx),
+            None => self.decide(revision, button, decision, cx),
         }
     }
 
-    fn ask_for_note(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_for_note(
+        &mut self,
+        revision: u64,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let note = cx.new(|cx| Note::new(text, "Send back", window, cx));
         let subscriptions = [
-            cx.subscribe(&note, |this, _, SendNote(note), cx| {
+            cx.subscribe(&note, move |this, _, SendNote(note), cx| {
                 let decision = BranchDecision::SendBack { note: note.clone() };
-                this.decide(Decides::SendBack, decision, cx)
+                this.decide(revision, Decides::SendBack, decision, cx)
             }),
             cx.subscribe(&note, |this, _, _: &DismissEvent, cx| this.stop_asking(cx)),
         ];

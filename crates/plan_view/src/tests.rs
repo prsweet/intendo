@@ -213,8 +213,11 @@ impl<'a> Test<'a> {
     }
 }
 
-fn decides(decision: Value) -> Vec<(&'static str, Value)> {
-    vec![("plan.decide", json!({"id": 4, "decision": decision}))]
+fn decides(about: Value, decision: Value) -> Vec<(&'static str, Value)> {
+    vec![(
+        "plan.decide",
+        json!({"id": 4, "about": about, "decision": decision}),
+    )]
 }
 
 #[gpui::test]
@@ -232,16 +235,19 @@ fn approving_sends_what_the_user_changed(cx: &mut TestAppContext) {
     test.click("approve");
     assert_eq!(
         test.hub.take_calls(),
-        decides(json!({
-            "decision": "approve",
-            "choices": [{
-                "branch": "cart",
-                "step": "cart",
-                "who": serde_json::to_value(AgentChoice::saved("reviewer"))
-                .unwrap(),
-            }],
-            "limits": {"sessions": 5, "cart": 1},
-        }))
+        decides(
+            json!("plan"),
+            json!({
+                "decision": "approve",
+                "choices": [{
+                    "branch": "cart",
+                    "step": "cart",
+                    "who": serde_json::to_value(AgentChoice::saved("reviewer"))
+                    .unwrap(),
+                }],
+                "limits": {"sessions": 5, "cart": 1},
+            })
+        )
     );
 }
 
@@ -434,16 +440,20 @@ fn two_fingers_zoom_the_chart_around_them(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_a_plan_may_use_can_be_changed_before_it_runs_and_while_it_does(cx: &mut TestAppContext) {
     let mut test = Test::of(Example::Proposed, cx);
-    let set = |at_once: u32, tokens: u64| {
+    let set = |previous: u64, at_once: u32, tokens: u64| {
+        let before = json!({"at_once": 6, "tokens": previous});
         let budget = json!({"at_once": at_once, "tokens": tokens});
-        vec![("plan.set_budget", json!({"plan": 4, "budget": budget}))]
+        vec![(
+            "plan.set_budget",
+            json!({"plan": 4, "before": before, "budget": budget}),
+        )]
     };
     test.change(|state| state.plans[0].budget.tokens = Some(2_000_000));
     assert!(!test.is_shown("budget-warning"));
     test.click("more-agents");
-    assert_eq!(test.hub.take_calls(), set(7, 2_000_000));
+    assert_eq!(test.hub.take_calls(), set(2_000_000, 7, 2_000_000));
     test.click("fewer-tokens");
-    assert_eq!(test.hub.take_calls(), set(6, 1_500_000));
+    assert_eq!(test.hub.take_calls(), set(2_000_000, 6, 1_500_000));
 
     test.change(|state| state.plans[0].budget.tokens = Some(10_000));
     assert!(test.is_shown("budget-warning"), "it needs more than that");
@@ -455,7 +465,7 @@ fn what_a_plan_may_use_can_be_changed_before_it_runs_and_while_it_does(cx: &mut 
     test.change(|state| *state = running);
     assert!(test.is_shown("budget-warning"), "they are used up");
     test.click("more-tokens");
-    assert_eq!(test.hub.take_calls(), set(6, 10_000));
+    assert_eq!(test.hub.take_calls(), set(0, 6, 10_000));
 }
 
 #[gpui::test]
@@ -502,7 +512,26 @@ fn a_change_is_decided_with_the_same_buttons(cx: &mut TestAppContext) {
     test.click("cancel");
     assert_eq!(
         test.hub.take_calls(),
-        decides(json!({"decision": "cancel"}))
+        decides(
+            json!({"change": {"number": 1}}),
+            json!({"decision": "cancel"})
+        )
+    );
+}
+
+#[gpui::test]
+fn a_note_keeps_the_change_that_was_open_when_it_began(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::Changing, cx);
+    test.click("ask-for-changes");
+    test.cx.simulate_input("Smaller steps");
+    test.change(|state| state.plans[0].change.as_mut().unwrap().number += 1);
+    test.press("enter");
+    assert_eq!(
+        test.hub.take_calls(),
+        decides(
+            json!({"change":{"number":1}}),
+            json!({"decision":"ask_for_changes","note":"Smaller steps"})
+        )
     );
 }
 
@@ -522,7 +551,10 @@ fn a_note_stays_until_it_has_arrived(cx: &mut TestAppContext) {
     test.press("enter");
     assert_eq!(
         test.hub.take_calls(),
-        decides(json!({"decision": "ask_for_changes", "note": "Smaller steps"}))
+        decides(
+            json!("plan"),
+            json!({"decision": "ask_for_changes", "note": "Smaller steps"})
+        )
     );
     assert!(!test.is_shown("failure"));
     assert!(!test.is_shown("note"));
@@ -549,6 +581,28 @@ fn what_the_user_chose_is_still_there_in_the_next_proposal(cx: &mut TestAppConte
     let calls = test.hub.take_calls();
     assert_eq!(calls[0].1["id"], 5);
     assert_eq!(calls[0].1["decision"]["limits"], json!({"sessions": 4}));
+}
+
+#[gpui::test]
+fn a_cancelled_plan_can_be_opened_explicitly_beside_an_active_one(cx: &mut TestAppContext) {
+    let mut test = Test::of(Example::Proposed, cx);
+    test.change(|state| {
+        let mut active = state.plans[0].clone();
+        active.id = PlanId(5);
+        state.plans[0].state = PlanState::Cancelled;
+        state.plans.push(active);
+    });
+    assert_eq!(test.shown_plan(), Some(5));
+    test.view.update_in(test.cx, |view, window, cx| {
+        view.show_explicitly(PlanId(4), cx);
+        view.show_branch_details(&BranchId("sessions".into()), window, cx);
+        assert!(view.detail.is_some());
+    });
+    test.change(|state| state.plans[1].title = "Another plan".into());
+    assert_eq!(test.shown_plan(), Some(4));
+    test.view
+        .update(test.cx, |view, cx| view.show(PlanId(5), cx));
+    assert_eq!(test.shown_plan(), Some(5));
 }
 
 #[gpui::test]
@@ -616,7 +670,7 @@ fn a_step_that_failed_can_be_sent_back_or_accepted(cx: &mut TestAppContext) {
     test.press("enter");
     test.click("accept-step");
     let decides = |decision: Value| {
-        let step = json!({"plan": 4, "branch": "cart", "step": "cart", "decision": decision});
+        let step = json!({"plan": 4, "branch": "cart", "revision": 0, "step": "cart", "decision": decision});
         ("plan.decide_step", step)
     };
     assert_eq!(
@@ -782,7 +836,7 @@ fn it_asks_before_something_is_lost_or_stopped(cx: &mut TestAppContext) {
     test.click("confirm-stop");
     assert_eq!(
         test.hub.take_calls(),
-        decides(json!({"decision": "cancel"}))
+        decides(json!("plan"), json!({"decision": "stop"}))
     );
 }
 

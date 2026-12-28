@@ -32,7 +32,10 @@ pub fn bring_over() -> Result<()> {
 }
 
 pub fn read(root: &Path) -> Result<Files> {
-    let files = project(root)?;
+    read_files(&project(root)?)
+}
+
+fn read_files(files: &ProjectFiles) -> Result<Files> {
     let agents = files.agents()?;
     let teams = files.teams()?;
     let mut problems = agents.problems;
@@ -73,6 +76,11 @@ fn follow_until_closed(
         let changes = changes.clone();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = &event
+                    && event.kind.is_access()
+                {
+                    return;
+                }
                 if let Err(error) = event {
                     log::warn!("watching saved files: {error}");
                 }
@@ -81,16 +89,31 @@ fn follow_until_closed(
                 }
             })
             .context("watching saved files")?;
-        for path in watched(&projects) {
+        let folders = projects
+            .iter()
+            .map(|(id, root)| (id, root, project(root)))
+            .collect::<Vec<_>>();
+        for path in watched(
+            folders
+                .iter()
+                .filter_map(|(_, _, files)| files.as_ref().ok()),
+        ) {
             if let Err(error) = watcher.watch(&path, RecursiveMode::NonRecursive) {
                 log::warn!("watching {}: {error}", path.display());
             }
         }
-        for (id, root) in &projects {
-            let saved = read(root).unwrap_or_else(|error| {
-                log::warn!("reading what is saved for {}: {error:#}", root.display());
-                Files::default()
-            });
+        for (id, root, files) in folders {
+            let saved = files
+                .and_then(|files| {
+                    if let Err(error) = files.save_memory_history() {
+                        log::warn!("saving memory history for {}: {error:#}", root.display());
+                    }
+                    read_files(&files)
+                })
+                .unwrap_or_else(|error| {
+                    log::warn!("reading what is saved for {}: {error:#}", root.display());
+                    Files::default()
+                });
             if known.get(id) != Some(&saved) {
                 known.insert(id.clone(), saved.clone());
                 if !send(id.clone(), saved) {
@@ -114,17 +137,15 @@ fn follow_until_closed(
 /// The folders that hold what is saved, or the nearest one that is there of those that
 /// will, and the rules in the project itself. Not the whole project: a build in it would
 /// never let this rest.
-fn watched(projects: &BTreeMap<String, PathBuf>) -> Vec<PathBuf> {
+fn watched<'a>(projects: impl IntoIterator<Item = &'a ProjectFiles>) -> Vec<PathBuf> {
     let mut bases = Vec::new();
     let mut watched = Vec::new();
-    for root in projects.values() {
-        match project(root) {
-            Ok(files) => {
-                bases.extend([files.home().folder().to_owned(), files.folder().to_owned()]);
-                watched.extend(files.rule_files());
-            }
-            Err(error) => log::warn!("finding the files of {}: {error:#}", root.display()),
+    for files in projects {
+        bases.extend([files.home().folder().to_owned(), files.folder().to_owned()]);
+        if files.folder().is_dir() {
+            watched.push(files.folder().to_owned());
         }
+        watched.extend(files.rule_files());
     }
     for base in bases {
         for kind in ["agents", "teams"] {
@@ -147,4 +168,21 @@ fn watched(projects: &BTreeMap<String, PathBuf>) -> Vec<PathBuf> {
     watched.sort();
     watched.dedup();
     watched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_folder_is_watched_even_when_agents_and_teams_have_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::at(directory.path().join("home"));
+        let files = home.project(directory.path()).unwrap();
+        let folder = files.folder().to_owned();
+        for name in ["agents", "teams"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        assert!(watched([&files]).contains(&folder));
+    }
 }

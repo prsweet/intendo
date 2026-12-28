@@ -20,6 +20,13 @@ struct Project {
     repository: Repository,
 }
 
+fn owner(plan: u64, id: &str) -> BranchOwner {
+    BranchOwner {
+        plan: PlanId(plan),
+        branch: BranchId(id.into()),
+    }
+}
+
 impl Project {
     fn new() -> Self {
         let around = tempfile::tempdir().unwrap();
@@ -49,7 +56,7 @@ impl Project {
         let worktrees = self.worktrees();
         block_on(
             self.repository
-                .start_branch(&worktrees, id, from, builds_on),
+                .start_branch(&worktrees, &owner(1, id), from, builds_on),
         )
     }
 
@@ -70,7 +77,7 @@ impl Project {
     }
 
     fn accept(&self, branch: &BranchPlace, step: &StepPlace, message: &str) {
-        block_on(self.repository.accept(branch, step, message)).unwrap();
+        block_on(self.repository.accept(branch, step, message, None)).unwrap();
     }
 
     fn merge(&self, branch: &BranchPlace) -> Result<Merged> {
@@ -278,7 +285,7 @@ fn everything_goes_on_after_the_project_was_renamed() {
 
     let repository = block_on(Repository::open(renamed.clone())).unwrap();
     assert!(block_on(repository.commit(&step.folder, "Work")).unwrap());
-    block_on(repository.accept(&branch, &step, "The API")).unwrap();
+    block_on(repository.accept(&branch, &step, "The API", None)).unwrap();
     block_on(repository.remove_step(&branch, &step)).unwrap();
     assert!(matches!(
         block_on(repository.merge(&branch, "Merge it", None)).unwrap(),

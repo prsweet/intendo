@@ -1,4 +1,6 @@
-use agent_hub_client::{Base, Branch, BranchState, Plan, PlanState, Standing, StepKind, StepState};
+use agent_hub_client::{
+    Base, BranchState, BranchWait, Plan, Standing, StepKind, StepState, WaitingItem,
+};
 use agent_hub_store::merging_in_words;
 
 use crate::tree::{Mark, Tree, TreeBranch, TreeStep};
@@ -184,30 +186,32 @@ fn numbered(one: &str, many: &str, numbers: &[usize]) -> String {
 /// What to say of running plans instead of that they run, once all that is left of
 /// one is for the user to merge or to read.
 pub fn left_for_user<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> Option<String> {
-    let left = plans.into_iter().flat_map(only_for_user);
-    let (to_read, to_merge): (Vec<_>, Vec<_>) = left.partition(|branch| branch.only_looks());
-    let does = match (to_read.len(), to_merge.len()) {
+    let mut to_read = 0;
+    let mut to_merge = 0;
+    for plan in plans {
+        if plan.branches.iter().any(|branch| {
+            !branch.state.is_over() && !matches!(branch.state, BranchState::Ready { .. })
+        }) {
+            continue;
+        }
+        for item in plan.waiting() {
+            match item.what {
+                WaitingItem::Branch(_, _, BranchWait::Read) => to_read += 1,
+                WaitingItem::Branch(_, _, BranchWait::Merge) => to_merge += 1,
+                _ => {}
+            }
+        }
+    }
+    let does = match (to_read, to_merge) {
         (0, 0) => return None,
         (0, _) => "merge",
         (_, 0) => "read",
         _ => "look at",
     };
-    Some(match to_read.len() + to_merge.len() {
+    Some(match to_read + to_merge {
         1 => format!("1 branch to {does}"),
         count => format!("{count} branches to {does}"),
     })
-}
-
-/// The branches that wait for the user, if nothing else is left of the plan.
-fn only_for_user(plan: &Plan) -> Vec<&Branch> {
-    let open = plan.branches.iter();
-    let open = open.filter(|branch| plan.state == PlanState::Running && !branch.state.is_over());
-    let is_ready = |branch: &Branch| matches!(branch.state, BranchState::Ready { .. });
-    match open.clone().all(is_ready) {
-        // One whose merge is on its way or was refused says so itself.
-        true => open.filter(|branch| branch.merging().is_none()).collect(),
-        false => Vec::new(),
-    }
 }
 
 /// Where a branch starts, if that is not simply where the project is.

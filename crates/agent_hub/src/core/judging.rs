@@ -132,7 +132,10 @@ pub(super) fn what_is_judged(
             let whose = format!("You review step `{reviews}`. Its task was:\n{task}");
             (branch.step(reviews)?.draft.kind.check(), Some(whose))
         }
-        _ => (saved.record(id)?.passed.as_deref(), None),
+        _ => (
+            saved.passed(saved.record(id)?).map(|(check, _)| check),
+            None,
+        ),
     };
     let passed = check.map(|check| format!("`{check}` has succeeded on what is in your folder."));
     let copy = record.copy.as_ref()?;

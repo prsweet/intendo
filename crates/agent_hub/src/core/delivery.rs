@@ -9,7 +9,7 @@ use agent_hub_client::{Need, Outcome, RequestId};
 use super::news::Told;
 use super::records::plan_of;
 use super::terminals::{Activity, Delivered, StopReport, Terminal};
-use super::{Caller, Core, Effect, Sent};
+use super::{Caller, Core, Delivery, Effect, Sent, TerminalId};
 
 /// How long an agent that stopped may take to go on by itself, for example
 /// because an answer it waited for arrives.
@@ -49,6 +49,7 @@ impl Core {
             return;
         }
         self.wake_ms = None;
+        self.end_broken_waits(now_ms);
         self.waits_for_limits = false;
         loop {
             self.has_changed = false;
@@ -62,6 +63,7 @@ impl Core {
                     self.notice_answer(&address);
                     self.judge(&address, now_ms);
                     self.notice_stop(&address);
+                    self.end_lost_turn(&address, now_ms);
                     self.deliver(&address, now_ms);
                 } else if !self.has_tools(&address) {
                     continue;
@@ -206,12 +208,14 @@ impl Core {
             terminal.record.status.as_deref() == Some("idle"),
             terminal.cli(),
         );
+        let target = terminal.id();
         terminal.sending = Some(message.clone());
+        terminal.is_typed(&message, &text);
         if let Message::News(told) = &message {
             self.is_being_written(address, told);
         }
         self.effects.push(Effect::Send {
-            address: address.to_owned(),
+            terminal: target,
             text,
             only_if_idle,
             cli,
@@ -279,13 +283,27 @@ impl Core {
         terminal.is_some_and(|terminal| terminal.sending.is_some())
     }
 
+    #[cfg(test)]
     pub fn sent(&mut self, address: &str, sent: Sent, now_ms: u64) {
-        let Some(terminal) = self.terminals.get_mut(address) else {
+        let target = self.terminal_id(address).expect("the terminal is there");
+        self.sent_to(&target, sent, now_ms);
+    }
+
+    pub fn sent_to(&mut self, target: &TerminalId, sent: Sent, now_ms: u64) {
+        let address = &target.address;
+        let Some(terminal) = self
+            .terminals
+            .get_mut(address)
+            .filter(|it| it.record.created_ms == target.created_ms)
+        else {
             return;
         };
         let Some(message) = terminal.sending.take() else {
             return;
         };
+        if !matches!(sent, Sent::In { .. } | Sent::Unknown) {
+            terminal.was_not_typed();
+        }
         if let Message::News(told) = &message {
             self.was_written(address, told, &sent);
         }
@@ -312,12 +330,25 @@ impl Core {
         } else if terminal.stop == StopReport::ModelLimit {
             terminal.stop = StopReport::Known;
         }
+        // A reply can replace a screen while it is on its way. Its own delivery
+        // must survive the result of the earlier send, even if that send failed.
+        let superseded = match &message {
+            Message::Answer(id) => {
+                terminal.messages.contains(&message)
+                    || self
+                        .requests
+                        .get(id)
+                        .is_none_or(|saved| saved.delivery != Delivery::Later)
+            }
+            _ => false,
+        };
+        let unknown = sent == Sent::Unknown;
         let turn = match sent {
             Sent::In { turn } => turn,
             // Typing it twice would be worse than looking whether it arrived.
             Sent::Unknown => terminal.turn(),
             sent @ (Sent::NotNow | Sent::Question | Sent::ModelLimit) => {
-                if !matches!(message, Message::News(_)) {
+                if !superseded && !matches!(message, Message::News(_)) {
                     terminal.messages.push_front(message);
                 }
                 terminal.is_asking = sent == Sent::Question;
@@ -330,7 +361,9 @@ impl Core {
                 return self.advance(now_ms);
             }
             Sent::Refused(reason) => {
-                self.refused(address, message, reason, now_ms);
+                if !superseded {
+                    self.refused(address, message, reason, now_ms);
+                }
                 return self.advance(now_ms);
             }
         };
@@ -355,10 +388,21 @@ impl Core {
                     saved.request.outcome = Outcome::Working;
                 });
             }
-            Message::Answer(id) => self.update_request(id, |saved| saved.answer_later = false),
+            Message::Answer(id) if !superseded => {
+                self.update_request(id, |saved| {
+                    saved.delivery = if unknown {
+                        Delivery::Unconfirmed
+                    } else {
+                        Delivery::None
+                    }
+                });
+            }
             Message::News(told) => self.mark_told(address, told, turn),
             // It was answered while the message was on its way.
-            Message::Task(_) | Message::Reminder(_) | Message::First { .. } => {}
+            Message::Task(_)
+            | Message::Reminder(_)
+            | Message::First { .. }
+            | Message::Answer(_) => {}
         }
         self.advance(now_ms);
     }
@@ -368,7 +412,9 @@ impl Core {
             Message::Task(id) => {
                 return self.finish_request(id, Outcome::Failed { reason }, now_ms);
             }
-            Message::Answer(id) => self.update_request(id, |saved| saved.answer_later = false),
+            Message::Answer(id) => {
+                self.update_request(id, |saved| saved.delivery = Delivery::Unconfirmed)
+            }
             Message::News(told) => self.mark_told(address, told, 0),
             Message::First { .. } | Message::Reminder(_) => {}
         }

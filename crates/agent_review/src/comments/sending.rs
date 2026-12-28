@@ -5,9 +5,8 @@ use agent_hub_client::{
     comments_in_words, now_ms,
 };
 use agent_hub_store::{Unfinished, UnfinishedWork};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use collections::HashSet;
-use futures::future::try_join_all;
 use gpui::{App, Context, Entity, Task, TaskExt as _};
 use language::{Buffer, BufferEvent};
 use project::{ProjectPath, buffer_store::BufferStoreEvent};
@@ -190,7 +189,7 @@ impl BranchComments {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let reply = async {
-                noted.await.log_err();
+                noted.await.context("saving your comments")?;
                 saved.await.context("saving your edits")?;
                 let added = this.update(cx, |this, cx| this.add_to_git(cx))?;
                 added.await.context("adding your new files")?;
@@ -247,28 +246,41 @@ impl BranchComments {
 
     fn add_to_git(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let project = self.project.read(cx);
-        let git_store = project.git_store().clone();
-        let files = self.new_files.iter().filter(|file| {
+        let git_store = project.git_store().read(cx);
+        let mut pending = Vec::new();
+        let mut places = Vec::new();
+        for file in &self.new_files {
             let entry = project.entry_for_path(file, cx);
-            entry.is_some_and(|entry| !entry.is_ignored)
-        });
-        let files = files.cloned().collect::<Vec<_>>();
-        let places = files.iter().filter_map(|file| {
-            let git_store = git_store.read(cx);
-            git_store.repository_and_path_for_project_path(file, cx)
-        });
-        let added = places.collect::<Vec<_>>().into_iter();
-        let added = added.map(|(repository, path)| {
-            repository.update(cx, |repository, cx| {
+            if entry.is_some_and(|entry| entry.is_ignored) {
+                continue;
+            }
+            let place =
+                entry.and_then(|_| git_store.repository_and_path_for_project_path(file, cx));
+            match place {
+                Some((repository, path)) => places.push((file.clone(), repository, path)),
+                None => pending.push(format!("Git cannot find {} yet.", file.path.as_unix_str())),
+            }
+        }
+        let mut additions = Vec::new();
+        for (file, repository, path) in places {
+            let added = repository.update(cx, |repository, cx| {
                 repository.stage_entries(vec![path], cx)
-            })
-        });
-        let added = try_join_all(added.collect::<Vec<_>>());
+            });
+            additions.push((file, added));
+        }
         cx.spawn(async move |this, cx| {
-            added.await?;
-            this.update(cx, |this, _| {
-                this.new_files.retain(|file| !files.contains(file));
-            })
+            for (file, added) in additions {
+                match added.await {
+                    Ok(()) => this.update(cx, |this, _| {
+                        this.new_files.remove(&file);
+                    })?,
+                    Err(error) => pending.push(format!("{}: {error:#}", file.path.as_unix_str())),
+                }
+            }
+            if !pending.is_empty() {
+                bail!("{}", pending.join("\n"));
+            }
+            Ok(())
         })
     }
 }

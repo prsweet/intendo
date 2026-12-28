@@ -4,8 +4,8 @@ The agents are the noisy part. The app around them is calm.
 
 ## Layout
 
-- **One thing leads each view.** In Manager it is the project manager's terminal. The chart opens
-  beside it when there is a plan, and takes no room when there is none.
+- **One thing leads each view.** In Manager it is the project manager's own terminal. When a plan
+  opens beside it, drag the edge to resize it or double click to put it back.
 - **Two views, one switch.** `Manager | Swarm` sits at the top left of the panel, always in the same
   place. In Swarm the branches follow it as tabs, and "Your agents" is the last.
 - **A branch's page** has its employees side by side, filled in by itself as they start and end, and
@@ -14,16 +14,29 @@ The agents are the noisy part. The app around them is calm.
 - **The user's own terminals of a branch** are tiles on its page, beside the employees. They stay when
   everybody is done, and are closed only by the user, or after a question when the branch is merged.
 - **Never an empty terminal.** A page without an agent says why, and offers the one thing to do next.
-- **What needs the user** is a card at the bottom of the panel in every view: which agent, what it
-  wants, a way to answer. The oldest first, three at most and then "2 more".
+- **What needs the user** goes at the bottom of the panel in every view. Say who needs what and
+  give a way to answer. The oldest first, three at most and then "2 more".
 - **The sidebar says what is going on**: who, and under it in the agent's own words what it does.
   Branches, not every single agent.
-- It works at 900 px wide: the chart goes over the terminal instead of beside it. Where there is room
-  for both, the user drags the edge between them, and a double click gives it back its usual place.
+- It works at 900 px wide. By default a chart that won't fit beside the terminal takes its place.
 - **The files of a branch** have a bar above them: back to the project, whose files these are, how the branch stands,
   and what can be done with it. In a narrow window the sidebar gives way to the code, and then the file tree.
 - **Comments have a number**, the same at the line and in the list. While there are some that were not sent, sending them is
   the filled button, and merging is not.
+
+### Trying the work overview
+
+Until the user approves a new layout, keep the usual one, keys and all. Read
+`terminal.agent_work_overview` once where AI mode puts the panel together. It is off by default.
+Both layouts keep the same terminal.
+
+- **Waiting for you** replaces the cards. The list folds, keeps the focus in the terminal while it
+  changes and opens the branch for a decision. A merge belongs on the branch's page.
+- **While you were away** sits beside the terminal or folds above it. Showing it never takes the focus.
+- **For June** means June asked for this work. Take the name from the open request, as the same
+  agent can work for somebody else next.
+- In a narrow window put the map below the terminal if at least ten lines of the terminal remain.
+  Otherwise give the map the whole space.
 
 ## The chart
 

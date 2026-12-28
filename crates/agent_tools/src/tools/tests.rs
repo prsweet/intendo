@@ -116,6 +116,29 @@ fn arguments(value: Value) -> Map<String, Value> {
 }
 
 #[test]
+fn reply_takes_places_and_certainty_only_when_given() {
+    use super::definitions::Input;
+    let choices = Choices::of(&project());
+    let read = |value| {
+        let mut problems = Problems::default();
+        let input = input::Reply::read(arguments(value), &choices, &mut problems).unwrap();
+        (input, problems)
+    };
+    let (plain, problems) = read(json!({"id":"14-abcd", "text":"Done"}));
+    problems.check().unwrap();
+    assert_eq!(plain.places, None);
+    assert_eq!(plain.sure, None);
+    let (reply, problems) = read(json!({
+        "id":14, "text":"Done", "places":[{}, "src/main.rs:12"], "sure":"proven"
+    }));
+    problems.check().unwrap();
+    assert_eq!(reply.places, Some(vec!["src/main.rs:12".to_owned()]));
+    assert_eq!(reply.sure, Some(agent_hub_client::Sure::Proven));
+    let (_, problems) = read(json!({"id":14, "text":"Done", "sure":"maybe"}));
+    assert!(problems.check().is_err());
+}
+
+#[test]
 fn chats_of_different_projects_are_offered_no_team_of_one_of_them() {
     let project = project();
     let offered = |choices: &Choices| {
@@ -779,6 +802,8 @@ fn the_list_shows_everything_that_matters() {
             finished_ms: Some(1),
             outcome: Outcome::Answered {
                 text: "Done".into(),
+                places: Vec::new(),
+                sure: None,
             },
         }))
         .collect(),
@@ -953,6 +978,7 @@ fn a_report_names_the_actual_destination_even_after_the_folder_goes() {
     };
     assert!(report(&plan).contains("merged into `intendo/icons` at 82d7f09"));
     plan.change = Some(agent_hub_client::PlanChange {
+        number: 1,
         by: plan.by.clone(),
         why: "Change the buttons".into(),
         branches: plan.branches.iter().map(Branch::draft).collect(),

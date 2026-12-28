@@ -1,7 +1,8 @@
 //! What the hub knows from the user's files and from the CLIs.
 
+use std::ffi::OsStr;
+
 use agent_hub_client::Project;
-use agent_launch::AgentCli;
 
 use super::*;
 use crate::facts;
@@ -10,6 +11,10 @@ impl Hub {
     /// Reads what is saved for a project right away the first time, as the call
     /// that needs it is waiting.
     pub(super) fn follow_files(&mut self, directory: &Path) {
+        // Starts and restored plans can name a folder directly, without a caller's project.
+        if agent_worktrees::is_being_removed(directory) {
+            return;
+        }
         let project = Project::of(directory);
         if !self.followed.insert(project.id().to_owned()) {
             return;
@@ -99,25 +104,69 @@ impl Hub {
         self.save_agents(&root, vec![agent])
     }
 
-    /// Asks what every CLI offers, unless that was done a moment ago. The answers come
-    /// one by one.
+    pub(super) fn look_for_clis(&mut self, id: ClientId, message: Message) {
+        self.looking_for_clis.push((id, message));
+        if self.looking_for_clis.len() != 1 {
+            return;
+        }
+        let scan = self.clis.scan();
+        let inputs = self.inputs.clone();
+        smol::spawn(async move {
+            let found = scan.await;
+            if inputs.send(Input::FoundClis(found)).is_err() {
+                log::debug!("the hub ended while looking for installed agents");
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn found_clis(&mut self, found: Scan, now_ms: u64) {
+        if self.clis.installed.programs != found.programs {
+            let changed = self.clis.replace(found);
+            self.core.set_clis(self.clis.list());
+            // A new watch replaces the old one. Tell its listeners about the change first.
+            self.publish();
+            for program in changed {
+                self.ask_cli(program);
+            }
+        } else {
+            self.clis.installed.path = found.path;
+        }
+        for (client, message) in std::mem::take(&mut self.looking_for_clis) {
+            if self.status != Status::Running {
+                break;
+            }
+            if self.clients.contains_key(&client) {
+                let call = message.id;
+                let answer = self.call(client, message, now_ms);
+                self.finish_call(client, call, answer);
+            }
+        }
+    }
+
+    /// Usage and paused plans need fresh limits even when no program changed.
     pub(super) fn ask_clis(&mut self, now_ms: u64) {
         if now_ms < self.clis_asked_ms.saturating_add(ASK_CLIS_AGAIN_MS) {
             return;
         }
         self.clis_asked_ms = now_ms;
-        for cli in self.clis.installed() {
-            let cli = *cli;
-            let inputs = self.inputs.clone();
-            smol::spawn(async move { ask(&cli, &inputs).await }).detach();
+        for program in &self.clis.installed.programs {
+            self.ask_cli(program.clone());
         }
+    }
+
+    fn ask_cli(&self, program: Arc<clis::Program>) {
+        let inputs = self.inputs.clone();
+        let path = self.clis.installed.path.clone();
+        smol::spawn(async move { ask(program, &path, &inputs).await }).detach();
     }
 }
 
-pub(super) async fn ask(cli: &AgentCli, inputs: &mpsc::Sender<Input>) {
-    match agent_launch::offer(cli).await {
+pub(super) async fn ask(program: Arc<clis::Program>, path: &OsStr, inputs: &mpsc::Sender<Input>) {
+    let cli = program.cli;
+    match agent_launch::offer(&cli, path).await {
         Ok(offer) => {
-            if inputs.send(Input::Offer(cli.id.to_owned(), offer)).is_err() {
+            if inputs.send(Input::Offer(program, offer)).is_err() {
                 log::debug!("the hub ended before {} answered", cli.name);
             }
         }

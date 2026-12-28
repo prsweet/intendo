@@ -76,6 +76,7 @@ fn an_approval_names_the_new_agents_that_are_to_be_saved() {
         .propose(vec![branch("pr-1", false, vec![step, docs])])
         .expect("propose");
     let decide = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
         decision: Decision::Approve {
             choices: vec![],
@@ -119,8 +120,8 @@ fn a_branch_starts_when_those_it_builds_on_are_ready() {
     assert_eq!(world.state(plan, "pr-2"), BranchState::Working);
     let builds_on = world.jobs.iter().find_map(|job| match job {
         Job::StartBranch {
-            name, builds_on, ..
-        } if name == "pr-2" => Some(builds_on.len()),
+            owner, builds_on, ..
+        } if owner.branch.0 == "pr-2" => Some(builds_on.len()),
         _ => None,
     });
     assert_eq!(builds_on, Some(1));
@@ -150,6 +151,10 @@ fn a_branch_that_moved_during_the_review_is_brought_in_and_checked_again() {
     let jobs = world.jobs.iter();
     let checks = jobs.filter(|job| matches!(job, Job::Check { .. }));
     assert_eq!(checks.count(), 2);
+    assert_eq!(world.step_state(plan, "pr-1", "look"), StepState::Working);
+    world
+        .finish("pr-1-look", "still fine", Some(Verdict::Good))
+        .expect("second review");
     assert!(matches!(
         world.step_state(plan, "pr-1", "api"),
         StepState::Done { .. }
@@ -308,6 +313,7 @@ fn whoever_proposed_hears_what_the_user_wants_changed_and_what_is_ready_or_faile
     };
     let plan = world.propose(branches()).expect("propose");
     let changes = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
         decision: Decision::AskForChanges {
             note: "Add tests".into(),
@@ -491,6 +497,26 @@ pub(super) fn recall(world: &World, address: &str) -> String {
 }
 
 #[test]
+fn a_writer_and_a_chat_do_not_get_file_warnings_about_each_other() {
+    let (mut world, _) = approved(false, vec![writes("api", None)]);
+    let writer = world.address_of("pr-1-api");
+    let workers = world.core.workers();
+    let mut edits = Edits::default();
+    for worker in &workers {
+        edits
+            .by_chat
+            .entry(worker.author().unwrap())
+            .or_default()
+            .insert("private.rs".into());
+    }
+    assert_eq!(edits.by_chat.len(), 2);
+    world.core.set_edits(workers[0].project.clone(), edits);
+    for address in [USER_AGENT, &writer] {
+        assert!(!recall(&world, address).contains("private.rs"));
+    }
+}
+
+#[test]
 fn whoever_starts_on_a_branch_is_told_its_notes() {
     let steps = vec![writes("api", None), reviews("look", "api")];
     let (mut world, plan) = approved(true, steps);
@@ -592,7 +618,8 @@ fn whoever_gets_work_back_is_told_who_wants_that() {
     let (mut world, plan) = approved(true, vec![writes("api", None)]);
     appoint_the_proposer(&mut world);
     world.finish("pr-1-api", "done", None).expect("finish");
-    let back = || DecideStep {
+    let back = DecideStep {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         step: StepId("api".into()),
@@ -602,7 +629,7 @@ fn whoever_gets_work_back_is_told_who_wants_that() {
     };
     let manager = world.address_of("pr-1");
     let caller = Caller::Agent(manager.clone());
-    let decided = world.core.decide_step(&caller, back(), world.now_ms);
+    let decided = world.core.decide_step(&caller, back, world.now_ms);
     decided.expect("send back");
     world.settle();
     let writer = world.message_of("pr-1-api");
@@ -611,14 +638,17 @@ fn whoever_gets_work_back_is_told_who_wants_that() {
 
     world.finish("pr-1-api", "done", None).expect("finish");
     world.finish("pr-1", "all there", None).expect("finish");
-    let back = |note: &str| DecideBranch {
+    let back = |world: &World, note: &str| DecideBranch {
+        revision: world.revision(plan, "pr-1"),
         plan,
         branch: BranchId("pr-1".into()),
         decision: BranchDecision::SendBack { note: note.into() },
     };
     let above = Caller::Agent(USER_AGENT.into());
     for (caller, note) in [(above, "Faster"), (Caller::Editor, "Slower")] {
-        let decided = world.core.decide_branch(&caller, back(note), world.now_ms);
+        let decided = world
+            .core
+            .decide_branch(&caller, back(&world, note), world.now_ms);
         decided.expect("send back");
         world.settle();
     }
@@ -741,7 +771,11 @@ fn the_project_manager_hears_what_the_user_approved_differently() {
         }],
         limits: [(branch, 5)].into_iter().collect(),
     };
-    let decide = DecidePlan { id: plan, decision };
+    let decide = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
+        id: plan,
+        decision,
+    };
     world
         .core
         .decide_plan(decide, world.now_ms)
@@ -782,6 +816,7 @@ fn a_message_to_the_project_manager_begins_with_what_the_user_did() {
         .decide_step(
             &Caller::Editor,
             DecideStep {
+                revision: world.revision(plan, "pr-1"),
                 plan,
                 branch: agent_hub_client::BranchId("pr-1".into()),
                 step: agent_hub_client::StepId("api".into()),

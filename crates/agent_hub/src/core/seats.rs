@@ -21,6 +21,7 @@ pub(super) const SESSION_LABEL: &str = "intendo.session";
 
 /// What a hub remembers besides plans and requests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct SavedHub {
     /// No other hub has the same one.
     pub id: String,

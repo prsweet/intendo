@@ -55,6 +55,44 @@ fn real_world(folder: &Path) -> (World, PathBuf) {
 }
 
 #[test]
+fn a_step_changed_during_review_is_checked_and_reviewed_again_after_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut world, project) = real_world(folder.path());
+    let steps = vec![writes("api", Some("test -f cart")), reviews("look", "api")];
+    let plan = world.propose(vec![branch("pr-1", false, steps)]).unwrap();
+    world.approve(plan);
+    world.writes_file("pr-1-api", "cart", "one\n");
+    world.finish("pr-1-api", "done", None).unwrap();
+    let writer = world.folder_of("pr-1-api");
+    let reviewer = world.folder_of("pr-1-look");
+    world.writes_file("pr-1-api", "cart", "two\n");
+    git(&writer, &["commit", "-am", "Changed during review"]);
+    world.replace_hub();
+    world
+        .finish("pr-1-look", "fine", Some(Verdict::Good))
+        .unwrap();
+    assert_eq!(git(&project, &["show", "intendo/pr-1:cart"]), "empty");
+    assert_eq!(git(&reviewer, &["show", "HEAD:cart"]), "two");
+    assert_eq!(world.step_state(plan, "pr-1", "look"), StepState::Working);
+    assert!(
+        world.core.plans[&plan]
+            .past
+            .iter()
+            .all(|moment| !matches!(moment.what, crate::core::past::What::Passed { .. }))
+    );
+
+    git(&writer, &["commit", "--allow-empty", "-m", "Same files"]);
+    world.replace_hub();
+    world
+        .finish("pr-1-look", "still fine", Some(Verdict::Good))
+        .unwrap();
+    assert_eq!(git(&project, &["show", "intendo/pr-1:cart"]), "two");
+    let jobs = world.jobs.iter();
+    let checks = jobs.filter(|job| matches!(job, Job::Check { .. }));
+    assert_eq!(checks.count(), 2);
+}
+
+#[test]
 fn a_screen_without_a_new_commit_names_the_revision_that_was_tried() {
     let folder = tempfile::tempdir().unwrap();
     let (mut world, project) = real_world(folder.path());
@@ -89,8 +127,9 @@ fn a_new_plan_from_a_stopped_branch_names_where_its_work_goes() {
         .expect("send back");
     world.writes_file("icons-draw", "cart", "unfinished\n");
     let stop = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: first,
-        decision: Decision::Cancel,
+        decision: Decision::Stop,
     };
     world.core.decide_plan(stop, world.now_ms).expect("stop");
     world.settle();
@@ -207,6 +246,47 @@ fn two_branches_with_a_failing_check_and_a_conflict_end_up_in_a_clean_project() 
 }
 
 #[test]
+fn a_restart_finds_a_branch_made_before_its_place_was_saved() {
+    for cancel in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut world, project) = real_world(folder.path());
+        git(&project, &["branch", "intendo/ui"]);
+        world.holds = |job| matches!(job, Job::StartBranch { .. });
+        let id = world
+            .propose(vec![branch("ui", false, vec![writes("api", None)])])
+            .unwrap();
+        world.approve(id);
+        let held = world.jobs.last().cloned().unwrap();
+        let Done::BranchStarted(place) = world.do_job(&held).unwrap() else {
+            panic!("expected a branch")
+        };
+        assert_eq!(place.git_branch, "intendo/ui-2");
+        if cancel {
+            let stop = DecidePlan {
+                id,
+                about: agent_hub_client::Proposed::Plan,
+                decision: Decision::Stop,
+            };
+            world.core.decide_plan(stop, world.now_ms).unwrap();
+            world.settle();
+        }
+        world.replace_hub();
+        if cancel {
+            assert!(!place.folder.exists());
+            assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+        } else {
+            let branch = &world.core.plan(id).unwrap().branches[0];
+            assert_eq!(branch.place.as_ref(), Some(&place));
+            assert_eq!(world.folder_of("ui-api").parent(), place.folder.parent());
+        }
+        assert_eq!(
+            git(&project, &["rev-parse", "intendo/ui"]),
+            place.started_from
+        );
+    }
+}
+
+#[test]
 fn a_folder_that_a_replaced_hub_never_heard_of_goes_when_the_next_one_starts() {
     let folder = tempfile::tempdir().expect("folder");
     let (mut world, project) = real_world(folder.path());
@@ -219,8 +299,9 @@ fn a_folder_that_a_replaced_hub_never_heard_of_goes_when_the_next_one_starts() {
     // Git makes the folder, and nobody hears of it.
     world.do_job(&held).expect("a folder");
     let decide = DecidePlan {
+        about: agent_hub_client::Proposed::Plan,
         id: plan,
-        decision: Decision::Cancel,
+        decision: Decision::Stop,
     };
     world
         .core
@@ -338,6 +419,23 @@ fn a_review_and_a_test_see_all_of_the_work_and_leave_nothing_of_their_own() {
     assert_eq!(git(&project, &["show", "HEAD:new"]), "one\ntwo");
     assert_eq!(git(&project, &["ls-files"]), "cart\nnew");
     assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_restart_removes_only_the_try_out_that_was_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let (world, _) = real_world(folder.path());
+    let (mut world, manager) = with_manager(world);
+    world.holds = |job| matches!(job, Job::CopyProject { .. });
+    try_out(&mut world, &manager, claim("First"));
+    let held = world.jobs.last().cloned().unwrap();
+    let Done::Copied { copy, .. } = world.do_job(&held).unwrap() else {
+        panic!("expected a copy")
+    };
+    try_out(&mut world, &manager, claim("Second"));
+    world.replace_hub();
+    assert!(!copy.folder.exists());
+    assert!(world.folder_of(RUNNER).exists());
 }
 
 #[test]

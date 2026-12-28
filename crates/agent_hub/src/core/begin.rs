@@ -4,7 +4,7 @@
 use agent_hub_client::{BranchId, BranchState, StepId, StepKind, StepState};
 
 use super::handover::is_at_review;
-use super::records::{SavedPlan, is_settled, reviewed_by};
+use super::records::{Folder, SavedPlan, is_settled, reviewed_by};
 use super::{Core, Job};
 
 impl Core {
@@ -12,7 +12,6 @@ impl Core {
         if self.has_job(saved.plan.id, id, None) {
             return;
         }
-        let name = self.folder_name(saved, id);
         let Some(branch) = saved.plan.branch(id) else {
             return;
         };
@@ -22,37 +21,17 @@ impl Core {
             .filter_map(|before| before.place.clone())
             .collect();
         let job = Job::StartBranch {
-            name,
+            owner: agent_worktrees::BranchOwner {
+                plan: saved.plan.id,
+                branch: id.clone(),
+            },
             from: branch.from.clone(),
             builds_on,
         };
-        self.start_job(saved, id, None, job);
-    }
-
-    /// What the folder of a branch is called from now on.
-    pub(super) fn folder_name(&self, saved: &mut SavedPlan, id: &BranchId) -> String {
-        let known = saved.record(id).and_then(|it| it.folder_name.clone());
-        let name = known.unwrap_or_else(|| self.free_folder_name(saved, id));
         if let Some((_, record)) = saved.branch_mut(id) {
-            record.folder_name = Some(name.clone());
+            record.folder = Some(Folder::ByOwner {});
         }
-        name
-    }
-
-    /// The id of the branch, unless a branch of another plan has its folder.
-    fn free_folder_name(&self, saved: &SavedPlan, id: &BranchId) -> String {
-        let is_taken = self.plans.values().any(|other| {
-            other.plan.project == saved.plan.project
-                && other.branches.get(id).is_some_and(|record| {
-                    let is_open = other.plan.branch(id).is_some_and(|it| !it.state.is_over());
-                    let is_left = other.leftovers.iter().any(|it| it.branch == *id);
-                    record.folder_name.as_ref() == Some(&id.0) && (is_open || is_left)
-                })
-        });
-        match is_taken {
-            true => format!("{id}-{}", saved.plan.id),
-            false => id.0.clone(),
-        }
+        self.start_job(saved, id, None, job);
     }
 
     /// Lets a waiting step begin, as soon as it may.

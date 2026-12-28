@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{Account, Limit, Model, Role, Spent, TOOL_SERVER};
+use agent_hub_client::{
+    Account, Limit, Model, ReportTurn, Role, Spent, TOOL_SERVER, TurnEvent, TurnId,
+};
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +33,16 @@ pub(super) const CLI: AgentCli = AgentCli {
 
 /// Longer than the hook itself waits for the user.
 const HOOK_SECONDS: u64 = 600;
+
+/// They say what a manager answers, while it writes. It waits for each of them.
+const TURN_HOOKS: [&str; 5] = [
+    "UserPromptSubmit",
+    "MessageDisplay",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+];
+const TURN_HOOK_SECONDS: u64 = 5;
 
 /// How many characters the list of skills may take in a plan. All of them stay in it
 /// by name, but describing each one costs more than the task of a small step.
@@ -124,6 +136,12 @@ impl Recipe for Claude {
             Some(role) if !role.may_change_files() => sandbox(assignment)?,
             _ => hooks(assignment)?,
         };
+        if assignment.hands_over {
+            let hook = hook(assignment, TURN_HOOK_SECONDS)?;
+            for event in TURN_HOOKS {
+                settings["hooks"][event] = json!([{ "hooks": [hook] }]);
+            }
+        }
         let is_in_a_plan = role.is_some_and(Role::is_in_a_plan);
         if is_in_a_plan {
             settings["env"] = json!({ "SLASH_COMMAND_TOOL_CHAR_BUDGET": SKILLS_LIST });
@@ -251,6 +269,10 @@ impl Recipe for Claude {
 
     fn read_hook(&self, role: Option<Role>, question: &str) -> Result<Hook> {
         let question: Value = serde_json::from_str(question).context("it is not JSON")?;
+        let event = question["hook_event_name"].as_str();
+        if event.is_some_and(|event| TURN_HOOKS.contains(&event)) {
+            return Ok(turn(question)?.map_or_else(Hook::nothing, Hook::Turn));
+        }
         if role.is_some_and(|role| !role.may_change_files()) {
             return Ok(Hook::Decided(decision(
                 json!({ "behavior": "deny", "message": "Your role can't do that." }),
@@ -275,6 +297,80 @@ impl Recipe for Claude {
             None => String::new(),
         })
     }
+
+    fn reports_turns(&self) -> bool {
+        true
+    }
+}
+
+/// It puts what is long into tags, as pasted, and everything that Intendo types is pasted.
+fn without_tags(prompt: &str) -> &str {
+    let inside = || {
+        let (_, inside) = prompt
+            .trim()
+            .strip_prefix("<pasted_content ")?
+            .split_once('>')?;
+        let (inside, end) = inside.rsplit_once("</pasted_content")?;
+        (!end.contains('\n')).then_some(inside)
+    };
+    inside().unwrap_or(prompt)
+}
+
+fn turn(said: Value) -> Result<Option<ReportTurn>> {
+    #[derive(Deserialize)]
+    #[serde(tag = "hook_event_name")]
+    enum Said {
+        UserPromptSubmit {
+            prompt: String,
+        },
+        MessageDisplay {
+            message_id: String,
+            index: u64,
+            delta: String,
+        },
+        Stop {
+            last_assistant_message: Option<String>,
+        },
+        // Its message is what went wrong. That stands in the terminal, and the user is told
+        // by how the agent stands.
+        StopFailure {},
+        Interrupt {},
+    }
+    // What a helper says is for the one who started it.
+    if said.get("agent_id").is_some_and(|id| !id.is_null()) {
+        return Ok(None);
+    }
+    let Some(turn) = said["prompt_id"].as_str() else {
+        return Ok(None);
+    };
+    let turn = TurnId(turn.to_owned());
+    let said = serde_json::from_value(said).context("it says something else than before")?;
+    let event = match said {
+        Said::UserPromptSubmit { prompt } => TurnEvent::Began {
+            prompt: without_tags(&prompt).to_owned(),
+        },
+        Said::MessageDisplay {
+            message_id,
+            index,
+            delta,
+        } => TurnEvent::Writing {
+            message: message_id,
+            piece: index,
+            text: delta,
+        },
+        Said::Stop {
+            last_assistant_message,
+        } => TurnEvent::Ended {
+            prompt: None,
+            said: last_assistant_message,
+        },
+        Said::StopFailure {} => TurnEvent::Ended {
+            prompt: None,
+            said: None,
+        },
+        Said::Interrupt {} => TurnEvent::Stopped,
+    };
+    Ok(Some(ReportTurn { turn, event }))
 }
 
 fn read_offer(output: &str, offer: &mut Offer) -> Result<()> {
@@ -458,12 +554,16 @@ fn when_opened(conversations: &Path) -> Result<Value> {
     Ok(json!({ "hooks": [{ "type": "command", "command": command }] }))
 }
 
-fn hooks(assignment: &Assignment) -> Result<Value> {
-    let hook = json!({
+fn hook(assignment: &Assignment, seconds: u64) -> Result<Value> {
+    Ok(json!({
         "type": "command",
         "command": hook_command(assignment)?,
-        "timeout": HOOK_SECONDS,
-    });
+        "timeout": seconds,
+    }))
+}
+
+fn hooks(assignment: &Assignment) -> Result<Value> {
+    let hook = hook(assignment, HOOK_SECONDS)?;
     Ok(json!({ "hooks": { "PermissionRequest": [{ "matcher": "*", "hooks": [hook] }] } }))
 }
 
@@ -508,5 +608,58 @@ mod tests {
         assert!(CLI.shows_question(asks));
         let said = "Press esc to cancel it.\n1\n2\n3\n4\n> \n";
         assert!(!CLI.shows_question(said));
+    }
+
+    // Shortened from what version 2.1.352 sent.
+    #[test]
+    fn what_it_says_about_a_turn_is_understood() {
+        let read = |said: Value| {
+            let role = Some(Role::ProjectManager);
+            Claude.read_hook(role, &said.to_string()).unwrap()
+        };
+        let turn = |event| {
+            let turn = TurnId("p1".into());
+            Hook::Turn(ReportTurn { turn, event })
+        };
+        assert_eq!(
+            read(json!({
+                "hook_event_name": "MessageDisplay", "session_id": "s1", "prompt_id": "p1",
+                "turn_id": "t1", "message_id": "m1", "index": 0, "final": false,
+                "delta": "A cart is a list.\n\n",
+            })),
+            turn(TurnEvent::Writing {
+                message: "m1".into(),
+                piece: 0,
+                text: "A cart is a list.\n\n".into(),
+            })
+        );
+        let long = "\n\n<pasted_content id=\"e4cd\">\nIs a > b?\nSay why.\n</pasted_content id=\"e4cd\">\n";
+        assert_eq!(
+            read(json!({"hook_event_name": "UserPromptSubmit", "prompt_id": "p1", "prompt": long})),
+            turn(TurnEvent::Began {
+                prompt: "\nIs a > b?\nSay why.\n".into(),
+            })
+        );
+        assert_eq!(
+            read(json!({
+                "hook_event_name": "Stop", "prompt_id": "p1", "stop_hook_active": false,
+                "last_assistant_message": "A cart is a list.",
+            })),
+            turn(TurnEvent::Ended {
+                prompt: None,
+                said: Some("A cart is a list.".into()),
+            })
+        );
+        assert_eq!(
+            read(json!({"hook_event_name": "Interrupt", "prompt_id": "p1", "via": "esc"})),
+            turn(TurnEvent::Stopped)
+        );
+        let of_a_helper = json!({
+            "hook_event_name": "Stop", "prompt_id": "p1", "agent_id": "a1",
+            "last_assistant_message": "I looked.",
+        });
+        assert_eq!(read(of_a_helper), Hook::nothing());
+        let asks = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
+        assert!(matches!(read(asks), Hook::Decided(answer) if answer.contains("deny")));
     }
 }

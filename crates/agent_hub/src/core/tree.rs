@@ -99,27 +99,39 @@ impl Core {
         }
     }
 
+    fn proposal_for(&self, decide: &DecidePlan) -> Result<&Plan> {
+        let plan = self.plan(decide.id)?;
+        let current = match (&plan.state, &plan.change) {
+            (PlanState::Proposed, None) | (PlanState::Running, Some(_)) => {
+                decide.decision != Decision::Stop
+            }
+            (PlanState::Running, None) => decide.decision == Decision::Stop,
+            _ => false,
+        };
+        if !current || decide.about != plan.proposed() {
+            bail!(super::STALE);
+        }
+        Ok(plan)
+    }
+
     /// The new agents that an approval needs, which have to be saved before
     /// [`Core::decide_plan`].
     pub fn agents_to_save(&self, decide: &DecidePlan) -> Result<Vec<AgentFile>> {
+        let plan = self.proposal_for(decide)?;
         let Decision::Approve { choices, .. } = &decide.decision else {
             return Ok(Vec::new());
         };
-        let saved = self
-            .plans
-            .get(&decide.id)
-            .with_context(|| format!("there is no plan {}", decide.id))?;
-        let proposed = match &saved.plan.change {
-            Some(change) => saved.plan.follow(change.branches.clone()),
-            None => saved.plan.branches.clone(),
+        let proposed = match &plan.change {
+            Some(change) => plan.follow(change.branches.clone()),
+            None => plan.branches.clone(),
         };
         let branches = chosen(&proposed, choices)?;
-        self.check_branches(&saved.plan.project, &branches)?;
+        self.check_branches(&plan.project, &branches)?;
         let everybody = branches.iter().flat_map(|branch| {
             let manager = branch.manager.iter().map(|it| &it.choice);
             manager.chain(branch.steps.iter().map(|step| &step.draft.who))
         });
-        self.new_among(&saved.plan.project, everybody)
+        self.new_among(&plan.project, everybody)
     }
 
     /// Those that are not saved yet, as they are to be saved.
@@ -192,8 +204,8 @@ impl Core {
     }
 
     pub fn decide_plan(&mut self, decide: DecidePlan, now_ms: u64) -> Result<Plan> {
-        let DecidePlan { id, decision } = decide;
-        let plan = self.plan(id)?.clone();
+        let plan = self.proposal_for(&decide)?.clone();
+        let DecidePlan { id, decision, .. } = decide;
         let kept = What::decided(&decision, plan.change.is_some());
         if plan.change.is_some() {
             let is_discarded = decision == Decision::Cancel;
@@ -208,9 +220,6 @@ impl Core {
         }
         match decision {
             Decision::Approve { choices, limits } => {
-                if plan.state != PlanState::Proposed {
-                    bail!("plan {id} does not wait to be approved");
-                }
                 self.require_herdr()?;
                 let mut branches = chosen(&plan.branches, &choices)?;
                 for (branch, limit) in limits {
@@ -228,9 +237,6 @@ impl Core {
                 });
             }
             Decision::AskForChanges { note } => {
-                if plan.state != PlanState::Proposed {
-                    bail!("plan {id} does not wait to be approved");
-                }
                 let note = note.trim().to_owned();
                 if note.is_empty() {
                     bail!("say what should be different");
@@ -243,10 +249,7 @@ impl Core {
                     saved.plan.state = PlanState::ChangesWanted { note };
                 });
             }
-            Decision::Cancel => {
-                if !plan.state.is_open() {
-                    bail!("plan {id} is over already");
-                }
+            Decision::Cancel | Decision::Stop => {
                 self.change_plan_of(id, |core, saved| {
                     let ids = saved.plan.branches.iter().map(|it| it.id.clone());
                     for branch in ids.collect::<Vec<_>>() {
@@ -282,6 +285,7 @@ impl Core {
         now_ms: u64,
     ) -> Result<Ticket> {
         let DecideBranch {
+            revision,
             plan,
             branch,
             decision,
@@ -301,6 +305,9 @@ impl Core {
         let found = found
             .with_context(|| format!("there is no branch {branch}"))?
             .clone();
+        if found.revision != revision {
+            bail!(super::STALE);
+        }
         if found.state.is_over() {
             bail!("{branch} is closed already");
         }

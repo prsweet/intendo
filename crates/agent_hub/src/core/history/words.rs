@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use agent_files::Fact;
-use agent_hub_client::{BranchState, PlanState, StepKind};
+use agent_hub_client::{BranchState, BranchWait, Plan, PlanState, StepKind, Waiting, WaitingItem};
 
 use crate::facts::Facts;
 
@@ -140,21 +140,67 @@ fn excerpt(text: &str, hint: &str) -> String {
     format!("{lead}\n… {}", clip(extra, 280))
 }
 
+fn active_plan(plan: &Plan, waiting: &[Waiting<'_>]) -> String {
+    let mut parts = vec![format!("{} {}", plan.id, clip(&plan.title, 36))];
+    if waiting.is_empty() {
+        parts.push("running".into());
+    }
+    for item in waiting {
+        match item.what {
+            WaitingItem::Approval(_) => parts.push("approve plan".into()),
+            WaitingItem::Change(_) => parts.push("review change".into()),
+            _ => {}
+        }
+    }
+    for (reason, one, many, what) in [
+        (BranchWait::Read, "branch", "branches", "to read"),
+        (BranchWait::Merge, "branch", "branches", "to merge"),
+        (BranchWait::Refused, "merge", "merges", "refused"),
+        (BranchWait::Failed, "branch", "branches", "failed"),
+    ] {
+        let count = waiting
+            .iter()
+            .filter(|item| matches!(item.what, WaitingItem::Branch(_, _, why) if why == reason))
+            .count();
+        match count {
+            0 => {}
+            1 => parts.push(format!("1 {one} {what}")),
+            _ => parts.push(format!("{count} {many} {what}")),
+        }
+    }
+    parts.join(" · ")
+}
+
 pub(super) fn recent(plans: &[&SavedPlan], lines: &mut Vec<String>) {
     if plans.is_empty() {
         lines.push("No plans recorded in this project.".into());
         return;
     }
-    let active = plans
+    let mut active = plans
         .iter()
         .filter(|s| s.plan.state.is_open())
-        .take(3)
-        .map(|s| format!("{} {}", s.plan.id, clip(&s.plan.title, 55)))
+        .map(|saved| (&saved.plan, saved.plan.waiting()))
         .collect::<Vec<_>>();
     lines.push(if active.is_empty() {
         "No active plans.".to_owned()
     } else {
-        format!("Active: {}", active.join(", "))
+        // Keep the newest-first order of plans with nothing for the user.
+        active.sort_by(
+            |(_, left), (_, right)| match (left.first(), right.first()) {
+                (Some(left), Some(right)) => left.by_age(right),
+                _ => left.is_empty().cmp(&right.is_empty()),
+            },
+        );
+        let shown = active
+            .iter()
+            .take(3)
+            .map(|(plan, waiting)| active_plan(plan, waiting))
+            .collect::<Vec<_>>();
+        let more = match active.len() - shown.len() {
+            0 => String::new(),
+            count => format!(" (+{count} more)"),
+        };
+        format!("Active: {}{more}", shown.join(", "))
     });
     let mut moments = plans
         .iter()

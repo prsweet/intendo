@@ -66,7 +66,10 @@ fn the_manager_gets_an_answer_that_nobody_approves_or_merges() {
     let state = world.core.project_state(Path::new(ROOT));
     let found = state.runner(state.try_outs[0].id);
     assert_eq!(found.map(|it| &it.address), Some(&runner));
-    let folder = PathBuf::from("/worktrees/try-out/runner_copy");
+    let folder = PathBuf::from(format!(
+        "/worktrees/.try-out-{}/runner_copy",
+        state.try_outs[0].id
+    ));
     let launch = &world.launches.last().expect("a runner").1;
     assert_eq!(launch.directory.as_ref(), Some(&folder));
     let first = world.message_of(RUNNER);

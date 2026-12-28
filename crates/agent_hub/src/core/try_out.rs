@@ -15,7 +15,7 @@ use agent_hub_client::{
 };
 use anyhow::{Result, bail};
 
-use super::records::SavedPlan;
+use super::records::{Folder, SavedPlan};
 use super::{Caller, Core, Job};
 
 /// What its only branch is called, and so its folder and its git worktree.
@@ -114,8 +114,12 @@ impl Core {
         if !is_wanted || self.has_job(saved.plan.id, id, Some(step_id)) {
             return;
         }
+        let folder_name = saved.try_out_folder();
+        if let Some((_, record)) = saved.branch_mut(id) {
+            record.folder = Some(Folder::Named(folder_name.clone()));
+        }
         let job = Job::CopyProject {
-            folder_name: self.folder_name(saved, id),
+            folder_name,
             id: step_id.0.clone(),
         };
         self.start_job(saved, id, Some(step_id), job);
@@ -123,6 +127,10 @@ impl Core {
 }
 
 impl SavedPlan {
+    pub(super) fn try_out_folder(&self) -> String {
+        format!(".try-out-{}", self.plan.id)
+    }
+
     pub(super) fn role_of(&self, step: &Step) -> Role {
         match self.is_try_out {
             true => Role::Runner,

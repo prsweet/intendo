@@ -23,6 +23,8 @@ pub const FOLDER_VARIABLE: &str = "INTENDO_AGENTS_FOLDER";
 /// Tells our tools the folder of the agent's start, where they note which
 /// conversation calls them. Only for a CLI that tells them, and nobody else.
 pub const SESSION_VARIABLE: &str = "INTENDO_AGENTS_SESSION";
+/// Set to 1 to try the manager window that the app does not use.
+pub const MANAGER_WINDOW_VARIABLE: &str = "INTENDO_MANAGER_WINDOW";
 
 #[derive(
     Clone,

@@ -27,7 +27,8 @@ pub(super) struct Asked {
     tool: String,
     /// What it wants to do, or for a [`TeamChange`] the title of the chat when it asked.
     detail: String,
-    until_ms: u64,
+    /// A team change gets its full time once it reaches the front of the queue.
+    until_ms: Option<u64>,
     was_blocked: bool,
     /// `None` for what its CLI asks for.
     change: Option<TeamChange>,
@@ -199,7 +200,7 @@ impl Core {
         let is_asked = |asked: &Asked| {
             asked.address == address
                 && asked.change.as_ref() == Some(&change)
-                && asked.until_ms > now_ms
+                && asked.until_ms.is_none_or(|until| now_ms < until)
         };
         if self.permissions.values().any(is_asked) {
             return;
@@ -218,7 +219,7 @@ impl Core {
                 address: address.to_owned(),
                 tool: tool.name().into(),
                 detail: title.unwrap_or_default(),
-                until_ms: now_ms.saturating_add(TEAM_LIMIT_MS),
+                until_ms: None,
                 was_blocked: false,
                 change: Some(change),
             },
@@ -329,7 +330,7 @@ impl Core {
             address: address.clone(),
             tool: ask.tool,
             detail: ask.detail,
-            until_ms: now_ms.saturating_add(ask.seconds.saturating_mul(1_000)),
+            until_ms: Some(now_ms.saturating_add(ask.seconds.saturating_mul(1_000))),
             was_blocked: false,
             change: None,
         };
@@ -343,12 +344,17 @@ impl Core {
             .permissions
             .remove(&answer.id)
             .context("nothing waits for that answer any more")?;
+        let expired = asked.until_ms.is_some_and(|until| now_ms >= until);
         let done = match asked.change {
+            None if expired => {
+                self.permitted(answer.id, None);
+                Err(anyhow!("The request expired. Ask again in the chat."))
+            }
             None => {
                 self.permitted(answer.id, Some(answer.allow));
                 Ok(())
             }
-            Some(_) if answer.allow && now_ms >= asked.until_ms => {
+            Some(_) if answer.allow && expired => {
                 Err(anyhow!("The request expired. Ask again in the chat."))
             }
             Some(TeamChange::Lead(transfer)) if answer.allow => {
@@ -411,7 +417,7 @@ impl Core {
             let went_on = asked.change.is_none()
                 && asked.was_blocked
                 && matches!(activity, Some(Activity::Working | Activity::Stopped));
-            if now_ms >= asked.until_ms || went_on {
+            if asked.until_ms.is_some_and(|until| now_ms >= until) || went_on {
                 over.push(*id);
             } else if activity == Some(Activity::NeedsUser) {
                 blocked.insert(*id, true);
@@ -425,7 +431,11 @@ impl Core {
                 asked.was_blocked = is_blocked;
             }
         }
-        let next = self.permissions.values().map(|asked| asked.until_ms).min();
+        let next = self
+            .permissions
+            .values()
+            .filter_map(|asked| asked.until_ms)
+            .min();
         if let Some(next) = next {
             self.wake_at(next);
         }
@@ -459,11 +469,17 @@ impl Core {
     pub(super) fn need_of(&mut self, address: &str, now_ms: u64) -> Option<Need> {
         let permission = self
             .permissions
-            .iter()
+            .iter_mut()
             .find(|(_, asked)| asked.address == address);
-        if let Some((id, asked)) = permission {
+        if let Some((&id, asked)) = permission {
+            if asked.until_ms.is_none() {
+                let until = now_ms.saturating_add(TEAM_LIMIT_MS);
+                asked.until_ms = Some(until);
+                self.wake_at(until);
+            }
+            let asked = self.permissions.get(&id)?;
             return Some(Need::Permission(Permission {
-                id: *id,
+                id,
                 tool: asked.tool.clone(),
                 detail: match &asked.change {
                     Some(change) => self.describe(address, &asked.detail, change),

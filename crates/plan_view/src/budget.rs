@@ -19,12 +19,20 @@ const ROUND_TOKENS: [u64; 6] = [10, 15, 20, 30, 50, 70];
 
 impl PlanView {
     pub(crate) fn render_budget(&self, tree: &Tree, cx: &mut Context<Self>) -> impl IntoElement {
+        let plan = tree.plan.id;
         let budget = tree.plan.budget;
         let button = |id, icon, label, chosen: Option<Budget>| {
             let is_possible = chosen.is_some_and(|chosen| chosen != budget);
             let choose = cx.listener(move |this, _, _, cx| {
                 if let Some(chosen) = chosen {
-                    this.set_budget(chosen, cx);
+                    this.set_budget(
+                        SetBudget {
+                            plan,
+                            before: budget,
+                            budget: chosen,
+                        },
+                        cx,
+                    );
                 }
             });
             step_button(id, id.into(), icon, label, is_possible, choose)
@@ -136,15 +144,13 @@ impl PlanView {
         (!plan.has_room_for_a_branch()).then(|| "Waits until others are done".into())
     }
 
-    fn set_budget(&mut self, budget: Budget, cx: &mut Context<Self>) {
-        let Some(plan) = self.tree.as_ref().map(|tree| tree.plan.id) else {
-            return;
-        };
+    fn set_budget(&mut self, call: SetBudget, cx: &mut Context<Self>) {
+        let plan = call.plan;
         send(
             self,
             move |this| this.sending_of(plan),
             Decides::Budget,
-            SetBudget { plan, budget },
+            call,
             |_, _| {},
             cx,
         );

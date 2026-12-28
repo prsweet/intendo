@@ -6,18 +6,18 @@ is different now.
 
 | Decision | What we gave up |
 | --- | --- |
-| [Real CLIs in terminals](#real-clis-in-terminals) | One look for all of them, except in the chat with managers |
+| [Real CLIs in terminals](#real-clis-in-terminals) | One look for all of them |
 | [Herdr keeps the agents running](#herdr-keeps-the-agents-running) | Being independent of another project |
 | [One place decides](#one-place-decides) | One process less |
-| [Three levels, and managers never write](#three-levels-and-managers-never-write) | Tokens and speed for small jobs |
+| [Three levels in a plan](#three-levels-in-a-plan) | Tokens and speed for small jobs |
 | [Nothing starts before you approve](#nothing-starts-before-you-approve) | Starting at once |
-| [What must not happen is made impossible](#what-must-not-happen-is-made-impossible) | Freedom of the agents, and three CLIs in plans |
+| [What must not happen is made impossible](#what-must-not-happen-is-made-impossible) | Choice of commands and CLIs in plans |
 | [A folder for everybody who writes](#a-folder-for-everybody-who-writes) | Disk space |
 | [Only you merge, after one more check](#only-you-merge-after-one-more-check) | Quick merges when the checks are slow |
 | [Your files are in your home folder](#your-files-are-in-your-home-folder) | Sharing them through Git |
 | [Agents in a plan start lean](#agents-in-a-plan-start-lean) | Your plugins and connectors there |
-| [Agents never wait for each other](#agents-never-wait-for-each-other) | Messages that you don't see |
-| [Nothing is written into your settings](#nothing-is-written-into-your-settings) | A long command line for each start |
+| [How an answer gets back](#how-an-answer-gets-back) | A later message can cost another turn |
+| [Only Connect changes your settings](#only-connect-changes-your-settings) | A long command line for each start |
 | [Two modes](#two-modes) | An agent beside the code all the time |
 | [Built on Zed, with names of our own](#built-on-zed-with-names-of-our-own) | Easy updates from Zed |
 | [Alacritty's engine, drawn by the editor](#alacrittys-engine-drawn-by-the-editor) | Speed with huge output |
@@ -26,8 +26,7 @@ is different now.
 
 ### Real CLIs in terminals
 
-Every agent is the real `claude`, `codex` or `agy` in a terminal. The other way would have been ACP, a protocol
-through which an editor talks to an agent and draws the chat itself.
+You talk to the real agent in its terminal. With ACP the editor would talk to the agent and draw the chat itself.
 
 **Why.** It works with any CLI and has all of its features on the day they come out. Your own login and
 subscription are used by the program they are meant for. As we read Anthropic's pages in December
@@ -41,14 +40,8 @@ real, unmodified CLI. Conversations are in the CLI's own history. And agents can
 - A message to an agent is typed into its terminal. That needs care, so that it never lands in a question or in
   something you are writing.
 
-**A chat of our own, for managers only.** Decided on 27 December 2026. You talk with the project manager and the branch
-managers in a chat that Intendo draws. The manager is still the real CLI in its terminal. It answers with our tool
-`tell_user`, which is the same in every CLI, so nothing reads the CLI's files or its screen for it, and there is no ACP. What it
-costs: a manager has to remember to use the tool. If it ends its turn without it, the chat says so and offers the
-terminal. Nothing that is written in the chat counts as an approval.
-
-**Tried and dropped.** The first Manager used ACP. Its conversations mostly did not show up in the CLI's
-history, and it stopped with the window.
+**Why this holds for managers too.** In our trial ACP offered 43 of Claude's 133 commands. Keeping the terminal
+leaves all the commands, questions and history in reach, and Intendo shows the work around it.
 
 ### Herdr keeps the agents running
 
@@ -60,9 +53,10 @@ anyway sees the same agents in both.
 **What it costs.** A larger app, a version that we have to pin and update, and a second program that can fail.
 It runs from a copy outside the app, so that an update never pulls it from under running agents.
 
-### Three levels, and managers never write
+### Three levels in a plan
 
-Project manager, branch managers, employees. Employees can't start agents.
+Project manager, branch managers, employees. Managers that Intendo starts leave the writing to
+employees. Employees can't start agents.
 
 **Why.** One person can't follow twenty agents, but can follow three branches. Whoever plans keeps a clear head
 if it does not also write, and a manager that may write soon does everything itself. Our first one did.
@@ -83,15 +77,13 @@ models.
 branch manager may change the steps of its own branch without asking, within the number of agents that you
 approved.
 
-### Agents never wait for each other
+### How an answer gets back
 
-An agent hands over work and its turn ends. What comes back is typed into its terminal once it is idle.
+A chat can wait for an answer in the same turn or go on and get a message later. A later message
+costs another turn, but a long job can finish even if the call ends or Intendo is updated.
 
-**Why.** So you can always talk to it. Before, an agent waited in a call, 50 seconds at most, then asked again
-and again, and never heard of a job that took longer.
-
-**What it costs.** You see these messages in the terminal, and an agent starts a new turn for each bundle of
-them.
+Answers stay in the project's history for whoever needs them. Only decisions and facts go into
+the shared memory, as every agent has to read it.
 
 ### Agents in a plan start lean
 
@@ -131,15 +123,14 @@ updates.
 
 ### What must not happen is made impossible
 
-A manager can't change files because its CLI does not let it, not because we asked it nicely. Every call of a tool
-is checked against the place of the agent in the tree. What an agent sees of a tool comes from the same types
-that the hub checks, so the two can't differ.
+The hub checks every call against the agent's place in the tree. A manager Intendo starts is held
+to reading. A chat you bring along keeps its permissions, so you can ask it to write too.
 
 **Why.** An instruction file tells an AI how to work, and can't force it. In a trial with the right
 instructions but the wrong tools in reach, the instructions lost.
 
-**What it costs.** Reviewers are sometimes refused harmless commands. OpenCode, Grok and pi can't be used in
-plans until we know how to hold them.
+**What it costs.** Reviewers are sometimes refused harmless commands. A CLI is offered in a plan
+only where its own rules or Intendo's lock can hold it to the role.
 
 ### Only you merge, after one more check
 
@@ -148,14 +139,13 @@ Before a merge the checks run on the project and the branch together, in a folde
 **Why.** Two branches can both be right and still break the project together. The [demo](./demo.md#5-the-surprise)
 shows one.
 
-**What it costs.** A merge can take as long as your tests. So a check does not run again if the project has
-nothing new, and you can stop it or merge without waiting.
+**What it costs.** A merge can take as long as your tests. A check that passed on the same files can
+be reused. You can also stop the checks or merge without waiting.
 
-### Nothing is written into your settings
+### Only Connect changes your settings
 
-Role, tools and permissions are given to a CLI when it starts, for that one time.
-
-**Why.** Your own work with the CLI stays as it is, and there is nothing to set up or to clean up.
+Intendo gives a CLI its tools and permissions for one start. A chat you start yourself needs a way
+to find the tools, so **Connect Your Agents…** adds one entry at your request and can remove it again.
 
 **What it costs.** A recipe for each CLI, which has to be tried again with its updates. Signing in and trusting a
 folder stay yours: we never answer such a question for you.
@@ -164,7 +154,7 @@ folder stay yours: we never answer such a question for you.
 
 ### A folder for everybody who writes
 
-Each branch and each employee who changes files has its own Git worktree. A step goes into the branch as one
+In a plan each branch and each employee who changes files has its own Git worktree. A step goes into the branch as one
 commit, after its check and review.
 
 **Why.** Several can write at once, a step that fails can be thrown away, and your project is never half done.
@@ -241,8 +231,6 @@ of 8 MB for each terminal, calculated, not measured).
 | What | Why it went |
 | --- | --- |
 | A Manager through ACP | See [above](#real-clis-in-terminals) |
-| Agents that ask each other directly, as equals | Nobody was responsible, and nobody saw the whole |
 | One flat list of steps | It did not match how work splits up: into branches, and then into steps |
-| Agents working in the project's own folder | Two of them could change the same file at the same time |
-| Skill files and entries in the CLIs' settings | Something to set up, and something left behind |
+| Employees of a plan writing in the project's own folder | Two of them could change the same file at the same time |
 | Ghostty's engine | See [above](#alacrittys-engine-drawn-by-the-editor) |

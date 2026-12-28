@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::*;
 
 /// Raised when an older client or hub would misread a newer one.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// Who may make a call. The hub asks this before anything else, so that no call has to
 /// remember it.
@@ -80,10 +80,14 @@ calls! {
     "user.news" => HearUser, Vec<String>, Has(Tool::ProposePlan);
     "chat.write" => WriteToManager, ChatMessage, User;
     "chat.tell_user" => TellUser, (), Has(Tool::TellUser);
+    "chat.report_turn" => ReportTurn, (), Anybody;
     "permission.ask" => AskPermission, Permitted, Anybody;
     "permission.answer" => AnswerPermission, (), User;
     "project.watch" => WatchProject, ProjectState, Anybody;
     "project.history" => History, HistoryAnswer, Has(Tool::History);
+    "project.points" => OpenPoints, Vec<OpenPoint>, Has(Tool::OpenPoints);
+    "project.user_points" => UserPoints, Vec<OpenPoint>, User;
+    "project.recap" => ProjectRecap, Recap, User;
     "hub.exit" => ExitHub, (), Anybody;
 }
 
@@ -134,6 +138,9 @@ pub struct Work {
 
 /// The method of the notifications a watcher gets, with a [`ProjectChange`].
 pub const PROJECT_CHANGED: &str = "project.changed";
+
+/// After every reply to a call that took effect. No more calls will be handled.
+pub const HUB_LEAVING: &str = "hub/leaving";
 
 /// The first message on every connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

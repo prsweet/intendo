@@ -10,7 +10,9 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Call, ClientKind, ExitHub, Hello, PROJECT_CHANGED, PROTOCOL, ProjectChange};
+use crate::{
+    Call, ClientKind, ExitHub, HUB_LEAVING, Hello, PROJECT_CHANGED, PROTOCOL, ProjectChange,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HubEvent {
@@ -40,6 +42,26 @@ impl std::fmt::Display for Rejected {
 }
 
 impl std::error::Error for Rejected {}
+
+/// What is known about a call when the connection ends without its reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    NotDone,
+    Unknown,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NotDone => "The connection closed before the request was handled. Try again.",
+            Self::Unknown => {
+                "The connection broke. Check whether the change took effect before trying again."
+            }
+        })
+    }
+}
+
+impl std::error::Error for Unanswered {}
 
 /// A connection to the hub. Clones share it, and it closes with the last one.
 #[derive(Clone)]
@@ -170,28 +192,23 @@ impl HubClient {
         line.push(b'\n');
 
         let (sender, reply) = oneshot::channel();
-        self.connection
-            .waiting
-            .lock()
-            .as_mut()
-            .ok_or_else(disconnected)?
-            .insert(id, sender);
-        self.connection
-            .writer
-            .unbounded_send(line)
-            .map_err(|_| disconnected())?;
-        let reply = reply.await.map_err(|_| disconnected())??;
+        {
+            let mut waiting = self.connection.waiting.lock();
+            let waiting = waiting.as_mut().ok_or(Unanswered::NotDone)?;
+            self.connection
+                .writer
+                .unbounded_send(line)
+                .map_err(|_| Unanswered::NotDone)?;
+            waiting.insert(id, sender);
+        }
+        let reply = reply.await.map_err(|_| Unanswered::Unknown)??;
         serde_json::from_value(reply)
             .with_context(|| format!("reading the hub's reply to {}", C::METHOD))
     }
 
     pub fn is_connected(&self) -> bool {
-        self.connection.waiting.lock().is_some()
+        self.connection.waiting.lock().is_some() && !self.connection.writer.is_closed()
     }
-}
-
-fn disconnected() -> anyhow::Error {
-    anyhow!("the agents' hub is gone")
 }
 
 #[cfg(unix)]
@@ -200,6 +217,7 @@ fn read_messages(
     waiting: &Waiting,
     events: &mpsc::UnboundedSender<HubEvent>,
 ) {
+    let mut unanswered = Unanswered::Unknown;
     for line in reader.lines() {
         let line = match line {
             Ok(line) => line,
@@ -212,7 +230,8 @@ fn read_messages(
             Ok(message) => message,
             Err(error) => {
                 log::warn!("the hub sent something unreadable: {error}");
-                continue;
+                // A lost reply would make a later goodbye unsafe to act on.
+                break;
             }
         };
         if let Some(id) = message.id {
@@ -230,6 +249,9 @@ fn read_messages(
             {
                 log::debug!("nobody waits for the hub's reply {id} any more");
             }
+        } else if message.method.as_deref() == Some(HUB_LEAVING) {
+            unanswered = Unanswered::NotDone;
+            break;
         } else if message.method.as_deref() == Some(PROJECT_CHANGED) {
             match serde_json::from_value(message.params) {
                 Ok(change) => {
@@ -244,8 +266,12 @@ fn read_messages(
             }
         }
     }
-    // Dropping the senders tells every caller that no reply will come.
-    waiting.lock().take();
+    let pending = waiting.lock().take().unwrap_or_default();
+    for (id, sender) in pending {
+        if sender.send(Err(unanswered.into())).is_err() {
+            log::debug!("nobody waits for the hub's reply {id} any more");
+        }
+    }
     if events.unbounded_send(HubEvent::Disconnected).is_err() {
         log::debug!("nobody listens to the hub's events");
     }

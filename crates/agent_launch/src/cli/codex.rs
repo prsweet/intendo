@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 
-use agent_hub_client::{Account, Limit, Model, Role, SESSION_VARIABLE, Spent, TOOL_SERVER};
+use agent_hub_client::{
+    Account, Limit, Model, ReportTurn, Role, SESSION_VARIABLE, Spent, TOOL_SERVER, TurnEvent,
+    TurnId,
+};
 use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,8 +17,8 @@ use super::{AgentCli, Guard, Recipe, ends_with_hint};
 use crate::models::{Input, Offer, Question, percent, span_in_words};
 use crate::shell::command_line;
 use crate::spent::{Conversation, Size, time_ms};
-use crate::start::{environment, instructions, path_text, tool_names};
-use crate::{Assignment, Start};
+use crate::start::{environment, hook_words, instructions, path_text, tool_names};
+use crate::{Assignment, Hook, Start};
 
 pub(super) const CLI: AgentCli = AgentCli {
     id: "codex",
@@ -100,6 +103,47 @@ impl Recipe for Codex {
         let records = home().map(|home| records(&home.join("sessions")));
         records.is_some_and(|records| record_of(&records, conversation).is_some())
     }
+
+    fn read_hook(&self, _role: Option<Role>, said: &str) -> Result<Hook> {
+        let Some((conversation, turn)) = turn(said)? else {
+            return Ok(Hook::nothing());
+        };
+        // It has another conversation write a title for this one, and reports that too. Only
+        // those that somebody can go on with are kept.
+        match self.has_kept(&conversation, Path::new("")) {
+            true => Ok(Hook::Turn(turn)),
+            false => Ok(Hook::nothing()),
+        }
+    }
+
+    fn reports_turns(&self) -> bool {
+        true
+    }
+}
+
+/// And of which conversation it is. It says nothing before the end, and nothing at all if the
+/// user stops it.
+fn turn(said: &str) -> Result<Option<(String, ReportTurn)>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct Said {
+        r#type: String,
+        thread_id: String,
+        turn_id: String,
+        #[serde(default)]
+        input_messages: Vec<String>,
+        last_assistant_message: Option<String>,
+    }
+    let said = serde_json::from_str::<Said>(said).context("it says something else than before")?;
+    if said.r#type != "agent-turn-complete" {
+        return Ok(None);
+    }
+    let event = TurnEvent::Ended {
+        prompt: Some(said.input_messages.join("\n")),
+        said: said.last_assistant_message,
+    };
+    let turn = TurnId(said.turn_id);
+    Ok(Some((said.thread_id, ReportTurn { turn, event })))
 }
 
 /// `others` are the tool servers of the user, which nobody in a plan gets: one of
@@ -140,6 +184,12 @@ pub(crate) fn line(assignment: &Assignment, others: &[String]) -> Result<Start> 
     }
     // Its question whether to update would stand before the first message.
     set("check_for_update_on_startup=false".to_owned());
+    if assignment.hands_over {
+        let words = hook_words(assignment)?;
+        let words = words.iter().map(|word| text(word));
+        let words = words.collect::<Result<Vec<_>>>()?;
+        set(format!("notify=[{}]", words.join(",")));
+    }
     if is_in_a_plan {
         // Nobody would see its helpers in the plan, and they would come on top of those
         // who may work at once.
@@ -465,6 +515,25 @@ mod tests {
             window: Some(258_400),
         };
         assert_eq!(size, Some(expected));
+    }
+
+    // Shortened from what version 0.180.0 sent.
+    #[test]
+    fn what_it_says_at_the_end_of_a_turn_is_understood() {
+        let said = json!({
+            "type": "agent-turn-complete", "thread-id": "c1", "turn-id": "t1", "cwd": "/p",
+            "client": "codex-tui", "input-messages": ["What does total do?"],
+            "last-assistant-message": "It adds up the prices.",
+        });
+        let turn = turn(&said.to_string()).expect("it is read");
+        let expected = ReportTurn {
+            turn: TurnId("t1".into()),
+            event: TurnEvent::Ended {
+                prompt: Some("What does total do?".into()),
+                said: Some("It adds up the prices.".into()),
+            },
+        };
+        assert_eq!(turn, Some(("c1".to_owned(), expected)));
     }
 
     const COMPOSER: &str =

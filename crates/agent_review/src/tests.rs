@@ -5,6 +5,7 @@ use agent_hub_client::{
     BranchState, Party, ProjectState, Role, Seat, Spent, Standing, StepId, StepState, Used,
 };
 use agent_hub_store::{UnfinishedWork, test_hub::TestHub};
+use db::kvp::KeyValueStore;
 use git::Oid;
 use git::blame::{Blame, BlameEntry};
 use git::repository::repo_path;
@@ -16,7 +17,7 @@ use settings::SettingsStore;
 use util::{path, rel_path::rel_path};
 
 use super::*;
-use crate::comments::{BranchComments, Chosen, Opened, look_for_saved};
+use crate::comments::{BranchComments, Chosen, Opened, Sending, look_for_saved};
 use crate::open_branch::comments_in;
 
 const FOLDER: &str = path!("/intendo/sessions");
@@ -77,6 +78,23 @@ fn commit_of(step: usize) -> Oid {
 
 impl<'a> Test<'a> {
     async fn new(cx: &'a mut TestAppContext) -> Self {
+        let fs = FakeFs::new(cx.executor());
+        let folder = json!({ ".git": {}, "session.rs": NOW, "other.rs": "the same\n" });
+        fs.insert_tree(FOLDER, folder).await;
+        let git = Path::new(FOLDER).join(".git");
+        fs.set_merge_base_content_for_repo(
+            &git,
+            &[
+                ("session.rs", BEFORE.to_string()),
+                ("other.rs", "the same\n".to_string()),
+            ],
+        );
+        let blame = written_by(commit_of(0));
+        fs.set_blame_for_repo(&git, vec![(repo_path("session.rs"), blame)]);
+        Self::with_files(cx, fs).await
+    }
+
+    async fn with_files(cx: &'a mut TestAppContext, fs: Arc<FakeFs>) -> Self {
         let hub = cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -95,19 +113,6 @@ impl<'a> Test<'a> {
             hub.answer(|_| Ok(serde_json::to_value(&ready_project().plans[0])?));
             hub
         });
-        let fs = FakeFs::new(cx.executor());
-        let folder = json!({ ".git": {}, "session.rs": NOW, "other.rs": "the same\n" });
-        fs.insert_tree(FOLDER, folder).await;
-        let git = Path::new(FOLDER).join(".git");
-        fs.set_merge_base_content_for_repo(
-            &git,
-            &[
-                ("session.rs", BEFORE.to_string()),
-                ("other.rs", "the same\n".to_string()),
-            ],
-        );
-        let blame = written_by(commit_of(0));
-        fs.set_blame_for_repo(&git, vec![(repo_path("session.rs"), blame)]);
         let project = Project::test(fs.clone(), [FOLDER.as_ref()], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
@@ -467,6 +472,43 @@ async fn what_is_being_written_is_sent_as_well(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_failed_draft_write_sends_nothing_and_the_reopened_comment_goes_once(
+    cx: &mut TestAppContext,
+) {
+    let mut test = Test::new(cx).await;
+    let editor = test.open("session.rs").await;
+    test.comment_on(&editor, 2..=2);
+    test.type_and_add("Say why");
+    let comments = test.opened_again();
+    let store = test.cx.update(|_, cx| KeyValueStore::global(cx));
+    store
+        .write(|connection| {
+            connection.exec(
+                "CREATE TRIGGER refuse_comments BEFORE INSERT ON kv_store
+                 WHEN NEW.key LIKE 'comments on plan %'
+                 BEGIN SELECT RAISE(ABORT, 'draft write failed'); END;",
+            )?()
+        })
+        .await
+        .unwrap();
+    test.send(&comments);
+    assert!(test.sent().is_empty());
+    comments.read_with(test.cx, |comments, _| {
+        assert!(matches!(comments.sending(), Sending::Failed(reason) if reason.contains("saving your comments")));
+        assert_eq!(comments.written(), 1);
+    });
+    store
+        .write(|connection| connection.exec("DROP TRIGGER refuse_comments")?())
+        .await
+        .unwrap();
+    let again = test.opened_again();
+    test.send(&again);
+    assert_eq!(test.sent(), [("visit".into(), "Say why".into(), 2, false)]);
+    let last = test.opened_again();
+    assert_eq!(last.read_with(test.cx, |comments, _| comments.written()), 0);
+}
+
+#[gpui::test]
 async fn a_comment_that_may_have_arrived_is_sent_as_the_same_one(cx: &mut TestAppContext) {
     let mut test = Test::new(cx).await;
     test.hub.answer(|_| Err(anyhow!("nobody answered")));
@@ -547,6 +589,36 @@ async fn a_new_file_goes_along_when_the_comments_are_sent(cx: &mut TestAppContex
     test.click("send-comments");
     assert_eq!(test.sent().len(), 1);
     assert!(test.is_in_git("new.rs"));
+}
+
+#[gpui::test]
+async fn a_new_file_waits_for_its_repository_before_comments_go_out(cx: &mut TestAppContext) {
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(FOLDER, json!({ "new.rs": "new\n" })).await;
+    let mut test = Test::with_files(cx, fs).await;
+    let editor = test.open("new.rs").await;
+    editor.update(test.cx, |editor, cx| {
+        let start = language::Point::zero();
+        editor.edit([(start..start, "really ")], cx);
+    });
+    test.comment_on(&editor, 1..=1);
+    test.type_and_add("Use this");
+    let comments = test.comments();
+    comments.update(test.cx, |comments, cx| {
+        let ids = comments.by_agent(cx)[0].ids();
+        comments.give_to(&ids, &StepId("visit".into()), cx);
+    });
+    test.send(&comments);
+    assert!(test.sent().is_empty());
+    comments.read_with(test.cx, |comments, _| {
+        assert!(matches!(comments.sending(), Sending::Failed(reason) if reason.contains("new.rs")));
+        assert_eq!(comments.written(), 1);
+    });
+    test.fs.insert_tree(FOLDER, json!({ ".git": {} })).await;
+    test.cx.run_until_parked();
+    test.send(&comments);
+    assert!(test.is_in_git("new.rs"));
+    assert_eq!(test.sent().len(), 1);
 }
 
 #[gpui::test]

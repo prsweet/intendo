@@ -31,13 +31,13 @@ pub struct ListAgents {}
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
 pub struct History {
-    /// Project-relative path.
+    /// Project file. Add a line for Git.
     pub file: Option<String>,
     /// Line in HEAD, from 1.
     pub line: Option<NonZeroUsize>,
     /// Topic or literal text.
     pub query: Option<String>,
-    /// Job id for full details.
+    /// Job id or answer-14 for details.
     pub id: Option<String>,
 }
 
@@ -478,8 +478,23 @@ pub struct Reply {
     /// The number of the request as it stands in the message, such as `7` or `7-k3f9`.
     #[schemars(with = "String")]
     pub id: RequestNumber,
-    /// The complete answer. The other agent sees nothing else.
+    /// The complete answer.
     pub text: String,
+    /// Project files, e.g. src/main.rs:12.
+    pub places: Option<Vec<String>>,
+    /// How certain.
+    #[serde(default)]
+    #[schemars(with = "SureChoice")]
+    pub sure: Option<agent_hub_client::Sure>,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[expect(dead_code, reason = "only its schema is used")]
+enum SureChoice {
+    Proven,
+    Likely,
+    Guess,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

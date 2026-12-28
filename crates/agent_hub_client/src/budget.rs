@@ -29,6 +29,7 @@ impl Default for Budget {
 /// Only for the editor: what a plan may use from now on, before it runs or while it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetBudget {
+    pub before: Budget,
     pub plan: PlanId,
     pub budget: Budget,
 }

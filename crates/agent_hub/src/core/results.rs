@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use agent_hub_client::{Attempt, BranchId, BranchState, PlanState, StepId, StepKind, StepState};
+use agent_hub_client::{Attempt, BranchId, BranchState, PlanState, StepId, StepState};
 use agent_worktrees::{BroughtIn, Changed};
 
-use super::handover::{check_failed, fail_step, set_stage};
+use super::handover::{check_again, check_failed, fail_step, set_stage};
 use super::judging::{has_copied, outdated_tests};
 use super::past::What;
 use super::records::{
@@ -60,7 +60,7 @@ impl Core {
                     // Nothing is left of it that a later hub would have to look for.
                     Ok(_) if step.is_none() || saved.is_try_out => {
                         if let Some((_, record)) = saved.branch_mut(id) {
-                            record.folder_name = None;
+                            record.folder = None;
                         }
                     }
                     Ok(_) => {}
@@ -71,11 +71,14 @@ impl Core {
                         || leftover.step.as_ref().map(|it| &it.id) != step.as_ref()
                 });
             }
-            (Job::RemoveAbandoned { name, .. }, _) => {
-                if let Err(error) = result {
-                    log::warn!("removing the folder {name} of {id}: {error}");
+            (Job::RemoveAbandoned(_), _) => match result {
+                Ok(_) => {
+                    if let Some((_, record)) = saved.branch_mut(id) {
+                        record.folder = None;
+                    }
                 }
-            }
+                Err(error) => log::warn!("removing abandoned folders of {id}: {error}"),
+            },
             (job, Some(step)) => {
                 let start = self.start_of(saved, id, step);
                 has_handled(saved, id, step, job, result, (start, now_ms));
@@ -230,7 +233,7 @@ fn has_handled(
     match result {
         Ok(Done::Committed) => {
             let next = match handover.needs {
-                Needs::CheckAndReviews => Stage::BringIn,
+                Needs::CheckAndReviews | Needs::Reviews { .. } => Stage::BringIn,
                 Needs::Nothing => Stage::Accept,
             };
             set_stage(saved, id, step_id, next);
@@ -239,11 +242,7 @@ fn has_handled(
             set_stage(saved, id, step_id, Stage::Check);
         }
         Ok(Done::Moved(BroughtIn::NothingNew | BroughtIn::Joined)) => {
-            let next = match handover.needs {
-                Needs::CheckAndReviews => Stage::Check,
-                Needs::Nothing => Stage::Accept,
-            };
-            set_stage(saved, id, step_id, next);
+            check_again(saved, id, step_id);
         }
         Ok(
             Done::BroughtIn(BroughtIn::Conflict(files)) | Done::Moved(BroughtIn::Conflict(files)),
@@ -257,7 +256,14 @@ fn has_handled(
                 ));
             }
         }
-        Ok(Done::Passed) => set_stage(saved, id, step_id, Stage::Review),
+        Ok(Done::Passed { tree }) => {
+            if let Some((_, record)) = saved.step_mut(id, step_id)
+                && let Some(handover) = &mut record.handover
+            {
+                handover.needs = Needs::Reviews { checked_tree: tree };
+                handover.stage = Stage::Review;
+            }
+        }
         Ok(Done::Accepted {
             commit,
             unchanged,
@@ -277,13 +283,25 @@ fn has_handled(
                 done_ms: now_ms,
                 correction: None,
             };
-            accepted(saved, id, step_id, handover, attempt, changed);
-            let passed = saved.record(id).and_then(|record| record.passed.clone());
-            if let Some((check, commit)) = passed.zip(revision) {
-                let what = What::Passed { check, commit };
+            let check = saved
+                .step(id, step_id)
+                .and_then(|(step, _)| step.draft.kind.check());
+            let passed_at = if let (Needs::Reviews { .. }, Some(check), Some(commit)) =
+                (&handover.needs, check, revision)
+            {
+                let what = What::Passed {
+                    check: check.to_owned(),
+                    commit,
+                };
+                let index = saved.past.len();
                 saved.keep(now_ms, Some(id), Some(step_id), what);
-            }
+                Some(index)
+            } else {
+                None
+            };
+            accepted(saved, id, step_id, handover, attempt, changed);
             if let Some((branch, record)) = saved.branch_mut(id) {
+                record.passed_at = passed_at;
                 if is_new {
                     record.changed = in_branch;
                 }
@@ -344,15 +362,10 @@ fn accepted(
         return;
     };
     step.agent = None;
-    let commit = attempt.commit.clone();
     step.attempts.push(Attempt {
         correction: record.correction.take(),
         ..attempt
     });
-    let passed = match (&step.draft.kind, handover.needs) {
-        (StepKind::Write { check }, Needs::CheckAndReviews) => check.clone(),
-        _ => None,
-    };
     left.extend(LeftoverStep::of(step, record));
     let joined = std::mem::take(&mut record.joins);
     record.handover = None;
@@ -376,9 +389,6 @@ fn accepted(
             branch.screens.push(screen);
         }
         record.last_writer = Some(step_id.clone());
-        record.passed = passed;
-        // Without a new commit it is still the last one.
-        record.passed_on = commit.or(record.passed_on.take());
         if joined {
             record.forget_obstacles();
         }

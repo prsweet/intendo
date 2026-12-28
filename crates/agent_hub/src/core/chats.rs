@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::delivery::Message;
 use super::directory::{self, Starter};
 use super::terminals::Terminal;
-use super::{Caller, Core, Effect, SavedPlan, seats};
+use super::{Caller, Core, Delivery, Effect, SavedPlan, seats};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Link {
@@ -163,7 +163,9 @@ impl Core {
         for id in asked {
             self.update_request(id, |saved| {
                 saved.request.from = party.clone();
-                saved.answer_later = saved.request.outcome.is_open();
+                if saved.request.outcome.is_open() && saved.delivery == Delivery::None {
+                    saved.delivery = Delivery::Later;
+                }
             });
         }
         for (id, saved) in &mut self.plans {

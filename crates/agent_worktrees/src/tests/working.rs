@@ -130,7 +130,11 @@ fn only_what_was_checked_with_everything_else_is_accepted() {
     let branch = project.branch("pr-1");
     let step = project.step(&branch, "docs");
     write(&step.folder, "docs.txt", "docs");
-    let accept = || refusal(block_on(project.repository.accept(&branch, &step, "Docs")));
+    let accept = || {
+        refusal(block_on(
+            project.repository.accept(&branch, &step, "Docs", None),
+        ))
+    };
     project.commit(&step.folder, "Work");
     project.do_step(&branch, "api", "api.txt", "api");
     assert!(accept().contains("does not have everything yet"));

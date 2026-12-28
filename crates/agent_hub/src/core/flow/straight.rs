@@ -169,6 +169,7 @@ fn a_manager_plans_the_steps_and_a_branch_that_is_sent_back_works_again() {
     world.finish("pr-2-docs", "written", None).expect("finish");
 
     let decide = DecideBranch {
+        revision: world.revision(plan, "pr-2"),
         plan,
         branch: BranchId("pr-2".into()),
         decision: BranchDecision::SendBack {

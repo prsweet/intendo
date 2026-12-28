@@ -38,6 +38,9 @@ agents reads as if one person wrote it.
 - No `unwrap`, `expect` or indexing that can fail, outside tests. No `let _ =`.
 - `?` with `.context("reading the plan")`: what was being done, in lower case. An error that a
   user sees has to make sense to them. `.log_err()` only if there is nobody to tell.
+- A lost reply can follow a successful change. `HubLink::call` repeats only calls known to be safe
+  twice. Asking for the same answer later is safe. Asking an agent the same question again gives it
+  two jobs, so tell the caller how to look up the first.
 
 ## GPUI
 
@@ -45,6 +48,8 @@ agents reads as if one person wrote it.
 - Keep a `Task` in a field if it must stop with its owner. Detach only with
   `detach_and_log_err`.
 - `render` only reads. Call `cx.notify()` where something changed, and only if it did.
+- A click is about what was drawn. Capture the proposal or change number, branch revision or old
+  budget with the button. The hub checks it. Looking it up on click could approve a later change.
 - Weak handles in anything that outlives a view.
 
 ## Tests

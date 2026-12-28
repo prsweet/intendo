@@ -66,6 +66,7 @@ impl From<&Caller> for Starter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub party: agent_hub_client::Party,
+    pub created_ms: u64,
     pub project: String,
     pub directory: std::path::PathBuf,
     pub is_working: bool,
@@ -88,6 +89,7 @@ impl Core {
             .filter_map(|terminal| {
                 Some(Worker {
                     party: terminal.party(),
+                    created_ms: terminal.record.created_ms,
                     project: terminal.runs_in.clone()?,
                     directory: terminal.directory().to_owned(),
                     is_working: matches!(
@@ -100,13 +102,17 @@ impl Core {
     }
 
     fn agents(&self) -> impl Iterator<Item = &Terminal> {
-        self.terminals.values().filter(|terminal| {
-            terminal.is_agent()
-                || (terminal.is_live()
-                    && !terminal.is_ending
-                    && self.has_tools(&terminal.record.address)
-                    && (terminal.need.is_some() || self.was_adopted(&terminal.record.address)))
-        })
+        self.terminals
+            .values()
+            .filter(|terminal| self.is_running_agent(terminal))
+    }
+
+    pub(super) fn is_running_agent(&self, terminal: &Terminal) -> bool {
+        terminal.is_agent()
+            || (terminal.is_live()
+                && !terminal.is_ending
+                && self.has_tools(&terminal.record.address)
+                && (terminal.need.is_some() || self.was_adopted(&terminal.record.address)))
     }
 
     pub(super) fn agents_in(&self, project: &Project) -> Vec<Agent> {
@@ -146,6 +152,18 @@ impl Core {
                         (None, Activity::Stopped) => AgentStatus::Idle,
                         (None, Activity::Unknown) => AgentStatus::Unknown,
                     },
+                    // A permission or question can arrive without changing the terminal's status.
+                    needs_user_since_ms: match (&terminal.need, terminal.activity()) {
+                        (None | Some(Need::Screen), Activity::NeedsUser) => {
+                            terminal.record.status_ms
+                        }
+                        (None, Activity::Stopped)
+                            if terminal.has_error() && terminal.stop != StopReport::AtLimit =>
+                        {
+                            terminal.record.status_ms
+                        }
+                        _ => None,
+                    },
                     parent: terminal.record.parent.clone(),
                     directory: terminal.directory().to_owned(),
                     has_tools: self.has_tools(&terminal.record.address),
@@ -167,7 +185,7 @@ impl Core {
         let projects = directories
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|directory| self.projects.of(&directory))
+            .filter_map(|directory| self.projects.live(&directory))
             .map(|project| (project.root().to_owned(), project))
             .collect::<BTreeMap<_, _>>();
         projects

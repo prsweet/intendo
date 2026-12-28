@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_hub_client::{
-    Branch, BranchId, BranchPlace, Chat, Correction, Party, Plan, PlanId, PlanState, Seat, Step,
-    StepId, StepKind, StepState,
+    Branch, BranchId, BranchPlace, BranchWait, Chat, Correction, Party, Plan, PlanId, PlanState,
+    Seat, Step, StepId, StepKind, StepState,
 };
 use agent_worktrees::{Changed, StepPlace};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,10 @@ use super::past::Moment;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedPlan {
+    #[serde(default)]
+    pub(super) last_change: u32,
+    #[serde(default)]
+    pub(super) last_revision: u64,
     pub plan: Plan,
     /// The top folder of the project.
     pub(super) root: PathBuf,
@@ -41,10 +45,21 @@ pub struct SavedPlan {
     pub(super) first_by: Option<Party>,
 }
 
+// Older plans recorded a name even for branches whose actual folder could differ.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Folder {
+    Named(String),
+    ByOwner {},
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BranchRecord {
-    /// What its folder is called, from when that is being made.
-    pub(super) folder_name: Option<String>,
+    /// Recovered from the branch on load. Only the date needs saving.
+    #[serde(skip)]
+    last_wait: Option<BranchWait>,
+    #[serde(alias = "folder_name")]
+    pub(super) folder: Option<Folder>,
     /// Files in conflict. The next writer gets both versions to sort out.
     pub(super) conflicts: Vec<PathBuf>,
     /// The step whose check did not pass on it joined with what is new in the project.
@@ -55,13 +70,12 @@ pub(super) struct BranchRecord {
     #[serde(default)]
     pub(super) past_manager: Option<String>,
     pub(super) last_writer: Option<StepId>,
-    /// The check that passed on exactly what is in the branch now.
+    /// Where the last writer's check is in [`SavedPlan::past`], if it ran.
     #[serde(default)]
-    pub(super) passed: Option<String>,
-    /// The last commit of the branch when that check passed. The user may have changed
-    /// something by hand since.
+    pub(super) passed_at: Option<usize>,
+    /// A merge hook can change the files even when both parents stayed the same.
     #[serde(default)]
-    pub(super) passed_on: Option<String>,
+    pub(super) tried_tree: Option<String>,
     /// Set from when the user comments on a branch that was ready until it is so again.
     #[serde(default)]
     pub(super) corrected: Option<Corrected>,
@@ -182,9 +196,12 @@ pub(super) enum Stage {
     Accept,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Needs {
     CheckAndReviews,
+    Reviews {
+        checked_tree: String,
+    },
     /// The user said that it is good as it is.
     Nothing,
 }
@@ -322,6 +339,8 @@ impl Talk {
 impl SavedPlan {
     pub(super) fn new(plan: Plan, root: PathBuf) -> Self {
         let mut saved = Self {
+            last_change: 0,
+            last_revision: 0,
             begun_ms: plan.proposed_ms,
             plan,
             root,
@@ -335,6 +354,27 @@ impl SavedPlan {
         };
         saved.match_records();
         saved
+    }
+
+    /// On load there is no time to give a wait that already existed.
+    pub(super) fn date_branch_waits(&mut self, now_ms: Option<u64>) {
+        for branch in &mut self.plan.branches {
+            let Some(record) = self.branches.get_mut(&branch.id) else {
+                continue;
+            };
+            let wait = match self.plan.state {
+                PlanState::Running => branch.wait_for_user(self.plan.id),
+                _ => None,
+            };
+            if wait.is_none() {
+                branch.waiting_since_ms = None;
+            } else if wait != record.last_wait
+                && let Some(now_ms) = now_ms
+            {
+                branch.waiting_since_ms = Some(now_ms);
+            }
+            record.last_wait = wait;
+        }
     }
 
     /// Whether there is anything left to do about it.

@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use crate::git::{Git, NEVER_SOURCE, complaint, reference};
 use crate::turns::Turns;
-use crate::{BroughtIn, StepPlace};
+use crate::{Acceptance, BroughtIn, StepPlace};
 
 pub async fn commit(folder: &Path, message: &str) -> Result<bool> {
     let git = Git::with_our_rules(folder);
@@ -97,18 +97,22 @@ pub async fn accept(
     branch: &BranchPlace,
     step: &StepPlace,
     message: &str,
+    checked_tree: Option<&str>,
     turns: &Turns,
-) -> Result<Option<String>> {
+) -> Result<Acceptance> {
     let git = Git::with_our_rules(root);
     // Both only go once the work is in the branch, so this is a second time.
     if !step.folder.exists() && git.find_tip(&step.git_branch).await?.is_none() {
-        return Ok(None);
+        return Ok(Acceptance::AlreadyRemoved);
     }
     let in_step = Git::with_our_rules(&step.folder);
     // Only what is committed counts.
     let work = in_step.head().await?;
     let tip = git.tip(&branch.git_branch).await?;
     let tree = git.tree(&work).await?;
+    if checked_tree.is_some_and(|checked| checked != tree) {
+        return Ok(Acceptance::Moved);
+    }
     // If the step sorted out a conflict with where the branch is merged into, git
     // has to know, or the same conflict comes back when it is.
     let brought_in = newly_joined(&git, branch, &work, &tip).await?;
@@ -148,7 +152,11 @@ pub async fn accept(
         let _settings = turns.with_settings().await;
         git.run(["config", &key, "true"]).await?;
     }
-    Ok(has_news.then_some(accepted))
+    Ok(if has_news {
+        Acceptance::Committed(accepted)
+    } else {
+        Acceptance::Unchanged(accepted)
+    })
 }
 
 pub async fn starting_point(root: &Path, branch: &BranchPlace) -> Result<String> {

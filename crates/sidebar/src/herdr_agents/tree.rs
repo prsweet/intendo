@@ -260,6 +260,7 @@ mod tests {
         let plan = &mut state.plans[0];
         plan.state = PlanState::Done;
         plan.change = Some(PlanChange {
+            number: 1,
             by: plan.by.clone(),
             why: "One more".into(),
             branches: vec![],

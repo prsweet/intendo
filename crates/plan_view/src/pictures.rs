@@ -80,7 +80,7 @@ fn pictures() -> Vec<Picture> {
             let actions = view.detail.as_ref().map(|detail| detail.actions.clone());
             if let Some(Ok(actions)) = actions.map(|actions| actions.downcast::<BranchActions>()) {
                 actions.update(cx, |actions, cx| {
-                    actions.ask_or_decide(Decides::Discard, cx)
+                    actions.ask_or_decide(0, Decides::Discard, cx)
                 });
             }
         }),

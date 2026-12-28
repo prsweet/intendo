@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use agent_hub_client::{
     AgentChoice, AnswerPermission, Branch, BranchDecision, BranchId, BranchState, Call,
     ChooseAgent, ChosenAgent, ClientKind, DecideBranch, DecidePlan, DecideStep, Decision,
-    HubClient, HubEvent, Merging, Need, Plan, PlanState, ProjectState, Refusal, Seat, StartManager,
-    Step, StepDecision, StepId, WatchProject,
+    HubClient, HubEvent, MANAGER_WINDOW_VARIABLE, Merging, Need, Plan, PlanState, ProjectState,
+    Refusal, Seat, StartManager, Step, StepDecision, StepId, WatchProject,
 };
 use futures::StreamExt as _;
 use futures::executor::block_on;
@@ -23,15 +23,29 @@ use serde_json::{Value, json};
 use crate::isolated_core::IsolatedCore;
 use crate::stand_in;
 
+mod versions;
+pub use versions::Version;
+
+enum Editor {
+    Six(versions::Six),
+    Current(HubClient),
+}
+
 /// How long anything may take.
 const LIMIT: Duration = Duration::from_secs(60);
+
+pub enum ManagerWindow {
+    Off,
+    On,
+}
 
 pub struct World {
     pub core: IsolatedCore,
     /// The user's git project.
     pub project: PathBuf,
     hub: Option<Child>,
-    client: Option<HubClient>,
+    manager_window: ManagerWindow,
+    client: Option<Editor>,
     events: Option<Receiver<HubEvent>>,
     pub state: ProjectState,
 }
@@ -39,6 +53,16 @@ pub struct World {
 impl World {
     /// A project with one commit, and these saved agents, which all are the stand-in.
     pub fn new() -> Self {
+        Self::start(ManagerWindow::Off)
+    }
+
+    pub fn start(manager_window: ManagerWindow) -> Self {
+        let mut world = Self::prepare(manager_window);
+        world.start_hub();
+        world
+    }
+
+    fn prepare(manager_window: ManagerWindow) -> Self {
         let core = IsolatedCore::start();
         stand_in::install(&core);
         let saved = ["manager", "lead", "writer", "checker", "looker"].map(|name| (name, "claude"));
@@ -52,6 +76,7 @@ impl World {
             core,
             project,
             hub: None,
+            manager_window,
             client: None,
             events: None,
             state: ProjectState::default(),
@@ -60,15 +85,25 @@ impl World {
         world.git(&["config", "user.name", "Test"]);
         world.git(&["config", "user.email", "test@example.com"]);
         world.commit("README.md", "A shop\n", "Begin");
-        let mut world = world;
-        world.start_hub();
         world
     }
 
     /// The hub of this Herdr, started and watched as the editor does.
     pub fn start_hub(&mut self) {
+        self.start_current(Path::new(crate::mcp_client::PROGRAM));
+    }
+
+    fn spawn_hub(&self, program: &Path) -> Child {
         let location = self.core.hub();
-        let mut command = self.core.program(&self.core.root);
+        let mut command = self
+            .core
+            .in_project(crate::mcp_client::program_at(program), &self.core.root);
+        // A real login shell can put the user's programs ahead of the stand-ins.
+        #[cfg(target_os = "macos")]
+        command.env("SHELL", self.core.root.join("bin/login-shell"));
+        if let ManagerWindow::On = self.manager_window {
+            command.env(MANAGER_WINDOW_VARIABLE, "1");
+        }
         command
             .arg("hub")
             .arg("--herdr-socket")
@@ -77,7 +112,12 @@ impl World {
             .arg(location.directory())
             .stdin(Stdio::null())
             .stdout(Stdio::null());
-        let mut hub = command.spawn().expect("start the hub");
+        command.spawn().expect("start the hub")
+    }
+
+    fn start_current(&mut self, program: &Path) {
+        let mut hub = self.spawn_hub(program);
+        let location = self.core.hub();
         let deadline = Instant::now() + LIMIT;
         let (client, mut events) = loop {
             match HubClient::connect(&location.socket(), &ClientKind::Editor) {
@@ -103,7 +143,11 @@ impl World {
         });
         self.hub = Some(hub);
         self.events = Some(received);
-        self.client = Some(client);
+        self.client = Some(Editor::Current(client));
+        self.watch();
+    }
+
+    fn watch(&mut self) {
         self.state = self
             .call(WatchProject {
                 directory: Some(self.project.clone()),
@@ -125,7 +169,10 @@ impl World {
     where
         C::Reply: Send + 'static,
     {
-        let client = self.client.clone().expect("the hub runs");
+        let client = match self.client.as_ref().expect("the hub runs") {
+            Editor::Six(editor) => return editor.call(call),
+            Editor::Current(client) => client.clone(),
+        };
         let (sender, reply) = mpsc::channel();
         std::thread::spawn(move || sender.send(block_on(client.call(call))));
         match reply.recv_timeout(LIMIT) {
@@ -138,6 +185,9 @@ impl World {
     pub fn wait<T>(&mut self, what: &str, mut found: impl FnMut(&Self) -> Option<T>) -> T {
         let deadline = Instant::now() + LIMIT;
         loop {
+            if matches!(self.client, Some(Editor::Six(_))) {
+                self.watch();
+            }
             while let Some(Ok(event)) = self.events.as_ref().map(Receiver::try_recv) {
                 if let HubEvent::ProjectChanged(change) = event {
                     self.state.apply(change);
@@ -267,6 +317,7 @@ impl World {
 
     pub fn decide(&self, plan: &Plan, decision: Decision) {
         self.call(DecidePlan {
+            about: plan.proposed(),
             id: plan.id,
             decision,
         })
@@ -283,8 +334,23 @@ impl World {
         );
     }
 
+    fn revision(&self, plan: &Plan, branch: &str) -> u64 {
+        let project = self
+            .call(agent_hub_client::WatchProject {
+                directory: Some(self.project.clone()),
+            })
+            .unwrap();
+        let current = project
+            .plans
+            .iter()
+            .find(|current| current.id == plan.id)
+            .unwrap();
+        find_branch(current, branch).unwrap().revision
+    }
+
     pub fn decide_branch(&self, plan: &Plan, branch: &str, decision: BranchDecision) {
         self.call(DecideBranch {
+            revision: self.revision(plan, branch),
             plan: plan.id,
             branch: BranchId(branch.into()),
             decision,
@@ -294,6 +360,7 @@ impl World {
 
     pub fn decide_step(&self, plan: &Plan, branch: &str, step: &str, decision: StepDecision) {
         self.call(DecideStep {
+            revision: self.revision(plan, branch),
             plan: plan.id,
             branch: BranchId(branch.into()),
             step: StepId(step.into()),
@@ -305,6 +372,7 @@ impl World {
     /// Gives a step of a running plan to a saved agent.
     pub fn hand_over(&self, plan: &Plan, branch: &str, step: &str, to: &str) {
         self.call(ChooseAgent {
+            revision: self.revision(plan, branch),
             plan: plan.id,
             chosen: ChosenAgent {
                 branch: BranchId(branch.into()),
@@ -405,7 +473,10 @@ impl World {
 
     fn try_git(&self, arguments: &[&str]) -> Result<String, String> {
         let mut command = Command::new("git");
+        // Inherited GIT_DIR and config overrides can point outside this test even with -C.
         command
+            .env_clear()
+            .env("PATH", self.core.path())
             .arg("-C")
             .arg(&self.project)
             .args(arguments)

@@ -91,6 +91,9 @@ pub struct Agent {
     pub cli: Option<String>,
     pub purpose: Option<String>,
     pub status: AgentStatus,
+    /// When this particular need began, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_user_since_ms: Option<u64>,
     pub parent: Option<String>,
     pub directory: PathBuf,
     /// Whether it can answer with the reply tool.

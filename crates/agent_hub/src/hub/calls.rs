@@ -2,10 +2,12 @@
 
 use agent_files::Memory;
 use agent_hub_client::{
-    About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, Project, Role,
-    SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind, Work, WriteToManager,
+    About, BranchScreen, ChooseAgent, HearUser, History, LeadProject, MyWork, OpenPoints, Project,
+    ProjectRecap, ReportTurn, Role, SaveRunCommand, SendComments, SetBudget, StepDraft, StepKind,
+    UserPoints, Work, WriteToManager,
 };
 
+use super::branches::BeforePlan;
 use super::*;
 use crate::core::Memories;
 use crate::facts::Facts;
@@ -51,12 +53,12 @@ impl Hub {
             client.linked = current;
             return now::<agent_hub_client::ChatTerminals>(terminals);
         }
-        if method == Reply::METHOD
-            && let Some(chat) = &chat
-        {
-            // From this call on it is known by its name.
-            let number = read::<Reply>(params.clone())?.id;
-            self.core.recognise(&caller, chat, &number);
+        if method == Reply::METHOD {
+            let reply = read::<Reply>(params)?;
+            if !reply.places.is_empty() {
+                return self.check_places(id, call, caller, chat, reply);
+            }
+            return self.give_reply(caller, chat, reply, now_ms);
         }
         let caller = self.core.caller_of_chat(caller, chat);
         let callers = agent_hub_client::callers_of(&method);
@@ -67,9 +69,13 @@ impl Hub {
         }
         match method.as_str() {
             History::METHOD => self.lookup_history(id, call, &caller, read(params)?),
+            OpenPoints::METHOD => {
+                now::<OpenPoints>(self.core.open_points(&caller, read(params)?, now_ms)?)
+            }
+            UserPoints::METHOD => now::<UserPoints>(self.core.user_points(read(params)?, now_ms)?),
+            ProjectRecap::METHOD => self.lookup_recap(id, call, &caller, read(params)?),
             WatchProject::METHOD => {
                 let watch = read::<WatchProject>(params)?;
-                self.ask_clis(now_ms);
                 let (directory, _) = self.core.place_of(&caller, watch.directory.as_deref())?;
                 self.follow_files(&directory);
                 let state = self.core.state_for(&caller, &directory);
@@ -121,16 +127,15 @@ impl Hub {
                 read::<HearUser>(params)?;
                 now::<HearUser>(self.core.hear_user(&caller)?)
             }
-            Ask::METHOD => now::<Ask>(self.core.ask(&caller, read(params)?, now_ms)?),
-            Reply::METHOD => {
-                let Reply { id, text } = read(params)?;
-                now::<Reply>(self.core.reply(&caller, id, &text, now_ms)?)
+            Ask::METHOD => {
+                let request = self.core.ask(&caller, read(params)?, now_ms)?;
+                self.core.wait_broke(request.id, now_ms);
+                now::<Ask>(request)
             }
             ProposePlan::METHOD => {
                 let proposal = read::<ProposePlan>(params)?;
-                let steps = proposal.branches.iter().flat_map(|branch| &branch.steps);
-                self.check_commands(&caller, steps)?;
-                now::<ProposePlan>(self.core.propose(&caller, proposal, now_ms)?)
+                let (_, project) = self.core.place_of(&caller, None)?;
+                self.check_branches(id, call, project, BeforePlan::Propose(caller, proposal))
             }
             DecidePlan::METHOD => {
                 let decide = read::<DecidePlan>(params)?;
@@ -236,27 +241,24 @@ impl Hub {
                     }
                 };
                 if let Some(memory) = memory {
-                    let files = files::project(&root)?;
-                    if let Some(quoted) = &remember.instead_of {
-                        files.take_back(memory, quoted)?;
-                    }
-                    if let Some(fact) = fact {
-                        files.remember(memory, &fact)?;
-                    }
+                    files::project(&root)?.change_memory(
+                        memory,
+                        remember.instead_of.as_deref(),
+                        fact.as_ref(),
+                    )?;
                 }
                 now::<Remember>(())
             }
             LeadProject::METHOD => {
                 let lead = read::<LeadProject>(params)?;
-                let work = match self.core.lead_project(&caller, &lead, now_ms)? {
-                    Some(text) => Work { text },
-                    None => self.my_work(&caller)?,
-                };
-                now::<LeadProject>(work)
+                match self.core.lead_project(&caller, &lead, now_ms)? {
+                    Some(text) => now::<LeadProject>(Work { text }),
+                    None => self.my_work(id, call, &caller),
+                }
             }
             MyWork::METHOD => {
                 read::<MyWork>(params)?;
-                now::<MyWork>(self.my_work(&caller)?)
+                self.my_work(id, call, &caller)
             }
             WriteToManager::METHOD => {
                 let write = read::<WriteToManager>(params)?;
@@ -264,6 +266,9 @@ impl Hub {
             }
             TellUser::METHOD => {
                 now::<TellUser>(self.core.tell_user(&caller, read(params)?, now_ms)?)
+            }
+            ReportTurn::METHOD => {
+                now::<ReportTurn>(self.core.turn_reported(&caller, read(params)?, now_ms)?)
             }
             AskPermission::METHOD => {
                 let ticket = self.core.ask_permission(&caller, read(params)?, now_ms)?;
@@ -275,12 +280,15 @@ impl Hub {
             WaitForRequest::METHOD => {
                 let wait = read::<WaitForRequest>(params)?;
                 let shown = self.core.request_to_show(&caller, wait.id, now_ms)?;
+                if shown == Shown::ToAsker {
+                    self.core.wait_started(wait.id);
+                }
                 self.waits.push(Wait {
                     client: id,
                     shown,
                     call,
                     request: wait.id,
-                    until_ms: now_ms.saturating_add(wait.seconds.saturating_mul(1_000)),
+                    until_ms: Some(now_ms.saturating_add(wait.seconds.saturating_mul(1_000))),
                 });
                 Ok(Answer::Later)
             }
@@ -289,6 +297,9 @@ impl Hub {
                 // Who has stopped waiting would otherwise count as told.
                 self.waits
                     .retain(|wait| wait.client != id || wait.request != request);
+                if self.asker_waits(request) {
+                    return now::<AnswerLater>(self.core.request_of(&caller, request)?);
+                }
                 now::<AnswerLater>(self.core.answer_later(&caller, request)?)
             }
             ExitHub::METHOD => {
@@ -296,7 +307,7 @@ impl Hub {
                     bail!("the hub is in the middle of something");
                 }
                 log::info!("making room for a newer program");
-                self.is_over = true;
+                self.status = Status::Leaving;
                 now::<ExitHub>(())
             }
             _ => bail!("the hub does not know {method}"),
@@ -328,8 +339,9 @@ impl Hub {
         Ok(std::iter::once(facts).chain(recent).collect())
     }
 
-    fn my_work(&mut self, caller: &Caller) -> Result<Work> {
+    fn my_work(&mut self, id: ClientId, call: u64, caller: &Caller) -> Result<Answer> {
         let mut parts = self.core.recall(caller, now_ms())?;
+        let mut managed = None;
         if self.core.adopted_manager(caller) {
             let (_, project) = self.core.place_of(caller, None)?;
             let files = files::project(project.root())?;
@@ -340,6 +352,7 @@ impl Hub {
             parts.push("The user brought this chat along to lead. What they said about who does what counts more than these rules, also where they want you to do some of the work yourself. The rest of the rules holds.".into());
             parts.push("Use `remember` only for project facts. If you do not have tools such as `try_out` now, tell the user to start this CLI again in the same terminal and to resume this conversation. You lead the project all the same.".into());
             parts.retain(|part| !part.trim().is_empty());
+            managed = Some(project);
         } else if let Some(Memories {
             root,
             name,
@@ -360,6 +373,7 @@ impl Hub {
             }
             if role == Role::ProjectManager {
                 parts.extend(self.core.recent_work(project.id()));
+                managed = Some(project);
             }
         } else {
             let (_, project) = self.core.place_of(caller, None)?;
@@ -368,9 +382,13 @@ impl Hub {
         if parts.is_empty() {
             parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());
         }
-        Ok(Work {
+        let work = Work {
             text: parts.join("\n\n"),
-        })
+        };
+        match managed {
+            Some(project) => self.check_branches(id, call, project, BeforePlan::Advise(work)),
+            None => now::<MyWork>(work),
+        }
     }
 
     fn hello(&mut self, id: ClientId, hello: Hello, now_ms: u64) -> Result<Answer> {
@@ -381,7 +399,7 @@ impl Hub {
         };
         if is_replaced {
             log::info!("making room for a newer hub");
-            self.is_over = true;
+            self.status = Status::Leaving;
             return now::<Hello>(welcome);
         }
         let caller = match hello.client {
@@ -408,7 +426,7 @@ impl Hub {
 
 impl Hub {
     /// Refuses a check that could never run, such as a sentence about what to test.
-    fn check_commands<'a>(
+    pub(super) fn check_commands<'a>(
         &mut self,
         caller: &Caller,
         steps: impl Iterator<Item = &'a StepDraft>,

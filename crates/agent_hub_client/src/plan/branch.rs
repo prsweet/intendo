@@ -53,6 +53,12 @@ pub enum Base {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Branch {
+    /// Identifies the version the user made a decision about.
+    #[serde(default)]
+    pub revision: u64,
+    /// Absent also for a wait that began before dates were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since_ms: Option<u64>,
     pub id: BranchId,
     pub title: String,
     pub goal: String,
@@ -224,6 +230,8 @@ impl Branch {
     /// Not started yet.
     pub fn new(draft: BranchDraft) -> Self {
         Self {
+            revision: 0,
+            waiting_since_ms: None,
             id: draft.id,
             title: draft.title,
             goal: draft.goal,
@@ -303,6 +311,8 @@ impl Branch {
             title: draft.title,
             goal: draft.goal,
             staffing: draft.staffing,
+            revision: self.revision,
+            waiting_since_ms: self.waiting_since_ms,
             notes: self.notes.clone(),
             manager: draft.manager.map(|choice| match &self.manager {
                 Some(manager) if manager.choice == choice => manager.clone(),

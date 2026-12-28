@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use anyhow::bail;
 
 use super::authors::names_file;
@@ -11,6 +13,7 @@ fn worker(address: &str, directory: &Path, is_working: bool) -> Worker {
             name: address.into(),
         },
         project: "app".into(),
+        created_ms: 1,
         directory: directory.into(),
         is_working,
     }
@@ -34,7 +37,7 @@ impl Watch {
         &mut self,
         workers: &[Worker],
         read_terminal: &dyn Fn(&str) -> String,
-    ) -> Vec<(String, Vec<Overlap>)> {
+    ) -> Vec<(String, Edits)> {
         self.now += RECHECK_INTERVAL;
         self.tracker.look(workers, read_terminal, self.now)
     }
@@ -58,8 +61,8 @@ fn run(directory: &Path, arguments: &[&str]) {
     smol::block_on(git::run(directory, &[&identity[..], arguments].concat())).unwrap();
 }
 
-fn found(changes: &[(String, Vec<Overlap>)]) -> Vec<(String, Vec<&str>)> {
-    let overlaps = changes.iter().flat_map(|(_, overlaps)| overlaps);
+fn found(changes: &[(String, Edits)]) -> Vec<(String, Vec<&str>)> {
+    let overlaps = changes.iter().flat_map(|(_, edits)| &edits.overlaps);
     overlaps
         .map(|overlap| {
             let agents = overlap.agents.iter().map(|agent| agent.name.as_str());
@@ -84,7 +87,13 @@ fn two_agents_that_change_a_file_one_after_the_other_overlap() {
     };
     assert!(look(true, false).is_empty());
     std::fs::write(root.join("a.txt"), "first").unwrap();
-    assert!(look(false, false).is_empty());
+    let changes = look(false, false);
+    assert!(found(&changes).is_empty());
+    let first = worker("t1", &root, false).author().unwrap();
+    assert_eq!(
+        changes[0].1.by_chat[&first],
+        BTreeSet::from([PathBuf::from("a.txt")])
+    );
     std::fs::write(root.join("b.txt"), "user again").unwrap();
     assert!(look(false, true).is_empty());
     std::fs::write(root.join("a.txt"), "second!").unwrap();
@@ -93,7 +102,43 @@ fn two_agents_that_change_a_file_one_after_the_other_overlap() {
     assert!(look(false, false).is_empty(), "it is only told once");
 
     commit(&root);
-    assert_eq!(look(false, false), [("app".to_owned(), vec![])]);
+    assert_eq!(look(false, false), [("app".to_owned(), Edits::default())]);
+}
+
+#[test]
+fn a_single_writer_is_seen_before_stopping_and_a_restart_claims_no_old_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app");
+    repository(&root);
+    let mut watch = Watch::new();
+    let mut workers = [worker("t1", &root, true), worker("t2", &root, false)];
+    let quiet = |_: &str| String::new();
+    assert!(watch.look(&workers, &quiet).is_empty());
+    assert!(watch.tracker.has_to_look_again());
+    std::fs::write(root.join("a.txt"), "changed").unwrap();
+    let changes = watch.look(&workers, &quiet);
+    assert!(
+        changes[0]
+            .1
+            .by_chat
+            .contains_key(&workers[0].author().unwrap())
+    );
+
+    let mut restarted = Watch::new();
+    assert!(restarted.look(&workers, &quiet).is_empty());
+    std::fs::write(root.join("b.txt"), "after restart").unwrap();
+    let changes = restarted.look(&workers, &quiet);
+    let first = workers[0].author().unwrap();
+    assert_eq!(
+        changes[0].1.by_chat[&first],
+        BTreeSet::from([PathBuf::from("b.txt")])
+    );
+
+    workers[0].created_ms += 1;
+    assert_eq!(
+        watch.look(&workers, &quiet),
+        [("app".to_owned(), Edits::default())]
+    );
 }
 
 #[test]
@@ -118,7 +163,15 @@ fn agents_that_work_at_the_same_time_overlap_in_the_files_they_name() {
     std::fs::write(root.join("a.txt"), "first").unwrap();
     std::fs::write(root.join("b.txt"), "second").unwrap();
     let apart = ["Update(a.txt)", "Update(b.txt)"];
-    assert_eq!(look([true, true], apart), nothing);
+    let (changes, again) = look([true, true], apart);
+    assert!(again);
+    assert!(found(&changes).is_empty());
+    let files = &changes[0].1.by_chat;
+    assert_eq!(files.len(), 2);
+    for (address, path) in [("t1", "a.txt"), ("t2", "b.txt")] {
+        let author = worker(address, &root, true).author().unwrap();
+        assert_eq!(files[&author], BTreeSet::from([PathBuf::from(path)]));
+    }
 
     // One shows only later what it did.
     std::fs::write(root.join("a.txt"), "both").unwrap();
@@ -132,7 +185,7 @@ fn agents_that_work_at_the_same_time_overlap_in_the_files_they_name() {
     assert!(changes.is_empty());
 
     commit(&root);
-    let resolved = (vec![("app".to_owned(), vec![])], false);
+    let resolved = (vec![("app".to_owned(), Edits::default())], false);
     assert_eq!(look([false, false], apart), resolved);
 }
 
@@ -181,6 +234,7 @@ fn a_file_changed_in_two_worktrees_overlaps() {
     commit(&other);
     let changes = watch.look(&workers, &|_| String::new());
     assert_eq!(found(&changes), [("a.txt".to_owned(), vec!["t1", "t2"])]);
+    assert!(changes[0].1.by_chat.is_empty());
 }
 
 #[test]

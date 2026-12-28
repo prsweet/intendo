@@ -23,6 +23,7 @@ mod agent;
 mod disk;
 mod document;
 mod herdr_templates;
+mod history;
 mod notes;
 mod project;
 mod rules;
@@ -33,6 +34,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -43,7 +45,7 @@ use serde::Deserialize;
 use crate::disk::file_name;
 
 pub use crate::herdr_templates::herdr_templates;
-pub use crate::notes::{Fact, meant_by};
+pub use crate::notes::{Fact, Origin, meant_by};
 
 /// Moves the whole folder, for tests and for running a second set of agents.
 pub const HOME_VARIABLE: &str = "INTENDO_HOME";
@@ -288,39 +290,59 @@ impl ProjectFiles {
         Ok(lines[lines.len().saturating_sub(MEMORY_LINES)..].join("\n"))
     }
 
-    /// One fact on one line. A fact that is there already is not added again, but it can
-    /// become a decision of the user.
+    // Replacing memory.md changes its inode, so a lock on the file itself would be lost.
+    fn lock_memory(&self) -> Result<File> {
+        std::fs::create_dir_all(&self.folder)?;
+        let path = self.folder.join(".memory.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        lock.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+        project::claim(&self.folder, &self.root)?;
+        Ok(lock)
+    }
+
     pub fn remember(&self, of: Memory, fact: &Fact) -> Result<()> {
-        if fact.text.is_empty() {
+        self.change_memory(of, None, Some(fact))
+    }
+
+    pub fn change_memory(
+        &self,
+        of: Memory,
+        instead_of: Option<&str>,
+        fact: Option<&Fact>,
+    ) -> Result<()> {
+        if fact.is_some_and(|fact| fact.text.is_empty()) || (instead_of.is_none() && fact.is_none())
+        {
             bail!("there is nothing to remember in it");
         }
         let path = self.memory_path(of)?;
-        project::claim(&self.folder, &self.root)?;
+        let _lock = self.lock_memory()?;
         let memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let lines = notes::lines(&memory);
-        if !fact.is_new_to(notes::told(&lines)) {
-            return Ok(());
+        let mut lines = notes::lines(&memory);
+        if let Some(quoted) = instead_of {
+            let former = notes::meant_by(quoted, notes::told(&lines))?.trim_end();
+            lines.retain(|(line, visible)| !visible || line.trim_end() != former);
         }
-        let lines = lines.into_iter();
-        let kept = lines.filter(|(line, is_told)| !is_told || Fact::on(line).text != fact.text);
-        let mut memory = kept.map(|(line, _)| line).collect::<String>();
-        if !memory.is_empty() && !memory.ends_with('\n') {
-            memory.push('\n');
+        let new = fact.filter(|fact| fact.is_new_to(notes::told(&lines)));
+        if let Some(fact) = new {
+            lines.retain(|(line, visible)| !visible || Fact::on(line).text != fact.text);
         }
-        memory.push_str(&format!("- {fact}\n"));
-        disk::write(&path, &memory)
-    }
-
-    /// Takes out the fact that `quoted` is of, as it is not true any more.
-    pub fn take_back(&self, of: Memory, quoted: &str) -> Result<()> {
-        let path = self.memory_path(of)?;
-        let memory = disk::read_if_there(&path)?.unwrap_or_default();
-        let lines = notes::lines(&memory);
-        let former = notes::meant_by(quoted, notes::told(&lines))?.trim_end();
-        let lines = lines.into_iter();
-        let kept = lines.filter(|(line, is_told)| !is_told || line.trim_end() != former);
-        let kept = kept.map(|(line, _)| line).collect::<String>();
-        disk::write(&path, &kept)
+        let mut updated = lines.into_iter().map(|(line, _)| line).collect::<String>();
+        if let Some(fact) = new {
+            if !updated.is_empty() && !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(&format!("- {fact}\n"));
+        }
+        if updated != memory {
+            disk::write(&path, &updated)?;
+        }
+        Ok(())
     }
 
     pub fn memory_path(&self, of: Memory) -> Result<PathBuf> {
@@ -336,7 +358,7 @@ impl ProjectFiles {
     /// Where the user reads and changes what agents learned about the project. From now
     /// on the project keeps this place.
     pub fn project_memory_to_edit(&self) -> Result<PathBuf> {
-        project::claim(&self.folder, &self.root)?;
+        let _lock = self.lock_memory()?;
         notes::to_edit(self.memory_path(Memory::Project)?, notes::ABOUT_MEMORY)
     }
 

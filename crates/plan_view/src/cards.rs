@@ -437,8 +437,20 @@ impl PlanView {
         let on_choose = {
             let view = cx.entity();
             let place = place.clone();
+            let target = self.tree.as_ref().and_then(|tree| {
+                let proposal = tree.proposal.as_ref().map(|_| tree.plan.proposed());
+                Some((
+                    tree.plan.id,
+                    proposal,
+                    tree.branch(&place.branch)?.branch.revision,
+                ))
+            });
             move |chosen, _: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| this.choose_agent(&place, chosen, cx))
+                if let Some((plan, proposal, revision)) = target {
+                    view.update(cx, |this, cx| {
+                        this.choose_agent(plan, proposal, revision, &place, chosen, cx)
+                    })
+                }
             }
         };
         let id = SharedString::from(format!("agent of {place}"));

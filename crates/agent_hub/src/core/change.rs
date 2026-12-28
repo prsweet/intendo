@@ -61,11 +61,18 @@ impl Core {
             self.tidy(&plan.project, draft);
         }
         self.check_branches(&plan.project, &plan.follow(branches.clone()))?;
+        let number = self
+            .plans
+            .get(&id)
+            .and_then(|saved| saved.last_change.checked_add(1))
+            .context("no more change numbers are available")?;
         self.change_plan_of(id, |_, saved| {
             if let Some(asked) = What::quoted(&asked) {
                 saved.keep(now_ms, None, None, asked);
             }
+            saved.last_change = number;
             saved.plan.change = Some(PlanChange {
+                number,
                 by,
                 why,
                 branches,
@@ -120,6 +127,7 @@ impl Core {
                     saved.plan.change = None;
                 });
             }
+            Decision::Stop => bail!(super::STALE),
             Decision::Cancel => {
                 self.change_plan_of(id, |_, saved| {
                     saved.letters.push(format!(
@@ -144,7 +152,9 @@ impl Core {
     /// A new agent is saved by now.
     pub fn choose_agent(&mut self, choose: ChooseAgent, now_ms: u64) -> Result<Plan> {
         let mut branches = self.with_choice(&choose)?;
-        let ChooseAgent { plan: id, chosen } = choose;
+        let ChooseAgent {
+            plan: id, chosen, ..
+        } = choose;
         let project = self.plan(id)?.project.clone();
         self.check_branches(&project, &branches)?;
         self.saved_now(&project, &mut branches);
@@ -189,6 +199,9 @@ impl Core {
         let ChosenAgent { branch, step, .. } = &choose.chosen;
         let found = plan.branch(branch);
         let found = found.with_context(|| format!("there is no branch {branch}"))?;
+        if found.revision != choose.revision {
+            bail!(super::STALE);
+        }
         if found.state.is_over() {
             bail!("{branch} is over");
         }

@@ -44,7 +44,15 @@ impl World {
         let shown = chat(Some(conversation));
         self.core.recognise(&caller, &shown, &number);
         let caller = self.known_as(conversation);
-        self.core.reply(&caller, number, "Done", self.now_ms)
+        self.core.reply(
+            &caller,
+            Reply {
+                id: number,
+                text: "Done".into(),
+                ..Default::default()
+            },
+            self.now_ms,
+        )
     }
 
     fn ask_from(&mut self, conversation: &str, agent: &str) -> RequestId {
@@ -61,7 +69,7 @@ impl World {
     fn number_typed_to(&mut self, address: &str) -> String {
         self.works(address);
         self.stops(address);
-        self.core.take_effects();
+        self.core.take_effects(self.now_ms);
         self.ask("t1", address, "Build it").unwrap();
         let text = self.typed_text();
         let (_, number) = text.split_once("(Request ").unwrap();
@@ -118,7 +126,15 @@ fn a_chat_without_a_conversation_can_answer_but_stays_unknown() {
     let mut reply = |cli: &str| {
         let number = number.clone();
         let caller = service(cli);
-        world.core.reply(&caller, number, "Done", world.now_ms)
+        world.core.reply(
+            &caller,
+            Reply {
+                id: number,
+                text: "Done".into(),
+                ..Default::default()
+            },
+            world.now_ms,
+        )
     };
     assert!(reply("OpenCode").is_err());
     assert!(reply("claude-code").is_ok());
@@ -154,11 +170,56 @@ fn what_a_chat_asked_before_it_was_known_is_its_own() {
     // From now on there is a terminal that the answer can be brought to.
     world.works("t2");
     world.stops("t2");
-    world.core.take_effects();
+    world.core.take_effects(world.now_ms);
     world.reply("t1", asked, "Fine").unwrap();
     assert!(world.typed().iter().any(|typed| {
         typed.address == "t2" && typed.text.contains(&format!("answered request {asked}"))
     }));
+}
+
+#[test]
+fn a_broken_wait_without_a_terminal_leaves_the_answer_for_its_number() {
+    let mut world = world();
+    let id = world.ask_from("one", "orc");
+    world.typed();
+    world.core.wait_started(id);
+    world.reply("t1", id, "Fine").unwrap();
+    world.core.wait_broke(id, world.now_ms);
+    world.pass(40_000);
+    assert!(world.typed().is_empty());
+    assert_eq!(world.core.requests[&id].delivery, Delivery::None);
+    let caller = world.known_as("one");
+    assert!(
+        world
+            .core
+            .request_of(&caller, id)
+            .unwrap()
+            .report()
+            .contains("Fine")
+    );
+}
+
+#[test]
+fn finding_the_chat_of_a_waiting_asker_does_not_send_a_second_answer() {
+    let mut world = world();
+    let id = world.ask_from("one", "orc");
+    world.core.wait_started(id);
+    let number = world.number_typed_to("t2");
+    world.reply_from("one", &number).unwrap();
+    world.works("t2");
+    world.stops("t2");
+    world.typed();
+    world.reply("t1", id, "Fine").unwrap();
+    assert!(world.typed().is_empty());
+    let caller = world.known_as("one");
+    assert!(
+        world
+            .core
+            .request_of(&caller, id)
+            .unwrap()
+            .report()
+            .contains("Fine")
+    );
 }
 
 #[test]

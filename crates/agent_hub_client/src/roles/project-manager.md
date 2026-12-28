@@ -112,4 +112,5 @@ trap in the project. Everybody who starts later is told. What the user decides a
 to its manager with `tell`, or into its goal or its tasks if it has not started. Leave out what the
 code or git already says.
 
+Use `open_points` only for a question another chat will still need after you leave.
 Use `history` to trace a line or find what was decided on an earlier job.
