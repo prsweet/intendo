@@ -66,11 +66,18 @@ impl Hub {
                 let (directory, _) = self.core.place_of(&caller, watch.directory.as_deref())?;
                 self.follow_files(&directory);
                 let state = self.core.state_for(&caller, &directory);
-                if let Some(client) = self.clients.get_mut(&id) {
+                // A service watches for all its chats. One of them only looks.
+                if let Some(client) = self.clients.get_mut(&id)
+                    && client.caller.as_ref() == Some(&caller)
+                {
                     client
                         .watched
-                        .retain(|(_, watched)| watched.project != state.project);
-                    client.watched.push((directory, state.clone()));
+                        .retain(|watched| watched.state.project != state.project);
+                    client.watched.push(Watched {
+                        directory,
+                        is_own: watch.directory.is_none(),
+                        state: state.clone(),
+                    });
                 }
                 now::<WatchProject>(state)
             }
@@ -96,7 +103,9 @@ impl Hub {
                 self.later(ticket, id, call)
             }
             ListRunning::METHOD => now::<ListRunning>(self.core.running()),
-            NameAgent::METHOD => now::<NameAgent>(self.core.name_agent(&caller, &read(params)?)?),
+            NameAgent::METHOD => {
+                now::<NameAgent>(self.core.name_agent(&caller, &read(params)?, now_ms)?)
+            }
             StopAgent::METHOD => {
                 let stop = read::<StopAgent>(params)?;
                 now::<StopAgent>(self.core.stop(&caller, &stop.agent)?)
@@ -232,14 +241,10 @@ impl Hub {
             }
             LeadProject::METHOD => {
                 let lead = read::<LeadProject>(params)?;
-                let work =
-                    match self
-                        .core
-                        .lead_project(&caller, lead.terminal.as_deref(), now_ms)?
-                    {
-                        Some(text) => Work { text },
-                        None => self.my_work(&caller)?,
-                    };
+                let work = match self.core.lead_project(&caller, &lead, now_ms)? {
+                    Some(text) => Work { text },
+                    None => self.my_work(&caller)?,
+                };
                 now::<LeadProject>(work)
             }
             MyWork::METHOD => {

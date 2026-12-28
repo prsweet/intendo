@@ -25,6 +25,9 @@ pub fn need_in_words(agent: &Agent) -> Option<String> {
         Need::Permission(permission) if permission.tool == Tool::LeadProject.name() => {
             "wants to lead the project".into()
         }
+        Need::Permission(permission) if permission.tool == Tool::NameAgent.name() => {
+            "wants a chat to join the project".into()
+        }
         Need::Permission(permission) => format!("wants to use {}", permission.tool),
         Need::Answer { question } => format!("asks: {question}"),
         Need::Unfinished => "stopped without handing in its work".into(),

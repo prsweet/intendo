@@ -47,6 +47,9 @@ pub struct History {
 pub struct LeadProject {
     /// Only if asked, the address showing this conversation.
     pub terminal: Option<String>,
+    /// Only if the user means another project than that of the folder you run in: the full
+    /// path of its folder.
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -507,10 +510,14 @@ pub struct StopAgent {
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
 pub struct NameAgent {
-    /// Its name or address, such as t5.
+    /// Its name or address, such as t5. A chat of another project joins this one, once the
+    /// user has said yes to that in Intendo. Only its address finds it.
     pub agent: String,
     /// What it is called from now on, such as "bug fixer".
     pub name: String,
     /// What it does, in the user's words.
     pub part: Option<String>,
+    /// Whether it goes back to the project of its own folder.
+    #[serde(default)]
+    pub leaves: bool,
 }

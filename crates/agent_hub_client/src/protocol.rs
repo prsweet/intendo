@@ -53,7 +53,7 @@ calls! {
     "agent.start" => StartAgent, StartedAgent, Has(Tool::StartAgent);
     "agent.stop" => StopAgent, Party, Has(Tool::StopAgent);
     "agent.list" => ListRunning, Vec<RunningIn>, Anybody;
-    "agent.name" => NameAgent, Party, Has(Tool::NameAgent);
+    "agent.name" => NameAgent, Named, Has(Tool::NameAgent);
     "request.ask" => Ask, Request, Has(Tool::AskAgent);
     "request.wait" => WaitForRequest, RequestProgress, Has(Tool::CheckRequest);
     "request.reply" => Reply, Request, Has(Tool::Reply);
@@ -96,10 +96,13 @@ pub struct HearUser {}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MyWork {}
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeadProject {
     pub terminal: Option<String>,
+    /// A folder of the project, if it is another one than that of the chat.
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
 }
 
 /// Passed by the tool server, never part of the arguments the model fills in.
@@ -118,6 +121,9 @@ pub struct ChatTerminals {
 pub struct ChatTerminal {
     pub conversation: Option<String>,
     pub terminal: String,
+    /// Whether it leads the project that it belongs to.
+    #[serde(default)]
+    pub leads: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +299,16 @@ pub struct NameAgent {
     pub name: String,
     #[serde(default)]
     pub part: Option<String>,
+    /// Whether it goes back to the project of its folder.
+    #[serde(default)]
+    pub leaves: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    pub party: Party,
+    /// It is in another project, so nothing is changed before the user has said yes.
+    pub waits_for_user: bool,
 }
 
 /// Makes room for a newer hub. Nothing is lost: requests are saved.

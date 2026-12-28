@@ -262,6 +262,9 @@ pub fn running(agent: &Agent, is_caller: bool) -> String {
             facts.push(format!("does {step} in {branch} of plan {plan}"));
         }
     }
+    if agent.is_elsewhere {
+        facts.push(format!("runs in {}", agent.directory.display()));
+    }
     if is_caller {
         facts.push("you".to_owned());
     }

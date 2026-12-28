@@ -124,6 +124,7 @@ impl ProjectState {
 
     pub fn apply(&mut self, change: ProjectChange) {
         match change.change {
+            Change::Moved { state } => *self = *state,
             Change::Connected { connected } => self.connected = connected,
             Change::Clis { clis } => self.clis = clis,
             Change::Agents { agents } => self.agents = agents,
@@ -171,6 +172,10 @@ pub struct ProjectChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "changed", rename_all = "snake_case")]
 pub enum Change {
+    /// The agent that watches belongs to another project now, and hears of that one only.
+    Moved {
+        state: Box<ProjectState>,
+    },
     Connected {
         connected: bool,
     },

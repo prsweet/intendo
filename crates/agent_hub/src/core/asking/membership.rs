@@ -1,0 +1,244 @@
+//! Chats that were started in another folder than that of the project they are for.
+
+use std::path::PathBuf;
+
+use agent_hub_client::{
+    Agent, AgentStatus, AnswerPermission, Chat, LeadProject, NameAgent, Named, Permission,
+};
+use tempfile::TempDir;
+
+use super::*;
+
+/// `t1` and `t2` were started in the home folder, `t3` in the project and `t4` in another one.
+struct Folders {
+    world: World,
+    directory: TempDir,
+}
+
+impl Folders {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let mut world = World::new(&[("t1", ""), ("t2", ""), ("t3", ""), ("t4", "")]);
+        for (address, folder) in [("t1", "."), ("t2", "."), ("t3", "app"), ("t4", "shop")] {
+            let folder = directory.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            world.update(address, |record| record.cwd = folder.display().to_string());
+        }
+        world.core.take_effects();
+        Self { world, directory }
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name).canonicalize().unwrap()
+    }
+
+    fn who_is_in(&mut self, name: &str) -> Vec<Agent> {
+        let folder = self.folder(name);
+        self.world.core.project_state(&folder).agents
+    }
+
+    fn addresses_in(&mut self, name: &str) -> Vec<String> {
+        let agents = self.who_is_in(name).into_iter();
+        agents.map(|agent| agent.address).collect()
+    }
+
+    fn lead(&mut self, address: &str, folder: Option<&str>) -> Result<Option<String>> {
+        let call = LeadProject {
+            terminal: None,
+            folder: folder.map(Into::into),
+        };
+        let now_ms = self.world.now_ms;
+        self.world
+            .core
+            .lead_project(&World::agent(address), &call, now_ms)
+    }
+
+    fn name(&mut self, by: &str, agent: &str, name: &str, leaves: bool) -> Result<Named> {
+        let call = NameAgent {
+            agent: agent.into(),
+            name: name.into(),
+            part: None,
+            leaves,
+        };
+        let now_ms = self.world.now_ms;
+        self.world.core.name_agent(&World::agent(by), &call, now_ms)
+    }
+
+    fn card(&self, address: &str) -> Option<Permission> {
+        match self.world.core.terminals[address].need.clone() {
+            Some(Need::Permission(permission)) => Some(permission),
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, address: &str, allow: bool) -> Result<()> {
+        let id = self.card(address).expect("a question").id;
+        let answer = AnswerPermission { id, allow };
+        self.world.core.answer_permission(answer, self.world.now_ms)
+    }
+
+    /// As we work on Intendo ourselves.
+    fn led_from_home() -> Self {
+        let mut folders = Self::new();
+        assert!(folders.lead("t1", Some("app")).unwrap().is_some());
+        folders.answer("t1", true).unwrap();
+        folders
+    }
+}
+
+#[test]
+fn a_chat_from_the_home_folder_leads_a_project_once_the_user_allows_it() {
+    let mut folders = Folders::new();
+    assert!(folders.lead("t1", Some("nowhere")).is_err());
+    assert!(folders.lead("t1", Some("app")).unwrap().is_some());
+    let card = folders.card("t1").unwrap();
+    assert!(card.detail.contains("would belong to app"), "{card:?}");
+    // The question is shown there too, but nobody there can ask it anything yet.
+    assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
+    assert!(folders.world.ask("t3", "t1", "Who are you?").is_err());
+    folders.answer("t1", false).unwrap();
+    assert_eq!(folders.addresses_in("app"), ["t3"]);
+
+    let mut folders = Folders::led_from_home();
+    let agents = folders.who_is_in("app");
+    let [leader, other] = agents.as_slice() else {
+        panic!("{agents:?}")
+    };
+    assert_eq!(leader.seat, Some(agent_hub_client::Seat::ProjectManager));
+    assert!(leader.is_elsewhere && !other.is_elsewhere);
+    assert_eq!(leader.directory, folders.directory.path());
+    // It asks and is asked as one of them, and looks things up where it belongs.
+    let id = folders.world.ask("t1", "t3", "Build it").unwrap();
+    assert_eq!(folders.world.core.request(id).unwrap().from.name, "t1");
+    folders.world.typed();
+    folders.world.works("t3");
+    folders.world.reply("t3", id, "Built").unwrap();
+    folders.world.ask("t3", "t1", "What next?").unwrap();
+    let lead = World::agent("t1");
+    let (place, project) = folders.world.core.place_of(&lead, None).unwrap();
+    assert_eq!(place, folders.folder("app"));
+    assert_eq!(project.root(), folders.folder("app"));
+    let now_ms = folders.world.now_ms;
+    let work = folders.world.core.recall(&lead, now_ms).unwrap().join("\n");
+    assert!(work.contains("though you run in"), "{work}");
+    // What it changes is still looked for in its own folder.
+    let workers = folders.world.core.workers();
+    let leader = workers.iter().find(|it| it.party.name == "t1").unwrap();
+    let home = folders.world.core.project_state(folders.directory.path());
+    assert_eq!(leader.project, home.project);
+}
+
+#[test]
+fn whoever_leads_asks_the_user_before_a_chat_of_another_project_joins() {
+    let mut folders = Folders::led_from_home();
+    assert!(
+        !folders
+            .name("t1", "t3", "bug fixer", false)
+            .unwrap()
+            .waits_for_user
+    );
+    assert!(folders.card("t1").is_none());
+
+    assert!(folders.name("t1", "t2", "bug fixer", false).is_err());
+    assert!(
+        folders
+            .name("t1", "t2", "designer", false)
+            .unwrap()
+            .waits_for_user
+    );
+    let card = folders.card("t1").unwrap();
+    assert!(card.detail.contains("in t2 join as designer?"), "{card:?}");
+    assert!(folders.world.ask("t1", "designer", "Draw it").is_err());
+    folders.answer("t1", true).unwrap();
+    folders.world.ask("t1", "designer", "Draw it").unwrap();
+    assert_eq!(folders.addresses_in("app"), ["t1", "t2", "t3"]);
+
+    folders.name("t1", "t4", "seller", false).unwrap();
+    folders.answer("t1", false).unwrap();
+    assert_eq!(folders.addresses_in("shop"), ["t4"]);
+    let heard = folders.world.core.hear_user(&World::agent("t1")).unwrap();
+    assert_eq!(
+        heard,
+        [
+            "The user let t2 join the project. It is called designer.",
+            "The user did not let t4 join the project."
+        ]
+    );
+}
+
+#[test]
+fn nobody_leaves_while_somebody_waits_for_them() {
+    let mut folders = Folders::led_from_home();
+    folders.name("t1", "t2", "designer", false).unwrap();
+    folders.answer("t1", true).unwrap();
+    let id = folders.world.ask("t1", "designer", "Draw it").unwrap();
+    let refused = folders.name("t1", "designer", "", true).unwrap_err();
+    assert!(refused.to_string().contains("request 1"), "{refused}");
+    assert!(folders.lead("t1", Some("shop")).is_err());
+    folders.world.typed();
+    folders.world.works("t2");
+    folders.world.reply("t2", id, "Drawn").unwrap();
+
+    // A name that is taken away is not a goodbye.
+    folders.name("t1", "designer", "", false).unwrap();
+    assert_eq!(folders.addresses_in("app"), ["t1", "t2", "t3"]);
+    folders.name("t1", "t2", "", true).unwrap();
+    assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
+    assert!(folders.name("t1", "t1", "", true).is_err());
+}
+
+#[test]
+fn a_question_about_a_chat_that_changed_since_is_asked_again() {
+    let mut folders = Folders::led_from_home();
+    folders.name("t1", "t2", "designer", false).unwrap();
+    folders.world.update("t2", |record| record.created_ms += 1);
+    assert!(folders.answer("t1", true).is_err());
+    assert_eq!(folders.addresses_in("app"), ["t1", "t3"]);
+
+    let agents = folders.who_is_in("app");
+    let leader = agents.iter().find(|agent| agent.address == "t1").unwrap();
+    assert_ne!(leader.status, AgentStatus::NeedsUser(Need::Screen));
+    // The project was deleted, so its chats go back to their folders.
+    std::fs::remove_dir(folders.folder("app")).unwrap();
+    folders.world.update("t1", |record| record.turn = Some(9));
+    let home = folders.directory.path().to_owned();
+    let home = folders.world.core.project_state(&home).agents;
+    assert!(home.iter().any(|agent| agent.address == "t1"));
+}
+
+#[test]
+fn a_chat_behind_a_service_is_still_known_after_it_joined() {
+    let mut folders = Folders::new();
+    let home = folders.directory.path().to_owned();
+    let mut record = claude("t5", "");
+    record.cwd = home.display().to_string();
+    let now_ms = folders.world.now_ms;
+    folders.world.core.terminal_changed(record, now_ms);
+    let chat = Chat {
+        program: "service".into(),
+        conversation: Some("one".into()),
+    };
+    let from_service = Caller::Assistant {
+        name: "claude".into(),
+        directory: home,
+        chat: None,
+    };
+    let core = &mut folders.world.core;
+    let caller = core.caller_of_chat(from_service.clone(), Some(chat.clone()));
+    let call = LeadProject {
+        terminal: None,
+        folder: Some("app".into()),
+    };
+    assert!(core.lead_project(&caller, &call, now_ms).unwrap().is_some());
+    let detail = folders.card("t5").unwrap().detail;
+    assert!(detail.starts_with("Allow the chat shown in t5"), "{detail}");
+    assert!(detail.contains("would belong to app"), "{detail}");
+    folders.answer("t5", true).unwrap();
+
+    let core = &mut folders.world.core;
+    let caller = core.caller_of_chat(from_service, Some(chat));
+    assert_eq!(caller, World::agent("t5"));
+    assert!(core.adopted_manager(&caller));
+    let (_, project) = core.place_of(&caller, None).unwrap();
+    assert_eq!(project.root(), folders.folder("app"));
+}

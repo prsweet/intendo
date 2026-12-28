@@ -1,6 +1,6 @@
 //! A terminal confirmed by the user belongs to one conversation of one tool server.
 
-use agent_hub_client::{Chat, ChatTerminal, Party};
+use agent_hub_client::{Chat, ChatTerminal, Party, Seat};
 use agent_launch::is_same_name;
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub(super) struct Link {
 impl Terminal {
     pub(super) fn shows(&self, project: &str, name: &str) -> bool {
         let name = name.strip_suffix("-mcp-client").unwrap_or(name);
-        self.project.as_deref() == Some(project)
+        self.runs_in.as_deref() == Some(project)
             && self.record.state == "live"
             && !self.is_ending
             && Starter::of(&self.record).is_none_or(|by| by == Starter::User)
@@ -71,7 +71,7 @@ impl Core {
         };
         terminal.record.title = title;
         // Nothing else depends on it, and some CLIs change it all the time.
-        if self.is_asked_to_lead(address) {
+        if self.is_asked_about(address) {
             self.advance(now_ms);
         }
     }
@@ -136,12 +136,13 @@ impl Core {
                     && self.terminals.get(*address).is_some_and(|terminal| {
                         terminal.record.state == "live"
                             && !terminal.is_ending
-                            && terminal.project.as_deref() == Some(project.id())
+                            && terminal.runs_in.as_deref() == Some(project.id())
                     })
             })
             .map(|(address, link)| ChatTerminal {
                 conversation: link.chat.conversation.clone(),
                 terminal: address.clone(),
+                leads: self.seat_of(address) == Some(Seat::ProjectManager),
             })
             .collect()
     }

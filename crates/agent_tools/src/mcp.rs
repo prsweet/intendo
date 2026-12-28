@@ -351,9 +351,10 @@ impl Server {
         let tools = if tools.hub().has_terminal() || name == agent_hub_client::Tool::Look.name() {
             tools.as_ref()
         } else {
-            let project = tools
-                .hub()
-                .project()
+            let hub = tools.hub();
+            let project = hub
+                .look_for_chats(&self.program)
+                .and_then(|()| hub.project())
                 .map_err(|error| failure(INVALID_REQUEST, &format!("{error:#}")))?;
             scoped = tools.for_chat(
                 Chat {

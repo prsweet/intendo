@@ -16,7 +16,7 @@ fn request(world: &mut World, caller: &Caller) -> u64 {
     assert!(
         world
             .core
-            .lead_project(caller, None, world.now_ms)
+            .lead_project(caller, &LeadProject::default(), world.now_ms)
             .unwrap()
             .is_some()
     );
@@ -40,7 +40,7 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     assert!(
         world
             .core
-            .lead_project(&first, None, world.now_ms)
+            .lead_project(&first, &LeadProject::default(), world.now_ms)
             .unwrap()
             .is_none()
     );
@@ -48,7 +48,9 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
     assert_eq!(world.core.seat_of(USER_AGENT), Some(Seat::ProjectManager));
     // It was connected again, and asks as it did before.
     assert!(world.may::<LeadProject>(&first).is_ok());
-    let again = world.core.lead_project(&first, None, world.now_ms);
+    let again = world
+        .core
+        .lead_project(&first, &LeadProject::default(), world.now_ms);
     assert_eq!(again.unwrap(), None);
     let id = request(&mut world, &second);
     assert_eq!(request(&mut world, &second), id);
@@ -69,7 +71,10 @@ fn a_chat_keeps_its_seat_on_restart_and_its_terminal_after_giving_it_up() {
 fn a_refusal_expiry_or_a_different_manager_leaves_the_chat_alone() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, None, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, &LeadProject::default(), world.now_ms)
+        .unwrap();
     let second = chat(&mut world, "second");
     let third = chat(&mut world, "third");
     let id = request(&mut world, &second);
@@ -99,11 +104,14 @@ fn neither_a_writer_nor_a_chat_at_a_reused_address_gets_the_seat() {
     assert!(
         world
             .core
-            .lead_project(&writer, None, world.now_ms)
+            .lead_project(&writer, &LeadProject::default(), world.now_ms)
             .is_err()
     );
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, None, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, &LeadProject::default(), world.now_ms)
+        .unwrap();
     world
         .core
         .terminal_updated(USER_AGENT, world.now_ms, |r| r.created_ms += 1);
@@ -117,7 +125,7 @@ fn only_who_leads_takes_the_news_about_the_user() {
     let leader = Caller::Agent(USER_AGENT.into());
     world
         .core
-        .lead_project(&leader, None, world.now_ms)
+        .lead_project(&leader, &LeadProject::default(), world.now_ms)
         .unwrap();
     let project = world.core.project_state(Path::new(&world.root)).project;
     world.core.user_did(&project, "The user merged it.".into());
@@ -131,7 +139,10 @@ fn only_who_leads_takes_the_news_about_the_user() {
 fn a_cli_known_only_through_mcp_can_ask_without_being_typed_into() {
     let mut world = World::new();
     let first = Caller::Agent(USER_AGENT.into());
-    world.core.lead_project(&first, None, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, &LeadProject::default(), world.now_ms)
+        .unwrap();
     let second = chat(&mut world, "unknown");
     world
         .core
@@ -155,7 +166,10 @@ fn only_the_user_ends_a_chat_that_has_led() {
     world.core.terminal_updated(USER_AGENT, world.now_ms, |r| {
         r.parent = Some("second".into())
     });
-    world.core.lead_project(&first, None, world.now_ms).unwrap();
+    world
+        .core
+        .lead_project(&first, &LeadProject::default(), world.now_ms)
+        .unwrap();
     let name = world.core.terminals[USER_AGENT].party().name;
     assert!(world.core.stop(&second, &name).is_err());
     assert!(!world.core.terminals[USER_AGENT].is_ending);
@@ -201,7 +215,14 @@ fn conversation(name: &str) -> agent_hub_client::Chat {
 fn lead(world: &mut World, choice: Option<&str>) -> String {
     world
         .core
-        .lead_project(&from_chat("one"), choice, world.now_ms)
+        .lead_project(
+            &from_chat("one"),
+            &LeadProject {
+                terminal: choice.map(str::to_owned),
+                folder: None,
+            },
+            world.now_ms,
+        )
         .unwrap()
         .unwrap()
 }
@@ -369,7 +390,7 @@ fn an_expired_service_cannot_take_the_lead_on_a_late_yes() {
     let caller = outside("codex-mcp-client", Some("thread"));
     world
         .core
-        .lead_project(&caller, None, world.now_ms)
+        .lead_project(&caller, &LeadProject::default(), world.now_ms)
         .unwrap();
     let id = card(&mut world, "t2").id;
     world.core.service_left("first", world.now_ms);

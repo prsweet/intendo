@@ -80,8 +80,15 @@ struct Client {
     linked: BTreeSet<String>,
     /// `None` until it introduced itself.
     caller: Option<Caller>,
-    /// The projects it watches, as it knows them.
-    watched: Vec<(PathBuf, ProjectState)>,
+    watched: Vec<Watched>,
+}
+
+/// A project as a client knows it.
+struct Watched {
+    directory: PathBuf,
+    /// Whether it is the project that the caller belongs to, whichever that is.
+    is_own: bool,
+    state: ProjectState,
 }
 
 /// A client that wants to hear about a request.
@@ -441,11 +448,29 @@ impl Hub {
 
     fn publish(&mut self) {
         let mut states = HashMap::new();
+        let mut moved_to = Vec::new();
         for client in self.clients.values_mut() {
             let Some(caller) = &client.caller else {
                 continue;
             };
-            for (directory, known) in &mut client.watched {
+            for watched in &mut client.watched {
+                let known = &mut watched.state;
+                if watched.is_own
+                    && let Ok((directory, project)) = self.core.place_of(caller, None)
+                    && project.id() != known.project
+                {
+                    *known = self.core.state_for(caller, &directory);
+                    let change = Change::Moved {
+                        state: Box::new(known.clone()),
+                    };
+                    let project = known.project.clone();
+                    let change = ProjectChange { project, change };
+                    client.outbox.notify(PROJECT_CHANGED, &change);
+                    moved_to.push(directory.clone());
+                    watched.directory = directory;
+                    continue;
+                }
+                let directory = &watched.directory;
                 let state = states
                     .entry((directory.clone(), *caller == Caller::Editor))
                     .or_insert_with(|| self.core.state_for(caller, directory));
@@ -458,6 +483,9 @@ impl Hub {
                 }
                 known.clone_from(state);
             }
+        }
+        for directory in moved_to {
+            self.follow_files(&directory);
         }
     }
 

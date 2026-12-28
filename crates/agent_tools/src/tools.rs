@@ -13,7 +13,7 @@ pub mod words;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use agent_hub_client::{Audience, ClientKind, ProjectState, ROLE_VARIABLE, Role, Seat, Tool};
+use agent_hub_client::{Audience, ClientKind, ProjectState, ROLE_VARIABLE, Role, Tool};
 use anyhow::{Context as _, Result};
 use serde_json::{Map, Value};
 
@@ -129,7 +129,7 @@ impl Tools {
     }
 
     pub fn shared_definitions(&self, project: &ProjectState) -> Value {
-        if !self.hub.shared_manager(project) {
+        if !self.hub.shared_manager() {
             return self.definitions(project);
         }
         // A service can list once for all its conversations. Each call still has
@@ -150,11 +150,7 @@ impl Tools {
     }
 
     pub fn update_role(&self, project: &ProjectState) {
-        let adopted = self.role.is_none()
-            && self
-                .hub
-                .caller_in(project)
-                .is_some_and(|agent| agent.seat == Some(Seat::ProjectManager));
+        let adopted = self.role.is_none() && self.hub.leads(project);
         self.adopted.store(adopted, Ordering::Relaxed);
     }
 

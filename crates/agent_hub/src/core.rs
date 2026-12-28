@@ -24,6 +24,7 @@ mod flow;
 mod handover;
 pub(crate) mod history;
 mod judging;
+mod membership;
 mod merging;
 mod names;
 mod news;
@@ -345,7 +346,7 @@ impl Core {
                 .terminals
                 .get(address)
                 .with_context(|| format!("Herdr has no terminal {address}"))?
-                .directory()
+                .home()
                 .to_owned(),
             (None, Caller::Assistant { directory, .. }) => directory.clone(),
             (None, Caller::Editor) => bail!("the editor has to say which folder it means"),

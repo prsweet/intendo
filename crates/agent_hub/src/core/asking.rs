@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use agent_hub_client::{AgentProgram, Ask, Need, Outcome, Request, RequestId, StartAgent};
+use agent_hub_client::{
+    AgentProgram, Ask, LeadProject, Need, Outcome, Request, RequestId, StartAgent,
+};
 use hc_client::{Foreground, TerminalRecord};
 
 use super::requests::FINISHED_REQUESTS_KEPT;
@@ -182,6 +184,7 @@ impl World {
     }
 }
 
+mod membership;
 mod names;
 mod starting;
 
@@ -528,7 +531,10 @@ fn whoever_leads_sees_the_answers_to_others_and_takes_none_away() {
     assert!(world.core.request_to_show(&orc, id, world.now_ms).is_err());
 
     // Nobody led before, so the user is not asked.
-    let asked = world.core.lead_project(&orc, None, world.now_ms).unwrap();
+    let asked = world
+        .core
+        .lead_project(&orc, &LeadProject::default(), world.now_ms)
+        .unwrap();
     assert_eq!(asked, None);
     let shown = |world: &World, who| world.core.request_to_show(who, id, world.now_ms);
     let open = shown(&world, &orc).unwrap_err().to_string();

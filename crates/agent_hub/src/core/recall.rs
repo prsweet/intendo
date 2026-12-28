@@ -31,6 +31,7 @@ impl Core {
             return Ok(parts);
         };
         parts.extend(self.standing_in_team(address));
+        parts.extend(self.standing_elsewhere(address));
         if let Some(seat) = self.seat_of(address)
             && let Some(saved) = plan_of(&seat).and_then(|plan| self.plans.get(&plan))
         {

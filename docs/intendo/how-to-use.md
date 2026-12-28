@@ -136,6 +136,10 @@ not to.
 the bug fixer", and that chat knows its part too. `intendo-agents list` in any terminal shows who runs in which project, with
 these names.
 
+**A chat that you started somewhere else**, such as in your home folder, can lead or join too. Tell it which project you mean:
+"Lead the project in ~/code/shop." Or tell the one that leads: "Take t5 in as the designer." Intendo asks you first. From
+then on that chat has the history, the decisions and the requests of that project. The folder it runs in stays the same.
+
 ## Agents, teams and notes of your own
 
 **Save an agent:** **…** → **New agent…**. Give it a name, what it is for, what it runs on, and its

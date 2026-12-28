@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use agent_hub_client::{
     Agent, Call, Chat, ChatTerminal, ChatTerminals, ClientKind, HubClient, HubEvent, HubEvents,
-    HubLocation, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ProjectState, ROLE_VARIABLE, WatchProject,
+    HubLocation, LOCK_VARIABLE, OWN_TOOLS_VARIABLE, ProjectState, ROLE_VARIABLE, Seat,
+    WatchProject,
 };
 use anyhow::{Context as _, Result, anyhow};
 use futures::StreamExt as _;
@@ -164,14 +165,40 @@ impl HubLink {
         }
     }
 
-    pub fn shared_manager(&self, project: &ProjectState) -> bool {
-        project.project_manager().is_some_and(|manager| {
-            self.shared
-                .state()
-                .terminals
-                .iter()
-                .any(|entry| entry.conversation.is_some() && entry.terminal == manager.address)
-        })
+    /// Whether one of the chats of this service leads the project that it belongs to.
+    pub fn shared_manager(&self) -> bool {
+        let state = self.shared.state();
+        let mut chats = state.terminals.iter();
+        chats.any(|entry| entry.conversation.is_some() && entry.leads)
+    }
+
+    /// The terminal that shows this chat of a service.
+    fn linked(&self) -> Option<ChatTerminal> {
+        let conversation = &self.chat.as_ref()?.conversation;
+        let state = self.shared.state();
+        let mut chats = state.terminals.iter();
+        chats
+            .find(|entry| entry.conversation == *conversation)
+            .cloned()
+    }
+
+    pub fn leads(&self, project: &ProjectState) -> bool {
+        match &self.caller {
+            ClientKind::Assistant { .. } => self.linked().is_some_and(|entry| entry.leads),
+            _ => self
+                .caller_in(project)
+                .is_some_and(|agent| agent.seat == Some(Seat::ProjectManager)),
+        }
+    }
+
+    /// Asks again which chats of a service are in which terminal. It hears of changes only in
+    /// the project of its folder, and a chat can belong to another one.
+    pub fn look_for_chats(&self, program: &str) -> Result<()> {
+        let terminals = block_on(self.client()?.call(ChatTerminals {
+            program: program.to_owned(),
+        }))?;
+        self.shared.state().terminals = terminals;
+        Ok(())
     }
 
     pub fn started(&self) -> bool {
@@ -181,15 +208,7 @@ impl HubLink {
     pub fn caller_in<'a>(&self, project: &'a ProjectState) -> Option<&'a Agent> {
         match &self.caller {
             ClientKind::AgentTools { terminal } => project.agent(terminal),
-            ClientKind::Assistant { .. } => {
-                let chat = self.chat.as_ref()?;
-                let state = self.shared.state();
-                let found = state
-                    .terminals
-                    .iter()
-                    .find(|entry| entry.conversation == chat.conversation)?;
-                project.agent(&found.terminal)
-            }
+            ClientKind::Assistant { .. } => project.agent(&self.linked()?.terminal),
             _ => None,
         }
     }
@@ -257,8 +276,15 @@ impl HubLink {
         })
     }
 
+    /// The project that the caller belongs to.
     pub fn project(&self) -> Result<ProjectState> {
-        self.connected(|state| state.project.clone())
+        let project = self.connected(|state| state.project.clone())?;
+        match self.linked() {
+            Some(entry) if project.agent(&entry.terminal).is_none() => {
+                self.call(WatchProject { directory: None })
+            }
+            _ => Ok(project),
+        }
     }
 
     fn connected<T>(&self, get: impl Fn(&State) -> Option<T>) -> Result<T> {

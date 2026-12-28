@@ -72,6 +72,13 @@ terminal as the project manager.
 when the window is closed or the hub starts again. `Terminal::party()` prefers that name. Only the user and whoever leads
 may give one, as it decides who gets a task that is meant for somebody else.
 
+**Where a chat belongs and where it runs are two things** (`core/membership.rs`). It runs in the folder that its CLI was
+started in, often the home folder. It belongs to the project of that folder, unless the user has allowed it into another
+one, which is a label of its terminal too. Rules, history, memory, requests and plans go by where it belongs
+(`Terminal::project`, `Core::place_of`). By where it runs (`Terminal::runs_in`) go only the chats of a service, which are
+recognised by the folder of their tools, and the look for files that two agents change. It may write nowhere else than before.
+When it moves, the hub sends its tools the other project (`Change::Moved`). Nobody moves who has an open request or plan.
+
 A refusal says what is wrong and what is allowed, so that an AI can correct it.
 `plan.decide`, `plan.choose_agent`, `manager.start`, `project.save_run` and `permission.answer` are the
 editor's alone. This is what makes approval the user's.

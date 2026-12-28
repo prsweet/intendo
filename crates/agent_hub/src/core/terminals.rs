@@ -10,6 +10,7 @@ use hc_client::TerminalRecord;
 use super::Core;
 use super::delivery::{BEGIN_LIMIT_MS, Message, TOOLS_GRACE_MS};
 use super::directory::Starter;
+use super::membership::Places;
 use super::news::Told;
 
 /// A program that was started and has not been given anything yet.
@@ -42,8 +43,10 @@ pub(super) struct Delivered {
 
 pub(super) struct Terminal {
     pub(super) record: TerminalRecord,
-    /// `None` on another machine, whose folders mean nothing here.
+    /// The one that it belongs to, see [`Places`].
     pub(super) project: Option<String>,
+    /// The one of its folder.
+    pub(super) runs_in: Option<String>,
     pub(super) startup: Option<Startup>,
     pub(super) messages: VecDeque<Message>,
     /// What runs in it, or ran there last.
@@ -80,10 +83,11 @@ pub(super) enum StopReport {
 }
 
 impl Terminal {
-    fn new(record: TerminalRecord, project: Option<String>) -> Self {
+    fn new(record: TerminalRecord, places: Places) -> Self {
         let mut terminal = Self {
             record,
-            project,
+            project: places.belongs_to,
+            runs_in: places.runs_in,
             last_cli: None,
             startup: None,
             messages: VecDeque::new(),
@@ -192,7 +196,7 @@ impl Terminal {
     }
 }
 
-fn directory_of(record: &TerminalRecord) -> &Path {
+pub(super) fn directory_of(record: &TerminalRecord) -> &Path {
     let foreground = record.foreground.as_ref().map(|it| it.cwd.as_str());
     Path::new(
         foreground
@@ -300,12 +304,11 @@ impl Core {
     }
 
     pub(super) fn put_terminal(&mut self, record: TerminalRecord) {
-        let is_remote = record.address.contains('/');
-        let project = (!is_remote).then(|| self.projects.of(directory_of(&record)).id().to_owned());
+        let places = self.places_of(&record);
         let address = record.address.clone();
         let Some(terminal) = self.terminals.get_mut(&record.address) else {
             self.terminals
-                .insert(record.address.clone(), Terminal::new(record, project));
+                .insert(record.address.clone(), Terminal::new(record, places));
             return;
         };
         let was_live = terminal.is_live();
@@ -317,7 +320,8 @@ impl Core {
             terminal.stop = StopReport::Nothing;
         }
         terminal.record = record;
-        terminal.project = project;
+        terminal.project = places.belongs_to;
+        terminal.runs_in = places.runs_in;
         terminal.last_cli = terminal.cli().or(terminal.last_cli);
         let has_stopped = was_working && terminal.activity() != Activity::Working;
         // It was brought back, and does not know where it was.

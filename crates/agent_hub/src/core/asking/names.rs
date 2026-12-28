@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use agent_hub_client::{Callers, NameAgent, Party, RunningIn, Tool};
+use agent_hub_client::{Callers, LeadProject, NameAgent, Party, RunningIn, Tool};
 
 use super::*;
 
 impl World {
     fn name(&mut self, by: &Caller, agent: &str, name: &str, part: &str) -> Result<Party> {
+        let now_ms = self.now_ms;
         self.core
             .may_call(by, Callers::Has(Tool::NameAgent))
             .and_then(|()| {
@@ -15,8 +16,13 @@ impl World {
                     agent: agent.into(),
                     name: name.into(),
                     part: Some(part.into()),
+                    leaves: false,
                 };
-                self.core.name_agent(by, &call)
+                self.core.name_agent(by, &call, now_ms)
+            })
+            .map(|named| {
+                assert!(!named.waits_for_user);
+                named.party
             })
     }
 
@@ -41,7 +47,7 @@ fn team() -> World {
     let mut world = World::new(&[("t1", ""), ("t2", ""), ("t3", "")]);
     let asked = world
         .core
-        .lead_project(&World::agent("t1"), None, world.now_ms)
+        .lead_project(&World::agent("t1"), &LeadProject::default(), world.now_ms)
         .unwrap();
     assert_eq!(asked, None);
     world.core.take_effects();

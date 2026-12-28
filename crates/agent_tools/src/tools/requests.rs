@@ -101,10 +101,28 @@ impl Input for input::StopAgent {
 
 impl Input for input::NameAgent {
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let Self { agent, name, part } = self;
+        let Self {
+            agent,
+            name,
+            part,
+            leaves,
+        } = self;
         let before = agent.clone();
-        let named = context.tools.hub.call(NameAgent { agent, name, part })?;
-        Ok(format!("{before} is called {} now.", named.name).into())
+        let named = context.tools.hub.call(NameAgent {
+            agent,
+            name,
+            part,
+            leaves,
+        })?;
+        let text = match named.waits_for_user {
+            true => format!(
+                "{before} is in another project, so the user is asked in Intendo whether it may \
+                 join this one. Tell them. Nothing changes until they have said yes, within five \
+                 minutes. `list_agents` shows it then."
+            ),
+            false => format!("{before} is called {} now.", named.party.name),
+        };
+        Ok(text.into())
     }
 }
 

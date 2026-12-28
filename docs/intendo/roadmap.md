@@ -77,6 +77,8 @@ As of 27 December 2026.
   said (`name_agent`), and every agent can ask that chat by its name. It stays when the window is closed. A chat that forgot
   what it asked of others, or what waits for it, is told by `my_work`, and whoever leads can read every answer.
   `intendo-agents list` shows who runs in which project.
+- **Newest:** A chat that was started in another folder, such as your home folder, can lead or join a project once you allow
+  it. Before, Intendo took the four chats that work on it for members of two projects, which could not ask each other.
 
 ## What a real job takes
 

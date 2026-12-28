@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use agent_hub_client::{NameAgent, Party, Seat};
+use agent_hub_client::{NameAgent, Named, Seat};
 use anyhow::{Context as _, Result, bail};
 
+use super::membership::Invitation;
 use super::terminals::Terminal;
-use super::{Caller, Core, Effect};
+use super::{Caller, Core};
 
 const NAME_LABEL: &str = "intendo.name";
 const PART_LABEL: &str = "intendo.part";
@@ -30,14 +31,17 @@ impl Terminal {
 
 impl Core {
     /// Without a name it is called by its address again.
-    pub fn name_agent(&mut self, caller: &Caller, call: &NameAgent) -> Result<Party> {
+    pub fn name_agent(&mut self, caller: &Caller, call: &NameAgent, now_ms: u64) -> Result<Named> {
         self.require_herdr()?;
-        let address = match caller {
-            Caller::Editor => call.agent.clone(),
+        let (address, project) = match caller {
+            Caller::Editor => (call.agent.clone(), None),
             Caller::Agent(_) | Caller::Assistant { .. } => {
                 let (_, project) = self.place_of(caller, None)?;
-                let found = self.find_running(project.id(), &call.agent);
-                found.with_context(|| self.nobody_called(&project, &call.agent))?
+                let found = self
+                    .find_running(project.id(), &call.agent)
+                    .or_else(|| self.address_anywhere(&call.agent));
+                let found = found.with_context(|| self.nobody_called(&project, &call.agent))?;
+                (found, Some(project))
             }
         };
         let terminal = self.terminals.get(&address);
@@ -49,13 +53,57 @@ impl Core {
                 terminal.party().name
             );
         }
+        let project = project.filter(|project| terminal.project.as_deref() != Some(project.id()));
+        let place = match &project {
+            Some(project) => Some(project.id()),
+            None => terminal.project.as_deref(),
+        };
+        let labels = self.labels_for(&address, place, call)?;
+        let created_ms = terminal.record.created_ms;
+        if let (Some(project), Caller::Agent(leader)) = (project, caller) {
+            if call.leaves {
+                bail!("{} is not in this project", call.agent);
+            }
+            self.check_may_move(&address)?;
+            let invitation = Invitation {
+                address: address.clone(),
+                created_ms,
+                name: call.name.clone(),
+                project,
+                labels,
+            };
+            self.ask_to_join(leader, invitation, now_ms);
+        } else {
+            if call.leaves {
+                self.leave_project(&address)?;
+            }
+            self.label(&address, labels)?;
+            return self.named(&address, false);
+        }
+        self.named(&address, true)
+    }
+
+    fn named(&self, address: &str, waits_for_user: bool) -> Result<Named> {
+        let terminal = self.terminals.get(address);
+        Ok(Named {
+            party: terminal.context("the terminal is gone")?.party(),
+            waits_for_user,
+        })
+    }
+
+    fn labels_for(
+        &self,
+        address: &str,
+        project: Option<&str>,
+        call: &NameAgent,
+    ) -> Result<BTreeMap<String, String>> {
         let name = in_one_line(&call.name, MAX_NAME_CHARS, "name")?;
         let part = in_one_line(
             call.part.as_deref().unwrap_or_default(),
             MAX_PART_CHARS,
             "part",
         )?;
-        if let Some(project) = terminal.project.as_deref().filter(|_| !name.is_empty()) {
+        if let Some(project) = project.filter(|_| !name.is_empty()) {
             let running = self.find_running(project, &name);
             if running.is_some_and(|found| found != address)
                 || self.find_saved(project, &name).is_some()
@@ -64,19 +112,7 @@ impl Core {
             }
         }
         let part = if name.is_empty() { String::new() } else { part };
-        let labels = BTreeMap::from([(NAME_LABEL.to_owned(), name), (PART_LABEL.to_owned(), part)]);
-        let terminal = self.terminals.get_mut(&address);
-        let terminal = terminal.context("the terminal is gone")?;
-        for (label, value) in &labels {
-            match value.is_empty() {
-                true => terminal.record.labels.remove(label),
-                false => terminal.record.labels.insert(label.clone(), value.clone()),
-            };
-        }
-        let party = terminal.party();
-        self.effects.push(Effect::Label { address, labels });
-        self.has_changed = true;
-        Ok(party)
+        Ok([(NAME_LABEL.to_owned(), name), (PART_LABEL.to_owned(), part)].into())
     }
 
     /// Who a chat of the user's own is in the team.

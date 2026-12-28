@@ -1,5 +1,6 @@
 use agent_hub_client::{
-    AnswerPermission, ChatMessage, MessageState, Need, Seat, Speaker, TellUser, WriteToManager,
+    AnswerPermission, ChatMessage, LeadProject, MessageState, Need, Seat, Speaker, TellUser,
+    WriteToManager,
 };
 
 use super::*;
@@ -29,7 +30,9 @@ fn lead(world: &mut World, address: &str) {
         world.core.terminal_changed(record, world.now_ms);
     }
     let caller = Caller::Agent(address.into());
-    let asks = world.core.lead_project(&caller, None, world.now_ms);
+    let asks = world
+        .core
+        .lead_project(&caller, &LeadProject::default(), world.now_ms);
     if asks.expect("lead").is_none() {
         return;
     }

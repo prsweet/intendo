@@ -2,17 +2,24 @@
 //! or to be looked at.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use agent_hub_client::{AnswerPermission, AskPermission, Need, Permission, Permitted, Seat, Tool};
-use anyhow::{Context as _, Result, bail};
+use agent_hub_client::{
+    AnswerPermission, AskPermission, LeadProject, Need, Permission, Permitted, Project, Seat, Tool,
+};
+use anyhow::{Context as _, Result, anyhow, bail};
 
 use super::chats::Link;
 use super::delivery::BEGIN_LIMIT_MS;
+use super::membership::{Invitation, what_joining_means};
 use super::terminals::Activity;
 use super::{Answer, Caller, Core, Effect, Ticket};
 
 /// How long an agent may take to say anything before it is taken to ask something first.
 const READY_LIMIT_MS: u64 = 25_000;
+
+/// How long the user has to answer what Intendo itself asks.
+const TEAM_LIMIT_MS: u64 = 300_000;
 
 /// A permission that the user has not decided about.
 pub(super) struct Asked {
@@ -21,25 +28,34 @@ pub(super) struct Asked {
     detail: String,
     until_ms: u64,
     was_blocked: bool,
-    transfer: Option<Transfer>,
+    /// `None` for what its CLI asks for.
+    change: Option<TeamChange>,
+}
+
+/// What the user is asked by Intendo itself.
+#[derive(PartialEq, Eq)]
+enum TeamChange {
+    Lead(Transfer),
+    Join(Invitation),
 }
 
 #[derive(PartialEq, Eq)]
 struct Transfer {
     link: Option<Link>,
-    project: String,
+    project: Project,
+    /// It belongs to another project until then.
+    joins: bool,
     created: u64,
     previous: Option<(String, u64)>,
 }
 
 impl Core {
-    fn transfer(&self, address: &str, link: Option<Link>) -> Result<Transfer> {
+    /// `project` is the one to lead.
+    fn transfer(&self, address: &str, link: Option<Link>, project: Project) -> Result<Transfer> {
         self.require_herdr()?;
         let terminal = self.terminals.get(address).context("this chat is gone")?;
-        let project = terminal
-            .project
-            .clone()
-            .context("open this chat in a local project")?;
+        let current = terminal.project.as_deref();
+        let joins = current.context("open this chat in a local project")? != project.id();
         if link
             .as_ref()
             .is_some_and(|link| !self.may_show(address, &link.project, &link.cli))
@@ -56,7 +72,7 @@ impl Core {
         }
         if self.starting.values().any(|start| {
             start.is_wanted
-                && start.project.as_ref() == Some(&project)
+                && start.project.as_deref() == Some(project.id())
                 && start.seat == Some(Seat::ProjectManager)
         }) {
             bail!("A project manager is starting. Wait for it and ask again.");
@@ -64,22 +80,27 @@ impl Core {
         let previous = self
             .hub
             .managers
-            .get(&project)
+            .get(project.id())
             .and_then(|old| Some((old.clone(), self.terminals.get(old)?.record.created_ms)));
+        if joins {
+            self.check_may_move(address)?;
+        }
         Ok(Transfer {
             link,
             project,
+            joins,
             created: terminal.record.created_ms,
             previous,
         })
     }
 
     fn adopt(&mut self, address: &str, transfer: Transfer) -> Result<()> {
-        let party = self
-            .terminals
-            .get(address)
-            .context("this chat is gone")?
-            .party();
+        if transfer.joins {
+            self.join(address, &transfer.project)?;
+            self.hub.managers.retain(|_, leader| leader != address);
+        }
+        let terminal = self.terminals.get(address);
+        let party = terminal.context("this chat is gone")?.party();
         if let Some(link) = transfer.link {
             self.hub.chats.retain(|_, old| old.chat != link.chat);
             self.hub.chats.insert(address.to_owned(), link);
@@ -87,17 +108,23 @@ impl Core {
         self.hub
             .adopted
             .insert(address.to_owned(), transfer.created);
-        self.take_seat(&transfer.project, Seat::ProjectManager, party, false);
+        self.take_seat(transfer.project.id(), Seat::ProjectManager, party, false);
         Ok(())
     }
 
     pub(crate) fn lead_project(
         &mut self,
         caller: &Caller,
-        choice: Option<&str>,
+        call: &LeadProject,
         now_ms: u64,
     ) -> Result<Option<String>> {
         self.require_herdr()?;
+        let choice = call.terminal.as_deref();
+        let (directory, own) = self.place_of(caller, None)?;
+        let project = match &call.folder {
+            Some(folder) => self.project_in(&directory, folder)?,
+            None => own.clone(),
+        };
         let (address, link) = match caller {
             Caller::Agent(address) => {
                 if choice.is_some_and(|chosen| chosen != address) {
@@ -105,17 +132,16 @@ impl Core {
                         "This chat is in {address}. It cannot take the lead from another terminal."
                     );
                 }
-                if self.adopted_manager(caller) {
+                if self.adopted_manager(caller) && project == own {
                     return Ok(None);
                 }
                 (address.clone(), None)
             }
             Caller::Assistant { name, chat, .. } => {
-                let (_, project) = self.place_of(caller, None)?;
                 let chat = chat.clone();
                 let link = Link {
                     chat: chat.context("Ask again with the current Intendo tools.")?,
-                    project: project.id().into(),
+                    project: own.id().into(),
                     cli: name.clone(),
                 };
                 match self.choose_chat(&link, choice) {
@@ -125,32 +151,19 @@ impl Core {
             }
             Caller::Editor => bail!("Ask in the chat that should lead."),
         };
-        let transfer = self.transfer(&address, link)?;
-        if transfer.previous.is_none() && transfer.link.is_none() {
+        let transfer = self.transfer(&address, link, project)?;
+        if transfer.previous.is_none() && transfer.link.is_none() && !transfer.joins {
             self.adopt(&address, transfer)?;
             self.advance(now_ms);
             return Ok(None);
         }
         let background = transfer.link.is_some();
-        if !self.permissions.values().any(|asked| {
-            asked.address == address
-                && asked.transfer.as_ref() == Some(&transfer)
-                && asked.until_ms > now_ms
-        }) {
-            let id = self.next_ticket().0;
-            self.permissions.insert(
-                id,
-                Asked {
-                    address,
-                    tool: Tool::LeadProject.name().into(),
-                    detail: String::new(),
-                    until_ms: now_ms.saturating_add(300_000),
-                    was_blocked: false,
-                    transfer: Some(transfer),
-                },
-            );
-            self.advance(now_ms);
-        }
+        self.ask_user(
+            &address,
+            Tool::LeadProject,
+            TeamChange::Lead(transfer),
+            now_ms,
+        );
         let again = if background {
             "If the CLI service restarts, ask to lead again."
         } else {
@@ -161,14 +174,88 @@ impl Core {
         )))
     }
 
-    pub(super) fn is_asked_to_lead(&self, address: &str) -> bool {
-        self.permissions
-            .values()
-            .any(|asked| asked.address == address && asked.transfer.is_some())
+    pub(super) fn ask_to_join(&mut self, leader: &str, invited: Invitation, now_ms: u64) {
+        self.ask_user(leader, Tool::NameAgent, TeamChange::Join(invited), now_ms);
+    }
+
+    fn ask_user(&mut self, address: &str, tool: Tool, change: TeamChange, now_ms: u64) {
+        let is_asked = |asked: &Asked| {
+            asked.address == address
+                && asked.change.as_ref() == Some(&change)
+                && asked.until_ms > now_ms
+        };
+        if self.permissions.values().any(is_asked) {
+            return;
+        }
+        let id = self.next_ticket().0;
+        self.permissions.insert(
+            id,
+            Asked {
+                address: address.to_owned(),
+                tool: tool.name().into(),
+                detail: String::new(),
+                until_ms: now_ms.saturating_add(TEAM_LIMIT_MS),
+                was_blocked: false,
+                change: Some(change),
+            },
+        );
+        self.advance(now_ms);
+    }
+
+    /// Relative to the folder of the caller, as a person would say it.
+    fn project_in(&mut self, directory: &Path, folder: &Path) -> Result<Project> {
+        let folder = directory.join(folder);
+        if !folder.is_dir() {
+            bail!(
+                "there is no folder {}. Give the full path of a folder of the project",
+                folder.display()
+            );
+        }
+        Ok(self.projects.of(&folder))
+    }
+
+    /// The user looks for the question in the window of the project that it is about.
+    pub(super) fn wants_to_lead(&self, address: &str, project: &Project) -> bool {
+        self.permissions.values().any(|asked| {
+            let change = asked.change.as_ref();
+            asked.address == address
+                && matches!(change, Some(TeamChange::Lead(wanted)) if wanted.project == *project)
+        })
+    }
+
+    pub(super) fn is_asked_about(&self, address: &str) -> bool {
+        self.permissions.values().any(|asked| match &asked.change {
+            Some(TeamChange::Lead(_)) => asked.address == address,
+            Some(TeamChange::Join(invited)) => invited.address == address,
+            None => false,
+        })
     }
 
     /// In words as it is now: a new chat gets its title while the user reads this.
-    fn describe(&self, address: &str, transfer: &Transfer) -> String {
+    fn describe(&self, address: &str, change: &TeamChange) -> String {
+        match change {
+            TeamChange::Lead(transfer) => self.describe_transfer(address, transfer),
+            TeamChange::Join(invited) => self.describe_invitation(invited),
+        }
+    }
+
+    fn describe_invitation(&self, invited: &Invitation) -> String {
+        let Some(terminal) = self.terminals.get(&invited.address) else {
+            return "That chat is gone.".to_owned();
+        };
+        let Invitation { address, name, .. } = invited;
+        let called = match name.is_empty() {
+            true => String::new(),
+            false => format!(" as {name}"),
+        };
+        format!(
+            "Let the chat “{}” in {address} join{called}? {}",
+            terminal.chat_title(),
+            what_joining_means(terminal.directory(), invited.project.root())
+        )
+    }
+
+    fn describe_transfer(&self, address: &str, transfer: &Transfer) -> String {
         let mut parts = Vec::new();
         if transfer.link.is_some()
             && let Some(terminal) = self.terminals.get(address)
@@ -177,6 +264,12 @@ impl Core {
                 "Allow the chat shown in {address} “{}” to lead?",
                 terminal.chat_title()
             ));
+        }
+        if transfer.joins
+            && let Some(terminal) = self.terminals.get(address)
+        {
+            let means = what_joining_means(terminal.directory(), transfer.project.root());
+            parts.push(means);
         }
         if let Some((previous, _)) = &transfer.previous
             && previous != address
@@ -210,7 +303,7 @@ impl Core {
             detail: ask.detail,
             until_ms: now_ms.saturating_add(ask.seconds.saturating_mul(1_000)),
             was_blocked: false,
-            transfer: None,
+            change: None,
         };
         self.permissions.insert(ticket.0, asked);
         self.advance(now_ms);
@@ -222,24 +315,47 @@ impl Core {
             .permissions
             .remove(&answer.id)
             .context("nothing waits for that answer any more")?;
-        if let Some(transfer) = asked.transfer {
-            if answer.allow {
-                if now_ms >= asked.until_ms
-                    || self
-                        .transfer(&asked.address, transfer.link.clone())
-                        .as_ref()
-                        .ok()
-                        != Some(&transfer)
-                {
-                    self.advance(now_ms);
-                    bail!("The request expired or the chats changed. Ask again in the chat.");
-                }
-                self.adopt(&asked.address, transfer)?;
+        let done = match asked.change {
+            None => {
+                self.permitted(answer.id, Some(answer.allow));
+                Ok(())
             }
-        } else {
-            self.permitted(answer.id, Some(answer.allow));
-        }
+            Some(_) if answer.allow && now_ms >= asked.until_ms => {
+                Err(anyhow!("The request expired. Ask again in the chat."))
+            }
+            Some(TeamChange::Lead(transfer)) if answer.allow => {
+                self.let_lead(&asked.address, transfer)
+            }
+            Some(TeamChange::Lead(_)) => Ok(()),
+            Some(TeamChange::Join(invited)) => {
+                self.answer_invitation(&asked.address, invited, answer.allow)
+            }
+        };
         self.advance(now_ms);
+        done
+    }
+
+    fn let_lead(&mut self, address: &str, transfer: Transfer) -> Result<()> {
+        let now = self.transfer(address, transfer.link.clone(), transfer.project.clone());
+        if now.ok().as_ref() != Some(&transfer) {
+            bail!("The chats changed since. Ask again in the chat.");
+        }
+        self.adopt(address, transfer)
+    }
+
+    fn answer_invitation(&mut self, leader: &str, invited: Invitation, allow: bool) -> Result<()> {
+        let Invitation { address, name, .. } = &invited;
+        let known_as = if name.is_empty() { address } else { name };
+        if !allow {
+            let refused = format!("The user did not let {address} join the project.");
+            self.user_did(invited.project.id(), refused);
+            return Ok(());
+        }
+        self.check_invitation(leader, &invited)?;
+        let joined = format!("The user let {address} join the project. It is called {known_as}.");
+        self.join(address, &invited.project)?;
+        self.label(address, invited.labels.clone())?;
+        self.user_did(invited.project.id(), joined);
         Ok(())
     }
 
@@ -252,7 +368,7 @@ impl Core {
         if self
             .permissions
             .remove(&id)
-            .is_some_and(|asked| asked.transfer.is_none())
+            .is_some_and(|asked| asked.change.is_none())
         {
             self.permitted(id, None);
         }
@@ -264,7 +380,7 @@ impl Core {
         for (id, asked) in &self.permissions {
             let activity = self.terminals.get(&asked.address).map(|it| it.activity());
             // The user answered in the terminal.
-            let went_on = asked.transfer.is_none()
+            let went_on = asked.change.is_none()
                 && asked.was_blocked
                 && matches!(activity, Some(Activity::Working | Activity::Stopped));
             if now_ms >= asked.until_ms || went_on {
@@ -301,12 +417,12 @@ impl Core {
 
     pub(crate) fn service_left(&mut self, program: &str, now_ms: u64) {
         // A late yes must not displace the manager for a service that ended.
-        self.permissions.retain(|_, asked| {
-            asked
-                .transfer
-                .as_ref()
-                .and_then(|it| it.link.as_ref())
-                .is_none_or(|link| link.chat.program != program)
+        self.permissions.retain(|_, asked| match &asked.change {
+            Some(TeamChange::Lead(transfer)) => {
+                let link = transfer.link.as_ref();
+                link.is_none_or(|link| link.chat.program != program)
+            }
+            Some(TeamChange::Join(_)) | None => true,
         });
         self.advance(now_ms);
     }
@@ -321,8 +437,8 @@ impl Core {
             return Some(Need::Permission(Permission {
                 id: *id,
                 tool: asked.tool.clone(),
-                detail: match &asked.transfer {
-                    Some(transfer) => self.describe(address, transfer),
+                detail: match &asked.change {
+                    Some(change) => self.describe(address, change),
                     None => asked.detail.clone(),
                 },
             }));

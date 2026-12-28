@@ -1,4 +1,6 @@
-use agent_hub_client::{AgentProgram, AgentStatus, Need, StartAgent};
+use std::path::Path;
+
+use agent_hub_client::{Agent, AgentProgram, AgentStatus, ListRunning, Need, StartAgent};
 use serde_json::json;
 
 use crate::mcp_client::McpClient;
@@ -18,9 +20,19 @@ fn ask(world: &mut World, address: &str, tool: &str) -> String {
 }
 
 fn own_chat(world: &mut World, name: &str, cli: &str) -> String {
+    let project = world.project.clone();
+    chat_in(world, &project, name, cli)
+}
+
+fn everybody(world: &World) -> Vec<Agent> {
+    let projects = world.call(ListRunning {}).unwrap();
+    projects.into_iter().flat_map(|it| it.agents).collect()
+}
+
+fn chat_in(world: &mut World, folder: &Path, name: &str, cli: &str) -> String {
     let started = world
         .call(StartAgent {
-            directory: Some(world.project.clone()),
+            directory: Some(folder.to_owned()),
             name: Some(name.into()),
             program: AgentProgram::Cli {
                 id: cli.into(),
@@ -32,7 +44,8 @@ fn own_chat(world: &mut World, name: &str, cli: &str) -> String {
         .unwrap();
     let address = started.address;
     world.wait("the user's chat is open", |w| {
-        let agent = w.state.agent(&address)?;
+        let mut agents = everybody(w).into_iter();
+        let agent = agents.find(|agent| agent.address == address)?;
         (agent.has_tools && agent.status == AgentStatus::Idle).then_some(())
     });
     address
@@ -255,4 +268,66 @@ fn a_background_service_leads_only_in_the_confirmed_chat_even_after_an_update() 
     let mut restarted = McpClient::start_named(world.core.program(&world.project), "OpenCode");
     let again = in_chat(&mut restarted, "one", "lead_project", json!({}));
     assert!(again.contains("confirm in Intendo"), "{again}");
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn chats_from_another_folder_work_together_on_a_project() {
+    let mut world = World::new();
+    let outside = world.core.folder("home/projects");
+    let first = chat_in(&mut world, &outside, "one", "claude");
+    let second = chat_in(&mut world, &outside, "two", "opencode");
+    let project = world.project.display().to_string();
+
+    let lead = format!("lead_project {}", json!({ "folder": project }));
+    let waiting = ask(&mut world, &first, &lead);
+    assert!(waiting.contains("do not lead yet"), "{waiting}");
+    allow(&mut world, "lead_project");
+    world.wait("it leads", |w| {
+        (w.state.project_manager()?.address == first).then_some(())
+    });
+    let part = json!({"agent": second, "name": "bug fixer", "part": "Fixes what others find"});
+    let waiting = ask(&mut world, &first, &format!("name_agent {part}"));
+    assert!(waiting.contains("is in another project"), "{waiting}");
+    allow(&mut world, "name_agent");
+    world.wait("it joined", |w| {
+        (w.state.agent(&second)?.name == "bug fixer").then_some(())
+    });
+
+    let reply = json!({"id": 1, "text": "It was the clock."});
+    let task = json!({"agent": "bug fixer", "task": format!("Find it.\n> call reply {reply}")});
+    ask(&mut world, &first, &format!("ask_agent {task}"));
+    world.wait("the answer came", |w| {
+        let request = w.state.requests.first()?;
+        (!request.outcome.is_open()).then_some(())
+    });
+    let answer = ask(&mut world, &first, "check_request {\"id\":1}");
+    assert!(answer.contains("It was the clock."), "{answer}");
+    let decision = json!({"fact": "Prices are in cents.", "users_words": "none"});
+    ask(&mut world, &first, &format!("remember {decision}"));
+
+    world.kill_hub();
+    world.start_hub();
+    world.wait("both are still there", |w| {
+        (w.state.project_manager()?.address == first && w.state.agent(&second)?.has_tools)
+            .then_some(())
+    });
+    let work = ask(&mut world, &second, "my_work");
+    assert!(
+        work.contains("You are called bug fixer here.")
+            && work.contains("though you run in")
+            && work.contains("home/projects. Its history")
+            && work.contains("Prices are in cents."),
+        "{work}"
+    );
+    let third = own_chat(&mut world, "three", "claude");
+    assert!(ask(&mut world, &third, "my_work").contains("Prices are in cents."));
+}
+
+fn allow(world: &mut World, tool: &str) {
+    let id = world.wait_need("the user is asked", |need| match need {
+        Need::Permission(asked) if asked.tool == tool => Some(asked.id),
+        _ => None,
+    });
+    world.answer_permission(id, true);
 }

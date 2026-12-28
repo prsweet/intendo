@@ -91,6 +91,9 @@ pub struct Agent {
     /// Its place in the tree. `None` for an agent of the user's own.
     #[serde(default)]
     pub seat: Option<Seat>,
+    /// Whether the user took it into this project from another folder.
+    #[serde(default)]
+    pub is_elsewhere: bool,
 }
 
 /// An agent that can be started by name.

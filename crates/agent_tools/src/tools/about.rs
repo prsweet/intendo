@@ -18,8 +18,10 @@ impl Input for input::LeadProject {
     const NEEDS_THE_PROJECT: bool = false;
 
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let terminal = self.terminal;
-        let led = context.tools.hub.call(LeadProject { terminal })?;
+        let led = context.tools.hub.call(LeadProject {
+            terminal: self.terminal,
+            folder: self.folder.map(Into::into),
+        })?;
         Ok(led.text.into())
     }
 }

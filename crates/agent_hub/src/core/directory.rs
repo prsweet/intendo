@@ -88,7 +88,7 @@ impl Core {
             .filter_map(|terminal| {
                 Some(Worker {
                     party: terminal.party(),
-                    project: terminal.project.clone()?,
+                    project: terminal.runs_in.clone()?,
                     directory: terminal.directory().to_owned(),
                     is_working: matches!(
                         terminal.activity(),
@@ -112,7 +112,10 @@ impl Core {
     pub(super) fn agents_in(&self, project: &Project) -> Vec<Agent> {
         let mut terminals = self
             .agents()
-            .filter(|terminal| terminal.project.as_deref() == Some(project.id()))
+            .filter(|terminal| {
+                terminal.project.as_deref() == Some(project.id())
+                    || self.wants_to_lead(&terminal.record.address, project)
+            })
             .collect::<Vec<_>>();
         terminals.sort_by_key(|terminal| terminal.record.created_ms);
         terminals
@@ -151,6 +154,7 @@ impl Core {
                         .filter(|address| self.terminals.contains_key(*address))
                         .cloned(),
                     seat: self.seat_of(&terminal.record.address),
+                    is_elsewhere: terminal.runs_in.as_deref() != Some(project.id()),
                     name,
                 }
             })
@@ -159,9 +163,7 @@ impl Core {
 
     /// Everybody, project by project.
     pub fn running(&mut self) -> Vec<RunningIn> {
-        let directories = self
-            .agents()
-            .map(|terminal| terminal.directory().to_owned());
+        let directories = self.agents().map(|terminal| terminal.home().to_owned());
         let projects = directories
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -241,6 +243,14 @@ impl Core {
             })
             .min()
             .map(|(_, address)| address.clone())
+    }
+
+    /// Names are unique only within a project, so an agent of another one has to be meant by
+    /// its address.
+    pub(super) fn address_anywhere(&self, address: &str) -> Option<String> {
+        let mut agents = self.agents().filter(|terminal| terminal.project.is_some());
+        let found = agents.find(|it| it.record.address.eq_ignore_ascii_case(address))?;
+        Some(found.record.address.clone())
     }
 
     pub(super) fn nobody_called(&self, project: &Project, name: &str) -> String {
