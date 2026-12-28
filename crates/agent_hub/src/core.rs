@@ -163,9 +163,10 @@ impl Core {
         requests: Vec<SavedRequest>,
         plans: Vec<SavedPlan>,
         chat: Vec<SavedMessage>,
-        hub: SavedHub,
+        mut hub: SavedHub,
         now_ms: u64,
     ) -> Self {
+        hub.date_links();
         let requests = requests
             .into_iter()
             .map(|saved| (saved.request.id, saved))

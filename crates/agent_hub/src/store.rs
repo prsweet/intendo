@@ -303,6 +303,7 @@ mod tests {
             sent_ms: 2,
             reminded: false,
             answer_later: true,
+            chat: None,
         };
         let connection = Connection::open_file(&path.to_string_lossy());
         connection

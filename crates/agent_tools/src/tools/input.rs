@@ -13,7 +13,7 @@
 
 use std::num::NonZeroUsize;
 
-use agent_hub_client::{About, Verdict};
+use agent_hub_client::{About, RequestNumber, Verdict};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -475,8 +475,9 @@ pub struct CheckRequest {
 #[serde(default, deny_unknown_fields)]
 #[schemars(!default)]
 pub struct Reply {
-    /// The number of the request.
-    pub id: u64,
+    /// The number of the request as it stands in the message, such as `7` or `7-k3f9`.
+    #[schemars(with = "String")]
+    pub id: RequestNumber,
     /// The complete answer. The other agent sees nothing else.
     pub text: String,
 }

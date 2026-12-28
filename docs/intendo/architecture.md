@@ -58,13 +58,20 @@ user's answer in the window if it is not (`core/permissions.rs`). It is written 
 `Core::end_terminal` never ends such a chat, whoever leads now. Its tools change while it runs, so what a CLI is told only
 once, at the start, has those of a project manager in it too.
 
-**Which terminal a chat is in** can't be read from `HC_TERMINAL_ID`. OpenCode runs the tools of all chats in one service in
-the background, which has the variables of the chat that was opened first and goes on when that one is closed. So a chat of
-the user's own is in a terminal only if its tools run in the session of that terminal (`agent_tools/src/hub_link.rs`). All
-others are assistants: they may look things up, ask and propose. If one of them wants to lead, the user is asked in the
-terminal that shows it, and from then on that terminal belongs to that conversation (`core/chats.rs`), until the service or a
-chat in the terminal itself starts anew. What Intendo starts itself is believed, with a role or without one
-(`OWN_TOOLS_VARIABLE`), as its tools are for that chat alone.
+**Which terminal a chat is in** can't be read from `HC_TERMINAL_ID`. OpenCode and Codex run the tools of all chats in one
+service in the background, which has the variables of the chat that was opened first and goes on when that one is closed. So a
+chat of the user's own is in a terminal only if its tools run in the session of that terminal (`agent_tools/src/hub_link.rs`).
+All others are assistants: they may look things up, ask and propose. What Intendo starts itself is believed, with a role or
+without one (`OWN_TOOLS_VARIABLE`), as its tools are for that chat alone.
+
+An assistant becomes known by its first answer (`core/chats.rs`). The number of a request that is typed into its terminal has
+letters behind it, such as `7-k3f9` (`RequestNumber`). Everybody can look up the 7, but the letters stand in that terminal
+alone, so the conversation that gives them back is the one there. From then on that terminal belongs to it: it has its name
+and its part, and what it asked before gets its answer there. The letters are no secret, they only keep an agent from
+answering for another one by mistake. If the user opens another chat in the terminal, the next answer shows that. An answer to
+an older request shows nothing, as somebody else may be there by now. Only the user says which chat **leads**: they are asked
+in the terminal that shows it, and no answer changes that.
+
 The seat itself belongs to the terminal: whichever chat the user starts there later leads too, as the window shows that
 terminal as the project manager.
 
@@ -84,7 +91,7 @@ one, which is a label of its terminal too. Rules, history, memory, requests and 
 (`Terminal::project`, `Core::place_of`). By where it runs (`Terminal::runs_in`) go only the chats of a service, which are
 recognised by the folder of their tools, and the look for files that two agents change. It may write nowhere else than before.
 When it moves, the hub sends its tools the other project (`Change::Moved`). Nobody moves who has an open request or plan, or
-leads. Who joins needs tools of its own: without them it would be asked here and still work with what is known there. All of
+leads. Who joins has to be known: otherwise it would be asked here and still work with what is known there. All of
 that is checked when it is asked for, and again when the user has answered (`check_invitation`).
 
 A refusal says what is wrong and what is allowed, so that an AI can correct it.

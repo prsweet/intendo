@@ -196,9 +196,9 @@ impl HubLink {
     /// Asks again which chats of a service are in which terminal. It hears of changes only in
     /// the project of its folder, and a chat can belong to another one.
     pub fn look_for_chats(&self, program: &str) -> Result<()> {
-        let terminals = block_on(self.client()?.call(ChatTerminals {
+        let terminals = self.call(ChatTerminals {
             program: program.to_owned(),
-        }))?;
+        })?;
         self.shared.state().terminals = terminals;
         Ok(())
     }

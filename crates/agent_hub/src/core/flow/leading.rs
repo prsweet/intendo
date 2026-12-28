@@ -1,6 +1,7 @@
 use agent_hub_client::{AnswerPermission, LeadProject, Need, Seat, Tell};
 
 use super::*;
+use crate::core::chats::Link;
 use crate::core::directory::Starter;
 use crate::core::seats::SESSION_LABEL;
 
@@ -354,6 +355,28 @@ fn a_chat_replaces_and_changes_only_what_it_proposed_itself() {
     };
     assert!(!change(&mut world, "two"));
     assert!(change(&mut world, "one"));
+
+    // The plan is still its own once it is known in which terminal it is.
+    display(&mut world, "t2", "Cases");
+    let link = Link {
+        chat: conversation("one"),
+        project: Project::of(Path::new(ROOT)).id().into(),
+        cli: "OpenCode".into(),
+        created_ms: world.core.terminals["t2"].record.created_ms,
+    };
+    world.core.link("t2", link);
+    let caller = identity(&mut world, "one");
+    assert_eq!(caller, Caller::Agent("t2".into()));
+    let known = world.core.recall(&caller, world.now_ms).unwrap().join("\n");
+    assert!(known.contains(&format!("plan {again}")), "{known}");
+    let change = ChangePlan {
+        id: again,
+        asked: String::new(),
+        why: "One more".into(),
+        branches: vec![branch("pr-2", false, vec![writes("docs", None)])],
+    };
+    let changed = world.core.change_plan(&caller, change, world.now_ms);
+    assert!(changed.is_ok(), "{changed:?}");
 }
 
 fn allow(world: &mut World, address: &str) {

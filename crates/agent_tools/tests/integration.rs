@@ -21,12 +21,23 @@ impl IsolatedCore {
         self.start_terminal(name, cwd, json!({}))
     }
 
-    fn start_terminal(&self, name: &str, cwd: &Path, mut environment: serde_json::Value) -> String {
+    fn start_terminal(&self, name: &str, cwd: &Path, environment: serde_json::Value) -> String {
+        self.start_program("agent.sh", name, cwd, environment)
+    }
+
+    /// `program` is what Herdr takes it for.
+    fn start_program(
+        &self,
+        program: &str,
+        name: &str,
+        cwd: &Path,
+        mut environment: serde_json::Value,
+    ) -> String {
         environment["RECEIVED"] = json!(self.received_path(name));
         let result = self.rpc_call(
             "terminal.run",
             json!({
-                "argv": ["/bin/sh", self.agent_script()],
+                "argv": ["/bin/sh", self.agent_script(program)],
                 "name": name,
                 "env": environment,
                 "cwd": cwd,
@@ -38,8 +49,8 @@ impl IsolatedCore {
         address
     }
 
-    fn agent_script(&self) -> PathBuf {
-        let path = self.root.join("agent.sh");
+    fn agent_script(&self, name: &str) -> PathBuf {
+        let path = self.root.join(name);
         let script = r#"
 report() { printf '\033]7501;state=%s\007' "$1"; }
 wait_for() { until [ -e "$RECEIVED.$1" ]; do sleep 0.05; done; }
@@ -194,6 +205,68 @@ fn an_agent_asks_another_and_gets_its_reply() {
     assert_eq!(core.received("orc"), "", "nothing is typed into the asker");
 }
 
+/// The service of a CLI calls a tool for one of its chats.
+fn call_for(
+    service: &mut McpClient,
+    chat: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> (String, bool) {
+    let params = json!({ "name": name, "arguments": arguments, "_meta": { "threadId": chat } });
+    let id = service.send_request("tools/call", params);
+    service.tool_result(id)
+}
+
+#[test]
+#[ignore = "needs hc"]
+fn a_chat_of_a_service_is_known_by_its_first_answer() {
+    let core = IsolatedCore::start();
+    let project = core.folder("proj-a");
+    let (_, mut orc) = agent(&core, "orc", &project);
+    let mut service = McpClient::start_named(core.program(&project), "codex-mcp-client");
+    let maker = core.start_program("codex", "maker", &project, json!({}));
+    core.start_program("codex", "tester", &project, json!({}));
+
+    let work = |service: &mut McpClient| call_for(service, "chat-1", "my_work", json!({})).0;
+    assert!(work(&mut service).contains("call `remember`"));
+    let ask = orc.send_tool("ask_agent", json!({ "agent": "maker", "task": "do wait" }));
+    core.wait_received("maker", "(Request 1-");
+    let received = core.received("maker");
+    let (_, number) = received.split_once("(Request ").unwrap();
+    let (number, _) = number.split_once(' ').unwrap();
+    let reply = |number: &str| json!({ "id": number, "text": "All done" });
+    let (refusal, is_error) = call_for(&mut service, "chat-1", "reply", reply("1"));
+    assert!(
+        is_error && refusal.contains("with the letters"),
+        "{refusal}"
+    );
+    let (told, is_error) = call_for(&mut service, "chat-1", "reply", reply(number));
+    assert_eq!(told, "orc has your answer to request 1.");
+    assert!(!is_error);
+    assert!(orc.tool_result(ask).0.contains("All done"));
+    core.let_go("maker");
+
+    // From now on that chat is the maker, and another one of the service is not.
+    let task = json!({ "agent": "orc", "task": "do nothing", "wait": false });
+    let (asked, _) = call_for(&mut service, "chat-1", "ask_agent", task.clone());
+    assert!(asked.contains("comes to you as a message"), "{asked}");
+    core.wait_received("orc", "from maker.");
+    orc.call_tool("reply", json!({ "id": 2, "text": "Seen" }));
+    core.wait_received("maker", "orc answered request 2:\n\nSeen");
+    let (list, _) = call_for(&mut service, "chat-1", "list_agents", json!({}));
+    let own = list.lines().find(|line| line.contains(&maker)).unwrap();
+    assert!(own.contains("you"), "{own}");
+    let (other, _) = call_for(&mut service, "chat-2", "ask_agent", task);
+    assert!(other.contains("Call check_request"), "{other}");
+    core.wait_received("orc", "from codex");
+
+    // It stays known to the next hub.
+    core.stop_hub();
+    let (list, _) = call_for(&mut service, "chat-1", "list_agents", json!({}));
+    let own = list.lines().find(|line| line.contains(&maker)).unwrap();
+    assert!(own.contains("you"), "{own}");
+}
+
 #[test]
 #[ignore = "needs hc"]
 fn an_agent_that_does_not_reply_is_reminded_and_then_read() {
@@ -305,7 +378,7 @@ fn a_saved_agent_starts_when_it_is_asked() {
     let command = format!(
         "RECEIVED='{}' exec /bin/sh '{}'",
         core.received_path("reviewer").display(),
-        core.agent_script().display()
+        core.agent_script("agent.sh").display()
     );
     core.save_agent("reviewer", "Reviews code", &command, "You review.");
     tools_naming(&mut orc, "Saved agents, started when asked: reviewer");

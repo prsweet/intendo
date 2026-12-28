@@ -149,8 +149,8 @@ impl Core {
             bail!(
                 "{address} has no tools of Intendo that are its own, so it would know nothing of \
                  this project. The user can connect its CLI in Intendo and open that chat again. \
-                 One that has them from a service, as in OpenCode, has to lead a project once \
-                 before it can be told from the others"
+                 One that has them from a service, as in OpenCode and Codex, has to answer a \
+                 request in its own project first, so that it can be told from the others"
             );
         }
         self.check_name(invited.project.id(), address, &invited.name)?;

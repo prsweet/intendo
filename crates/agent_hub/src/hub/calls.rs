@@ -51,6 +51,13 @@ impl Hub {
             client.linked = current;
             return now::<agent_hub_client::ChatTerminals>(terminals);
         }
+        if method == Reply::METHOD
+            && let Some(chat) = &chat
+        {
+            // From this call on it is known by its name.
+            let number = read::<Reply>(params.clone())?.id;
+            self.core.recognise(&caller, chat, &number);
+        }
         let caller = self.core.caller_of_chat(caller, chat);
         let callers = agent_hub_client::callers_of(&method);
         let callers = callers.with_context(|| format!("the hub does not know {method}"))?;
@@ -307,13 +314,18 @@ impl Hub {
         let facts = files::project(project.root())?.memory(Memory::Project)?;
         let facts = Facts::new(&facts, self.taken_out(project.id())).to_string();
         let recent = self.core.recent_work(project.id());
-        let facts = (!facts.trim().is_empty()).then(|| {
-            format!(
+        let facts = match facts.trim().is_empty() {
+            // Often the first chat that comes here is an old one, which knows a lot.
+            true => "Nobody has told Intendo yet what the user decided about this project. If you \
+                     know such decisions from this conversation, call `remember` for each that \
+                     still holds, with the user's own words."
+                .to_owned(),
+            false => format!(
                 "What is known about this project. What the user decided holds until they decide \
                  otherwise:\n{facts}"
-            )
-        });
-        Ok(facts.into_iter().chain(recent).collect())
+            ),
+        };
+        Ok(std::iter::once(facts).chain(recent).collect())
     }
 
     fn my_work(&mut self, caller: &Caller) -> Result<Work> {
@@ -325,6 +337,7 @@ impl Hub {
             parts.insert(0, format!("{RULES_HOLD}\n\n{rules}"));
             parts.push(files.manager_notes()?);
             parts.extend(self.known_of(&project)?);
+            parts.push("The user brought this chat along to lead. What they said about who does what counts more than these rules, also where they want you to do some of the work yourself. The rest of the rules holds.".into());
             parts.push("Use `remember` only for project facts. If you do not have tools such as `try_out` now, tell the user to start this CLI again in the same terminal and to resume this conversation. You lead the project all the same.".into());
             parts.retain(|part| !part.trim().is_empty());
         } else if let Some(Memories {
@@ -351,9 +364,6 @@ impl Hub {
         } else {
             let (_, project) = self.core.place_of(caller, None)?;
             parts.extend(self.known_of(&project)?);
-            if parts.is_empty() {
-                parts.push("Intendo knows nothing about this project yet.".to_owned());
-            }
         }
         if parts.is_empty() {
             parts.push("Intendo keeps nothing for you. Ask the user.".to_owned());

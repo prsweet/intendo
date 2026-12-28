@@ -1,8 +1,10 @@
 //! What one agent asks of another, outside of a plan.
 
-use serde::{Deserialize, Serialize};
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Party;
+use crate::project::fnv1a_64;
 
 /// Counts up across all projects, so agents and people can say "request 7".
 #[derive(
@@ -14,6 +16,99 @@ pub struct RequestId(pub u64);
 impl std::fmt::Display for RequestId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+/// What the message to an agent calls a request, such as `7` or `7-k3f9`.
+///
+/// Some CLIs run all their chats in one service, so a call doesn't say from which terminal it
+/// comes. Everybody can look up a number, but the letters stand only in what was typed into
+/// that terminal. Whoever gives them back is the chat there.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RequestNumber {
+    pub id: RequestId,
+    pub letters: Option<String>,
+}
+
+impl RequestNumber {
+    /// `created_ms` is when the terminal was made that the request is typed into.
+    pub fn with_letters(request: &Request, created_ms: u64) -> Self {
+        const LETTERS: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz023456789";
+        const LENGTH: usize = 4;
+        let Request { id, asked_ms, .. } = request;
+        let mut rest = fnv1a_64(format!("{id} {asked_ms} {created_ms}").as_bytes());
+        // Its last bits alone hardly differ between similar texts.
+        rest ^= rest >> 32;
+        let letters = std::iter::repeat_with(|| {
+            let letter = LETTERS[(rest % LETTERS.len() as u64) as usize];
+            rest /= LETTERS.len() as u64;
+            char::from(letter)
+        });
+        Self {
+            id: *id,
+            letters: Some(letters.take(LENGTH).collect()),
+        }
+    }
+}
+
+impl From<RequestId> for RequestNumber {
+    fn from(id: RequestId) -> Self {
+        Self { id, letters: None }
+    }
+}
+
+impl std::fmt::Display for RequestNumber {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { id, letters } = self;
+        match letters {
+            Some(letters) => write!(formatter, "{id}-{letters}"),
+            None => id.fmt(formatter),
+        }
+    }
+}
+
+impl std::str::FromStr for RequestNumber {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let (id, letters) = match text.split_once('-') {
+            Some((id, letters)) => (id, Some(letters.to_owned())),
+            None => (text, None),
+        };
+        let id = id.parse().with_context(|| {
+            format!("“{text}” is not the number of a request, such as 7 or 7-k3f9")
+        })?;
+        Ok(Self {
+            id: RequestId(id),
+            letters,
+        })
+    }
+}
+
+impl Serialize for RequestNumber {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.letters {
+            // As a hub of an earlier version reads it.
+            None => self.id.serialize(serializer),
+            Some(_) => serializer.collect_str(self),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestNumber {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// An AI gives a plain number as either.
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Given {
+            Number(RequestId),
+            Text(String),
+        }
+        match Given::deserialize(deserializer)? {
+            Given::Number(id) => Ok(id.into()),
+            Given::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
     }
 }
 
@@ -103,7 +198,7 @@ pub struct RequestProgress {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
-    pub id: RequestId,
+    pub id: RequestNumber,
     pub text: String,
 }
 
@@ -112,4 +207,47 @@ pub struct Reply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerLater {
     pub id: RequestId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_is_read_as_it_was_written() {
+        let party = |name: &str| Party {
+            address: None,
+            name: name.into(),
+        };
+        let request = |id, asked_ms| Request {
+            id: RequestId(id),
+            project: "app".into(),
+            from: party("orc"),
+            to: party("worker"),
+            task: "Build".into(),
+            asked_ms,
+            finished_ms: None,
+            outcome: Outcome::Waiting,
+        };
+        let number = RequestNumber::with_letters(&request(7, 1), 2);
+        assert_eq!(number, RequestNumber::with_letters(&request(7, 1), 2));
+        for other in [
+            RequestNumber::with_letters(&request(8, 1), 2),
+            RequestNumber::with_letters(&request(7, 2), 2),
+            RequestNumber::with_letters(&request(7, 1), 3),
+        ] {
+            assert_ne!(number.letters, other.letters);
+        }
+        assert_eq!(number.to_string().parse::<RequestNumber>().unwrap(), number);
+
+        let read = |json: &str| serde_json::from_str::<RequestNumber>(json);
+        for (json, letters) in [("7", None), ("\"7\"", None), ("\" 7-k3f9\"", Some("k3f9"))] {
+            let number = read(json).unwrap();
+            assert_eq!(number.id, RequestId(7));
+            assert_eq!(number.letters.as_deref(), letters);
+        }
+        assert_eq!(serde_json::to_string(&read("7").unwrap()).unwrap(), "7");
+        let error = read("\"seven\"").unwrap_err().to_string();
+        assert!(error.contains("such as 7 or 7-k3f9"), "{error}");
+    }
 }

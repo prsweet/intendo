@@ -47,6 +47,17 @@ impl SavedHub {
             unheard: BTreeMap::new(),
         }
     }
+
+    /// Earlier versions linked only chats that lead, and kept the time with those.
+    pub(super) fn date_links(&mut self) {
+        for (address, link) in &mut self.chats {
+            if link.created_ms == 0
+                && let Some(created_ms) = self.adopted.get(address)
+            {
+                link.created_ms = *created_ms;
+            }
+        }
+    }
 }
 
 impl Core {
@@ -243,20 +254,23 @@ impl Core {
             let end = ends.get(address.as_str()).copied();
             self.leave_seat(&address, end.unwrap_or(End::Finished));
         }
-        let managers = self.hub.managers.len() + self.hub.adopted.len();
+        let count = |hub: &SavedHub| hub.managers.len() + hub.adopted.len() + hub.chats.len();
+        let before = count(&self.hub);
         let terminals = &self.terminals;
-        self.hub.adopted.retain(|address, created| {
-            terminals
-                .get(address)
-                .is_some_and(|t| t.record.created_ms == *created)
-        });
+        let is_there = |address: &String, created_ms: u64| {
+            let terminal = terminals.get(address);
+            terminal.is_some_and(|terminal| terminal.record.created_ms == created_ms)
+        };
+        self.hub
+            .adopted
+            .retain(|address, created_ms| is_there(address, *created_ms));
         self.hub
             .chats
-            .retain(|address, _| self.hub.adopted.contains_key(address));
+            .retain(|address, link| is_there(address, link.created_ms));
         self.hub
             .managers
             .retain(|_, address| terminals.contains_key(address));
-        if self.hub.managers.len() + self.hub.adopted.len() != managers {
+        if count(&self.hub) != before {
             self.effects.push(Effect::SaveHub(self.hub.clone()));
         }
     }

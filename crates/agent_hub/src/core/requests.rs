@@ -2,10 +2,11 @@
 
 use std::collections::VecDeque;
 
-use agent_hub_client::{Ask, Outcome, Party, Request, RequestId, Seat};
+use agent_hub_client::{Ask, Chat, Outcome, Party, Request, RequestId, RequestNumber, Seat};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::chats::is_same_chat;
 use super::delivery::{BEGIN_LIMIT_MS, Message, STOPPED_GRACE_MS};
 use super::terminals::Activity;
 use super::{Caller, Core, Effect};
@@ -24,6 +25,14 @@ pub struct SavedRequest {
     pub reminded: bool,
     /// Whether the asker stopped waiting and is to be told when it is over.
     pub answer_later: bool,
+    /// Which chat of a service asked, while it is not known in which terminal that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Chat>,
+}
+
+struct Asker {
+    party: Party,
+    chat: Option<Chat>,
 }
 
 /// Who gets to see a request.
@@ -54,7 +63,13 @@ impl Core {
             bail!("the task is empty");
         }
         self.require_herdr()?;
-        let from = self.party_of(caller)?;
+        let from = Asker {
+            party: self.party_of(caller)?,
+            chat: match caller {
+                Caller::Assistant { chat, .. } => chat.clone(),
+                Caller::Agent(_) | Caller::Editor => None,
+            },
+        };
         let (directory, project) = self.place_of(caller, None)?;
 
         if let Some(address) = self.find_running(project.id(), &ask.agent) {
@@ -90,7 +105,7 @@ impl Core {
     fn ask_running(
         &mut self,
         project: &str,
-        from: Party,
+        from: Asker,
         address: &str,
         task: &str,
         now_ms: u64,
@@ -99,10 +114,10 @@ impl Core {
             bail!("{} just ended", address);
         };
         let to = target.party();
-        if to.is(&from) {
+        if to.is(&from.party) {
             bail!("an agent can't ask itself");
         }
-        if self.would_wait_for_itself(&from, &to) {
+        if self.would_wait_for_itself(&from.party, &to) {
             bail!(
                 "{} is waiting for you, directly or through another agent, so both would \
                      wait for ever. Answer it first",
@@ -119,30 +134,35 @@ impl Core {
     pub fn reply(
         &mut self,
         caller: &Caller,
-        id: RequestId,
+        number: impl Into<RequestNumber>,
         text: &str,
         now_ms: u64,
     ) -> Result<Request> {
-        let own_project = match caller {
-            Caller::Assistant { directory, .. } => Some(self.projects.of(directory)),
-            Caller::Agent(_) | Caller::Editor => None,
-        };
+        let number = number.into();
+        let id = number.id;
         let request = self
             .request(id)
             .with_context(|| format!("there is no request {id}"))?;
         let asked = request.to.address.as_deref();
         let was_asked = match caller {
-            Caller::Agent(address) => asked == Some(address),
-            // It can't say in which terminal it is shown, but only who was asked got the number.
-            Caller::Assistant { name, .. } => asked.is_some_and(|address| {
-                own_project.is_some_and(|project| project.id() == request.project)
-                    && !self.hub.chats.contains_key(address)
-                    && self.may_show(address, &request.project, name)
-            }),
+            // A chat of a service may have got it in another terminal, where it was before.
+            Caller::Agent(address) => {
+                let link = self.hub.chats.get(address);
+                asked == Some(address)
+                    || link.is_some_and(|link| self.shown_in(&link.cli, &number).is_some())
+            }
+            Caller::Assistant { name, .. } => self.shown_in(name, &number).is_some(),
             Caller::Editor => false,
         };
         if !was_asked {
-            bail!("request {id} was for {}, not for you", request.to.name);
+            let to = &request.to.name;
+            if matches!(caller, Caller::Assistant { .. }) {
+                bail!(
+                    "request {id} was for {to}. If that is you, give its number as it stands in \
+                     the message, with the letters behind it"
+                );
+            }
+            bail!("request {id} was for {to}, not for you");
         }
         match &request.outcome {
             Outcome::Waiting | Outcome::Working | Outcome::NoReply { .. } => {}
@@ -170,30 +190,20 @@ impl Core {
 
     /// A request, for whoever asked it.
     pub fn request_of(&self, caller: &Caller, id: RequestId) -> Result<Request> {
-        let request = self
-            .request(id)
-            .with_context(|| format!("there is no request {id}"))?;
-        if !request.from.is(&self.party_of(caller)?) && !self.was_a_chat_of(caller, request) {
-            bail!(
-                "request {id} was asked by {}, not by you",
-                request.from.name
-            );
-        }
-        Ok(request.clone())
-    }
-
-    /// Whether it asked before it was known in which terminal it is. All chats of a service
-    /// have the same name until then.
-    fn was_a_chat_of(&self, caller: &Caller, request: &Request) -> bool {
-        let Caller::Agent(address) = caller else {
-            return false;
+        let saved = self.requests.get(&id);
+        let saved = saved.with_context(|| format!("there is no request {id}"))?;
+        let from = &saved.request.from;
+        let is_own = match caller {
+            // Earlier versions did not write down which chat it was.
+            Caller::Assistant { chat, .. } => {
+                saved.chat.is_none() || is_same_chat(chat, &saved.chat)
+            }
+            Caller::Agent(_) | Caller::Editor => true,
         };
-        let link = self.hub.chats.get(address);
-        link.is_some_and(|link| {
-            request.from.address.is_none()
-                && link.cli == request.from.name
-                && link.project == request.project
-        })
+        if !is_own || !from.is(&self.party_of(caller)?) {
+            bail!("request {id} was asked by {}, not by you", from.name);
+        }
+        Ok(saved.request.clone())
     }
 
     /// A request, for whoever asked it, and once it is over also for whoever leads the
@@ -283,7 +293,7 @@ impl Core {
     fn add_request(
         &mut self,
         project: &str,
-        from: Party,
+        from: Asker,
         to: Party,
         task: &str,
         now_ms: u64,
@@ -292,7 +302,7 @@ impl Core {
         let request = Request {
             id: RequestId(self.last_request),
             project: project.to_owned(),
-            from,
+            from: from.party,
             to,
             task: task.to_owned(),
             asked_ms: now_ms,
@@ -305,6 +315,7 @@ impl Core {
             sent_ms: 0,
             reminded: false,
             answer_later: false,
+            chat: from.chat,
         };
         self.effects.push(Effect::Save(saved.clone()));
         self.requests.insert(request.id, saved);
@@ -504,21 +515,25 @@ impl Core {
             Message::First { text, .. } => text.clone(),
             Message::Task(id) => {
                 let request = self.request(*id)?;
+                let number = self.number_for(address, *id)?;
                 let how = match self.has_tools(address) {
                     true => "When done, answer with the `reply` tool of intendo.",
+                    // Its tools may be those of a service, of which nobody knows yet.
                     false => {
-                        "When done, end with the complete answer. It is read from your screen."
+                        "When done, answer with the `reply` tool of intendo. If you don't have \
+                         it, end with the complete answer, which is read from your screen then."
                     }
                 };
                 format!(
-                    "{}\n\n(Request {id} from {}. {how})",
+                    "{}\n\n(Request {number} from {}. {how})",
                     request.task, request.from.name
                 )
             }
             Message::Reminder(id) => {
                 let request = self.request(*id)?;
+                let number = self.number_for(address, *id)?;
                 format!(
-                    "(Request {id} from {} is still open: {}\nAnswer it with the `reply` tool of \
+                    "(Request {number} from {} is still open: {}\nAnswer it with the `reply` tool of \
                      intendo, also if you could not do it.)",
                     request.from.name,
                     util::truncate_and_trailoff(&request.task, 200)

@@ -45,9 +45,8 @@ impl Input for input::CheckRequest {
 
 impl Input for input::Reply {
     fn run(self, context: Context) -> Result<ToolOutput> {
-        let id = RequestId(self.id);
-        let text = self.text;
-        let Request { from, .. } = context.tools.hub.call(Reply { id, text })?;
+        let Self { id, text } = self;
+        let Request { from, id, .. } = context.tools.hub.call(Reply { id, text })?;
         Ok(format!("{} has your answer to request {id}.", from.name).into())
     }
 }
@@ -171,7 +170,7 @@ impl Tools {
         if !request.outcome.is_open() {
             return Ok(answer(&request));
         }
-        let how = match self.hub.has_terminal() {
+        let how = match request.from.address.is_some() {
             true => "The answer comes to you as a message, so go on with something else or stop."
                 .to_owned(),
             false => format!("Call check_request with id {id} to get the answer."),

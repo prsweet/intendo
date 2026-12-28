@@ -113,8 +113,7 @@ impl Core {
         let terminal = self.terminals.get(address);
         let party = terminal.context("this chat is gone")?.party();
         if let Some(link) = transfer.link {
-            self.hub.chats.retain(|_, old| old.chat != link.chat);
-            self.hub.chats.insert(address.to_owned(), link);
+            self.link(address, link);
         }
         self.hub
             .adopted
@@ -146,17 +145,24 @@ impl Core {
                 if self.adopted_manager(caller) && project == own {
                     return Ok(None);
                 }
-                (address.clone(), None)
+                // Only the user knows for certain which chat of a service they look at.
+                (address.clone(), self.hub.chats.get(address).cloned())
             }
             Caller::Assistant { name, chat, .. } => {
                 let chat = chat.clone();
-                let link = Link {
+                let mut link = Link {
                     chat: chat.context("Ask again with the current Intendo tools.")?,
                     project: own.id().into(),
                     cli: name.clone(),
+                    created_ms: 0,
                 };
                 match self.choose_chat(&link, choice) {
-                    Ok(address) => (address, Some(link)),
+                    Ok(address) => {
+                        let terminal = self.terminals.get(&address);
+                        let terminal = terminal.context("this chat is gone")?;
+                        link.created_ms = terminal.record.created_ms;
+                        (address, Some(link))
+                    }
                     Err(directions) => return Ok(Some(directions)),
                 }
             }

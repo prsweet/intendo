@@ -127,19 +127,20 @@ agent knows it too. A chat that is open already has to be opened again. The firs
 
 **An old chat as the project manager:** open a terminal in your project in Intendo, resume the chat there, and tell it: "Lead
 this project." It gets the rules, the plans and the project memory, and goes on with what it knows from your conversation. If
-another project manager is there, or Intendo can't be sure in which terminal the chat is (always with OpenCode), it asks you
-first. A chat that you brought along is never closed by Intendo, also when
-somebody else leads later. Intendo can't keep it from changing files as it does with its own project managers, it is only told
-not to.
+another project manager is there, or Intendo can't be sure in which terminal the chat is (always with OpenCode and Codex), it
+asks you first. A chat that you brought along is never closed by Intendo, also when somebody else leads later. It is told to
+plan the work and leave the writing to others. If you want it to do some of the work itself, tell it so: what you say about
+who does what counts more.
 
 **Your own team:** tell the chat that leads who does what, such as: "t5 is the bug fixer." From then on you can say "send it to
-the bug fixer", and that chat knows its part too. You can also rename it in the sidebar. `intendo-agents list` in any terminal shows who runs in which project, with
-these names.
+the bug fixer", and that chat knows its part too. A chat in OpenCode or Codex knows it once it has answered a first request.
+You can also rename it in the sidebar. `intendo-agents list` in any terminal shows who runs in which project, with these
+names.
 
 **A chat that you started somewhere else**, such as in your home folder, can lead or join too. Tell it which project you mean:
 "Lead the project in ~/code/shop." Or tell the one that leads: "Take t5 in as the designer." Intendo asks you first. From
 then on that chat has the history, the decisions and the requests of that project. The folder it runs in stays the same. Its
-CLI has to be connected to Intendo. A chat in OpenCode has to lead a project once before another project can take it in.
+CLI has to be connected to Intendo. A chat in OpenCode or Codex has to have answered a request, or led, before another project can take it in.
 
 ## Agents, teams and notes of your own
 
