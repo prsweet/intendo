@@ -107,7 +107,13 @@ and debug the code yourself.
 ## Editor mode
 
 Everything of Zed's editor: language servers, debugger, Git, terminal, search, Vim mode, extensions and
-remote projects. On top of that, for writing:
+remote projects. Around it, Intendo's own window:
+
+- **Open** on the left: the functions and types of the file you are in, then your pinned and unsaved files.
+  If you hide the row of tabs, all open files are there, each with its own outline.
+- **The title** says where you are: folder, file and the function the caret is in.
+
+And for writing:
 
 - **Markdown** that looks finished while you type, with tables, images, maths and diagrams.
 - **Export** to PDF, Word, HTML, LaTeX and EPUB, through Pandoc.

@@ -2712,11 +2712,13 @@ impl Pane {
         }
     }
 
-    fn pin_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    // INTENDO: Open can pin a background tab without activating it.
+    pub fn pin_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.change_tab_pin_state(ix, PinOperation::Pin, window, cx);
     }
 
-    fn unpin_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    // INTENDO: Unpinning a background tab must leave focus and history alone.
+    pub fn unpin_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.change_tab_pin_state(ix, PinOperation::Unpin, window, cx);
     }
 
@@ -2736,7 +2738,8 @@ impl Pane {
             };
 
             let id = self.item_for_index(ix)?.item_id();
-            let should_activate = ix == self.active_item_index;
+            // INTENDO: The active tab of another split can be unpinned from Open.
+            let should_activate = ix == self.active_item_index && self.has_focus(window, cx);
 
             if matches!(operation, PinOperation::Pin) {
                 self.unpreview_item_if_preview(id);
@@ -4261,6 +4264,12 @@ impl Pane {
                 .detach();
             })
             .log_err();
+    }
+
+    // INTENDO: Tests check that the pane and the title never both show arrows.
+    #[cfg(feature = "test-support")]
+    pub fn shows_nav_history_buttons(&self) -> bool {
+        self.display_nav_history_buttons.unwrap_or_default()
     }
 
     pub fn display_nav_history_buttons(&mut self, display: Option<bool>) {

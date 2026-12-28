@@ -16,7 +16,7 @@ use gpui::{
     App, Context, Entity, Focusable as _, Render, Subscription, WeakEntity, Window, actions,
 };
 use ui::{Tooltip, prelude::*};
-use workspace::{MultiWorkspace, Workspace, dock::Dock};
+use workspace::{MultiWorkspace, MultiWorkspaceEvent, Workspace, dock::Dock};
 
 actions!(
     modes,
@@ -29,6 +29,10 @@ actions!(
         ToggleMode,
     ]
 );
+
+/// The application can supply a middle view without the title bar depending on the editor layout.
+pub struct TitleBarCenter(pub fn(&Workspace, &App) -> Option<gpui::AnyView>);
+impl gpui::Global for TitleBarCenter {}
 
 /// `AgentPanel::persistent_name()`. Matched by name because depending on
 /// `agent_ui` from the title bar would pull most of the app in below it.
@@ -44,21 +48,20 @@ impl Mode {
     /// The mode the workspace is in, or `None` when it has no agent panel
     /// (AI is disabled, or the panel has not loaded yet).
     pub fn current(workspace: &Workspace, cx: &App) -> Option<Self> {
-        let (dock, panel_index) = agent_dock(workspace, AGENT_PANEL_NAME, cx)?;
-        Some(Self::of_dock(dock.read(cx), panel_index))
-    }
-
-    fn of_dock(dock: &Dock, panel_index: usize) -> Self {
-        if dock.is_open() && dock.active_panel_index() == Some(panel_index) {
-            Self::Ai
-        } else {
-            Self::Editor
-        }
+        let (dock, panel_index) = agent_dock(workspace, cx)?;
+        let dock = dock.read(cx);
+        Some(
+            if dock.is_open() && dock.active_panel_index() == Some(panel_index) {
+                Self::Ai
+            } else {
+                Self::Editor
+            },
+        )
     }
 }
 
 pub fn init(cx: &mut App) {
-    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &UseAiMode, window, cx| {
             set_mode(workspace, Mode::Ai, window, cx);
         });
@@ -73,6 +76,11 @@ pub fn init(cx: &mut App) {
             };
             set_mode(workspace, mode, window, cx);
         });
+        if let Some(window) = window {
+            let effects = cx.new(|cx| ModeEffects::new(workspace, window, cx));
+            // The title bar may be hidden or rebuilt while the workspace stays open.
+            cx.on_release(move |_, _| drop(effects)).detach();
+        }
     })
     .detach();
 }
@@ -83,26 +91,7 @@ pub fn set_mode(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    set_mode_for_panel(workspace, AGENT_PANEL_NAME, mode, window, cx);
-}
-
-fn agent_dock(workspace: &Workspace, panel_name: &str, cx: &App) -> Option<(Entity<Dock>, usize)> {
-    workspace.all_docks().into_iter().find_map(|dock| {
-        let index = dock
-            .read(cx)
-            .panel_index_for_persistent_name(panel_name, cx)?;
-        Some((dock.clone(), index))
-    })
-}
-
-fn set_mode_for_panel(
-    workspace: &mut Workspace,
-    panel_name: &str,
-    mode: Mode,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let Some((agent_dock, panel_index)) = agent_dock(workspace, panel_name, cx) else {
+    let Some((agent_dock, panel_index)) = agent_dock(workspace, cx) else {
         return;
     };
 
@@ -151,26 +140,24 @@ fn set_mode_for_panel(
     cx.notify();
 }
 
-/// The title bar's AI / Editor control.
-pub struct ModeSwitcher {
+fn agent_dock(workspace: &Workspace, cx: &App) -> Option<(Entity<Dock>, usize)> {
+    workspace.all_docks().into_iter().find_map(|dock| {
+        let index = dock
+            .read(cx)
+            .panel_index_for_persistent_name(AGENT_PANEL_NAME, cx)?;
+        Some((dock.clone(), index))
+    })
+}
+
+struct ModeEffects {
     workspace: WeakEntity<Workspace>,
-    panel_name: &'static str,
-    mode: Option<Mode>,
+    previous: Option<Mode>,
     opened_agent_list: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-impl ModeSwitcher {
-    pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::for_panel(workspace, AGENT_PANEL_NAME, window, cx)
-    }
-
-    fn for_panel(
-        workspace: &Workspace,
-        panel_name: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl ModeEffects {
+    fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = workspace
             .all_docks()
             .into_iter()
@@ -182,7 +169,7 @@ impl ModeSwitcher {
                 window,
                 |this, _, event: &workspace::Event, window, cx| {
                     if let workspace::Event::ItemAdded { item } = event
-                        && this.mode == Some(Mode::Editor)
+                        && this.previous == Some(Mode::Editor)
                         && let Some(editor) = item.act_as::<Editor>(cx)
                     {
                         show_edit_predictions(&editor, Some(false), window, cx);
@@ -190,12 +177,25 @@ impl ModeSwitcher {
                 },
             ));
         }
+        if let Some(root) = window.root::<MultiWorkspace>().flatten() {
+            subscriptions.push(
+                cx.subscribe_in(&root, window, |this, root, event, window, cx| {
+                    if let MultiWorkspaceEvent::ActiveWorkspaceChanged { .. } = event {
+                        // Let the outgoing workspace release the shared sidebar first.
+                        if root.read(cx).workspace().entity_id() == this.workspace.entity_id() {
+                            cx.defer_in(window, Self::show_agent_list);
+                        } else if this.opened_agent_list {
+                            this.show_agent_list(window, cx);
+                        }
+                    }
+                }),
+            );
+        }
         // The workspace is still being updated here, so its docks are read later.
-        cx.defer_in(window, |this, window, cx| this.refresh(window, cx));
+        cx.defer_in(window, Self::refresh);
         Self {
             workspace: workspace.weak_handle(),
-            panel_name,
-            mode: None,
+            previous: None,
             opened_agent_list: false,
             _subscriptions: subscriptions,
         }
@@ -205,25 +205,18 @@ impl ModeSwitcher {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let mode = agent_dock(workspace.read(cx), self.panel_name, cx)
-            .map(|(dock, index)| Mode::of_dock(dock.read(cx), index));
+        let mode = Mode::current(workspace.read(cx), cx);
         if mode == Some(Mode::Ai) {
             self.fill_window(&workspace, window, cx);
         }
-        if mode == self.mode {
+        if mode == self.previous {
             return;
         }
-        let was_editor = self.mode == Some(Mode::Editor);
+        let was_editor = self.previous == Some(Mode::Editor);
         let is_editor = mode == Some(Mode::Editor);
-        self.mode = mode;
-        if mode.is_some() {
-            let mut opened = self.opened_agent_list;
-            // The window's root may be what is being updated right now.
-            cx.defer_in(window, move |this, window, cx| {
-                show_agent_list(!is_editor, &mut opened, window, cx);
-                this.opened_agent_list = opened;
-            });
-        }
+        self.previous = mode;
+        // The window's root may be what is being updated right now.
+        cx.defer_in(window, Self::show_agent_list);
         if was_editor != is_editor {
             let editors = workspace
                 .read(cx)
@@ -236,24 +229,57 @@ impl ModeSwitcher {
                 show_edit_predictions(&editor, show, window, cx);
             }
         }
-        cx.notify();
     }
-}
 
-/// The list of agents belongs to AI mode, so it opens with it. It is only closed
-/// again if AI mode was what opened it.
-fn show_agent_list(show: bool, opened_by_mode: &mut bool, window: &mut Window, cx: &mut App) {
-    let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() else {
-        return;
-    };
-    multi_workspace.update(cx, |multi_workspace, cx| {
-        if show && !multi_workspace.sidebar_open() {
-            multi_workspace.open_sidebar(cx);
-            *opened_by_mode = true;
-        } else if !show && std::mem::take(opened_by_mode) && multi_workspace.sidebar_open() {
-            multi_workspace.close_sidebar(window, cx);
+    fn show_agent_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = window.root::<MultiWorkspace>().flatten() else {
+            return;
+        };
+        root.update(cx, |multi, cx| {
+            if self.previous == Some(Mode::Ai)
+                && multi.workspace().entity_id() == self.workspace.entity_id()
+            {
+                if !multi.sidebar_open() {
+                    multi.open_sidebar(cx);
+                    self.opened_agent_list = true;
+                }
+            } else if std::mem::take(&mut self.opened_agent_list) && multi.sidebar_open() {
+                multi.close_sidebar(window, cx);
+            }
+        });
+    }
+
+    /// Zooms and focuses an agent panel that was opened some other way: by its
+    /// own shortcut, by a notification, or by restoring the session. On launch
+    /// focus is on its way to the restored file, and focusing the editor closes
+    /// a zoomed panel.
+    fn fill_window(
+        &self,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((dock, _)) = agent_dock(workspace.read(cx), cx) else {
+            return;
+        };
+        let Some(panel) = dock.read(cx).active_panel().cloned() else {
+            return;
+        };
+        let was_zoomed = panel.is_zoomed(window, cx);
+        if !was_zoomed {
+            panel.set_zoomed(true, window, cx);
         }
-    });
+        if (!was_zoomed || self.previous != Some(Mode::Ai))
+            && window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .is_none_or(|root| root.read(cx).workspace() == workspace)
+            && !panel.panel_focus_handle(cx).contains_focused(window, cx)
+        {
+            let focus_handle = panel.activation_focus_handle(cx);
+            window.focus(&focus_handle, cx);
+        }
+    }
 }
 
 fn show_edit_predictions(
@@ -267,38 +293,26 @@ fn show_edit_predictions(
     });
 }
 
+/// The title bar's AI / Editor control.
+pub struct ModeSwitcher {
+    workspace: WeakEntity<Workspace>,
+}
+
 impl ModeSwitcher {
-    /// Zooms and focuses an agent panel that was opened some other way: by its
-    /// own shortcut, by a notification, or by restoring the session. On launch
-    /// focus is on its way to the restored file, and focusing the editor closes
-    /// a zoomed panel.
-    fn fill_window(
-        &self,
-        workspace: &Entity<Workspace>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(panel) = agent_dock(workspace.read(cx), self.panel_name, cx)
-            .and_then(|(dock, _)| dock.read(cx).active_panel().cloned())
-        else {
-            return;
-        };
-        let was_zoomed = panel.is_zoomed(window, cx);
-        if !was_zoomed {
-            panel.set_zoomed(true, window, cx);
-        }
-        if (!was_zoomed || self.mode != Some(Mode::Ai))
-            && !panel.panel_focus_handle(cx).contains_focused(window, cx)
-        {
-            let focus_handle = panel.activation_focus_handle(cx);
-            window.focus(&focus_handle, cx);
+    pub fn new(workspace: &Workspace, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        Self {
+            workspace: workspace.weak_handle(),
         }
     }
 }
 
 impl Render for ModeSwitcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(mode) = self.mode else {
+        let Some(mode) = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| Mode::current(workspace.read(cx), cx))
+        else {
             return div().into_any_element();
         };
         let button = |label: &'static str, target: Mode, action: Box<dyn gpui::Action>| {
@@ -327,13 +341,7 @@ impl Render for ModeSwitcher {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(workspace) = this.workspace.upgrade() {
                                 workspace.update(cx, |workspace, cx| {
-                                    set_mode_for_panel(
-                                        workspace,
-                                        this.panel_name,
-                                        target,
-                                        window,
-                                        cx,
-                                    );
+                                    set_mode(workspace, target, window, cx);
                                 });
                             }
                         })),

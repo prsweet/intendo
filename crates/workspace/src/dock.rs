@@ -273,6 +273,9 @@ impl From<&dyn PanelHandle> for AnyView {
 /// A container with a fixed [`DockPosition`] adjacent to a certain widown edge.
 /// Can contain multiple panels and show/hide itself with all contents.
 pub struct Dock {
+    // INTENDO: The selector belongs to the dock, and saved choices beat late startup defaults.
+    pub header: Option<AnyView>,
+    pub was_restored: bool,
     position: DockPosition,
     panel_entries: Vec<PanelEntry>,
     workspace: WeakEntity<Workspace>,
@@ -439,6 +442,9 @@ impl Dock {
                 }
             });
             Self {
+                // INTENDO: Other docks need no header.
+                header: None,
+                was_restored: false,
                 position,
                 workspace: workspace.downgrade(),
                 panel_entries: Default::default(),
@@ -524,6 +530,11 @@ impl Dock {
         self.panel_entries
             .iter()
             .position(|entry| entry.panel.persistent_name() == ui_name)
+    }
+
+    // INTENDO: The selector reuses a panel's own count and enablement.
+    pub fn panel_at(&self, index: usize) -> Option<&dyn PanelHandle> {
+        Some(self.panel_entries.get(index)?.panel.as_ref())
     }
 
     pub fn panel_index_for_proto_id(&self, panel_id: PanelId) -> Option<usize> {
@@ -806,7 +817,10 @@ impl Dock {
 
         self.replay_pending_serialized_state(window, cx);
 
-        if panel.read(cx).starts_open(window, cx) {
+        // INTENDO: A late panel must not reopen a saved closed dock.
+        if (!self.was_restored || matches!(self.restoration, DockRestoreState::Finished))
+            && panel.read(cx).starts_open(window, cx)
+        {
             self.activate_panel_internal(index, window, cx);
             self.set_open_internal(true, window, cx);
         }
@@ -821,6 +835,8 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // INTENDO: Pending state can be consumed before the last panel loads.
+        self.was_restored = true;
         match &mut self.restoration {
             DockRestoreState::Restoring { pending } => {
                 *pending = Some(serialized);
@@ -1349,11 +1365,15 @@ impl Render for Dock {
                             Axis::Horizontal => this.w_full().h_full(),
                             Axis::Vertical => this.h_full().w_full(),
                         })
+                        // INTENDO: Leave the panel the height below the shared selector.
+                        .when_some(self.header.clone(), |body, header| {
+                            body.v_flex().child(header)
+                        })
                         .child(
                             entry
                                 .panel
                                 .to_any()
-                                .cached(StyleRefinement::default().v_flex().size_full()),
+                                .cached(StyleRefinement::default().v_flex().size_full().min_h_0()),
                         ),
                 )
                 .when(self.resizable(cx), |this| {

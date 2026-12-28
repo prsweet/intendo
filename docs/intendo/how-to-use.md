@@ -227,6 +227,18 @@ An agent reads its files when it starts, so a change counts from its next start.
 
 **The folders on another disk:** `worktrees = "/another/place"` in `~/.intendo/config.toml`.
 
+## Editing
+
+Editor mode has three views on the left. **Open** shows the functions and types of the file you are in:
+click one to go there. Below are the files that you pinned or haven't saved, and **All open files** opens
+a list you can filter. **Project** is the folder, **Changes** is Git. If the column is closed, menu
+**View** → **Open Files** brings it back.
+
+Don't need the row of tabs? Set `"tab_bar": { "show": false }`, and **Open** lists every open file.
+
+Click the function's name in the title to find another one in this file. The arrows take you back to
+where you were. If you split the editor, the title belongs to the half that you are typing in.
+
 ## Writing
 
 Open a Markdown file in Editor mode and write. The **Document** menu has headings, citations, the note

@@ -220,6 +220,9 @@ smol.workspace = true
 snippet_provider.workspace = true
 snippets_ui.workspace = true
 intendo_disk_changes.workspace = true
+# INTENDO: begin. Install the open files column at startup.
+intendo_editor_mode.workspace = true
+# INTENDO: end
 intendo_migration.workspace = true
 agent_review.workspace = true
 intendo_modes.workspace = true

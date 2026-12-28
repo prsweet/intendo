@@ -87,7 +87,9 @@ impl QuickActionBar {
                     !markdown_live_preview::is_live_preview_enabled(editor.read(cx), cx);
                 let editor = editor.clone();
                 Some(
+                    // INTENDO: Both preview controls need tab stops inside the title menu.
                     IconButton::new("toggle-markdown-source-mode", IconName::Code)
+                        .tab_index(0_isize)
                         .icon_size(IconSize::Small)
                         .style(ButtonStyle::Subtle)
                         .toggle_state(source_mode)
@@ -115,6 +117,7 @@ impl QuickActionBar {
         };
 
         let button = IconButton::new(button_id, IconName::Eye)
+            .tab_index(0_isize)
             .icon_size(IconSize::Small)
             .style(ButtonStyle::Subtle)
             .tooltip(move |_window, cx| {

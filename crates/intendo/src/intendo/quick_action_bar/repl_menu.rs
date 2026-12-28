@@ -1,6 +1,6 @@
 use gpui::ElementId;
 use gpui::TaskExt;
-use gpui::{AnyElement, Entity};
+use gpui::{AnyElement, Entity, Focusable as _};
 use picker::Picker;
 use repl::{
     ExecutionState, JupyterSettings, Kernel, KernelSpecification, KernelStatus, Session,
@@ -85,6 +85,8 @@ impl QuickActionBar {
 
         let element_id = |suffix| ElementId::Name(format!("{}-{}", id, suffix).into());
 
+        // INTENDO: The action belongs to this editor even when the title has keyboard focus.
+        let focus = editor.focus_handle(cx);
         let editor = editor.downgrade();
         let dropdown_menu = PopoverMenu::new(element_id("menu"))
             .menu(move |window, cx| {
@@ -214,6 +216,8 @@ impl QuickActionBar {
             })
             .trigger_with_tooltip(
                 ButtonLike::new_rounded_right(element_id("dropdown"))
+                    // INTENDO: Tab stops for the title menu, here and below.
+                    .tab_index(0_isize)
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(IconSize::XSmall)
@@ -225,6 +229,7 @@ impl QuickActionBar {
             );
 
         let button = ButtonLike::new_rounded_left("toggle_repl_icon")
+            .tab_index(0_isize)
             .child(if menu_state.icon_is_animating {
                 Icon::new(menu_state.icon)
                     .color(menu_state.icon_color)
@@ -241,7 +246,7 @@ impl QuickActionBar {
             .size(ButtonSize::Compact)
             .style(ButtonStyle::Subtle)
             .tooltip(Tooltip::text(menu_state.tooltip))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(repl::Run {}), cx))
+            .on_click(move |_, window, cx| focus.dispatch_action(&repl::Run {}, window, cx))
             .into_any_element();
 
         Some(
@@ -259,18 +264,20 @@ impl QuickActionBar {
     ) -> Option<AnyElement> {
         let tooltip: SharedString =
             SharedString::from(format!("Start REPL for {}", kernel_specification.name()));
+        let focus = self.active_editor()?.focus_handle(cx);
 
         Some(
             h_flex()
                 .child(self.render_kernel_selector(cx))
                 .child(
                     IconButton::new("toggle_repl_icon", IconName::ReplNeutral)
+                        .tab_index(0_isize)
                         .size(ButtonSize::Compact)
                         .icon_color(Color::Muted)
                         .style(ButtonStyle::Subtle)
                         .tooltip(Tooltip::text(tooltip))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(repl::Run {}), cx)
+                        .on_click(move |_, window, cx| {
+                            focus.dispatch_action(&repl::Run {}, window, cx)
                         }),
                 )
                 .into_any_element(),
@@ -337,6 +344,7 @@ impl QuickActionBar {
             },
             worktree_id,
             ButtonLike::new("kernel-selector")
+                .tab_index(0_isize)
                 .style(ButtonStyle::Subtle)
                 .size(ButtonSize::Compact)
                 .child(
@@ -395,6 +403,7 @@ impl QuickActionBar {
                 .child(self.render_kernel_selector(cx))
                 .child(
                     IconButton::new("toggle_repl_icon", IconName::ReplNeutral)
+                        .tab_index(0_isize)
                         .style(ButtonStyle::Subtle)
                         .shape(ui::IconButtonShape::Square)
                         .icon_size(ui::IconSize::Small)

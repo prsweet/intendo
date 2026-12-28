@@ -8446,6 +8446,7 @@ dependencies = [
  "intendo_actions",
  "intendo_credentials_provider",
  "intendo_disk_changes",
+ "intendo_editor_mode",
  "intendo_env_vars",
  "intendo_migration",
  "intendo_modes",
@@ -8598,6 +8599,30 @@ dependencies = [
  "theme",
  "theme_settings",
  "util",
+ "workspace",
+]
+
+[[package]]
+name = "intendo_editor_mode"
+version = "0.1.0"
+dependencies = [
+ "clock",
+ "editor",
+ "file_icons",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "grammars",
+ "image_viewer",
+ "intendo_actions",
+ "intendo_modes",
+ "language",
+ "lsp",
+ "menu",
+ "outline",
+ "project",
+ "settings",
+ "ui",
  "workspace",
 ]
 

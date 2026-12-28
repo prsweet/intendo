@@ -14,8 +14,8 @@ cd "$(dirname "$0")/.."
 agents=(agent_files agent_hub agent_hub_client agent_launch agent_tools agent_worktrees)
 app=(
     agent_changes agent_connect agent_grid agent_hub_store agent_picker agent_review agent_ui citations hc_client
-    hc_terminal intendo_actions intendo_credentials_provider intendo_disk_changes intendo_env_vars
-    intendo_migration intendo_modes intendo_recent_files intendo_recovery intendo_sync
+    hc_terminal intendo_actions intendo_credentials_provider intendo_disk_changes intendo_editor_mode
+    intendo_env_vars intendo_migration intendo_modes intendo_recent_files intendo_recovery intendo_sync
     intendo_update json_canvas markdown_export markdown_live_preview markdown_writing math_render
     note_graph pdf_viewer plan_view sidebar typeset_preview
 )

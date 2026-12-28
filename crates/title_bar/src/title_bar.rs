@@ -372,7 +372,22 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-        children.push(self.render_collaborator_list(window, cx).into_any_element());
+        // INTENDO: Share the flexible middle with the workspace's optional view.
+        let collaborators = self.render_collaborator_list(window, cx).into_any_element();
+        let center = self.workspace.upgrade().and_then(|workspace| {
+            (cx.try_global::<intendo_modes::TitleBarCenter>()?.0)(workspace.read(cx), cx)
+        });
+        children.push(if let Some(center) = center {
+            h_flex()
+                .flex_1()
+                .h_full()
+                .min_w(px(156.))
+                .child(div().flex_none().max_w(relative(0.25)).child(collaborators))
+                .child(center.cached(gpui::StyleRefinement::default().flex_1().h_full().min_w_0()))
+                .into_any_element()
+        } else {
+            collaborators
+        });
 
         // INTENDO: onboarding/announcement banners are not shown in the title bar.
 

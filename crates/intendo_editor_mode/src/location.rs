@@ -1,0 +1,401 @@
+use std::{any::TypeId, collections::HashMap};
+
+use editor::EditorSettings;
+use gpui::{
+    AnyView, AnyWeakView, Entity, EntityId, Focusable, Global, Subscription, WeakEntity,
+    WeakFocusHandle,
+};
+use intendo_modes::{Mode, TitleBarCenter};
+use settings::{Settings, SettingsStore};
+use ui::prelude::*;
+use workspace::{
+    Event, MultiWorkspaceEvent, Pane, TabBarSettings, Toolbar, ToolbarItemView, Workspace,
+    item::ItemHandle,
+};
+
+use crate::{
+    open_files::OpenFiles,
+    symbols::{Outline, OutlineChanged, Symbols},
+};
+
+mod controls;
+
+struct TitleItems {
+    host: TypeId,
+    breadcrumbs: fn(&Toolbar) -> Option<EntityId>,
+    actions: fn(&Toolbar) -> Option<AnyView>,
+}
+
+impl Global for TitleItems {}
+
+/// Only the application knows both the title type and the pane's quick actions.
+pub fn register_title<Title: Render, Path: ToolbarItemView, Actions: ToolbarItemView>(
+    cx: &mut App,
+) {
+    cx.set_global(TitleItems {
+        host: TypeId::of::<Title>(),
+        breadcrumbs: |toolbar| toolbar.item_of_type::<Path>().map(|item| item.entity_id()),
+        actions: |toolbar| toolbar.item_of_type::<Actions>().map(AnyView::from),
+    });
+    cx.set_global(TitleBarCenter(|workspace, cx| {
+        let panel = workspace.panel::<OpenFiles>(cx)?;
+        let location = &panel.read(cx).location;
+        location.read(cx).active.as_ref()?;
+        Some(location.clone().into())
+    }));
+}
+
+pub(crate) struct Location {
+    workspace: WeakEntity<Workspace>,
+    shared: HashMap<EntityId, WeakEntity<Symbols>>,
+    active: Option<Active>,
+    space: Space,
+    #[cfg(test)]
+    pub(crate) draws: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Space {
+    File,
+    Arrows,
+    Folder,
+    Symbol,
+}
+
+impl Space {
+    fn for_width(width: Pixels) -> Self {
+        if width >= px(480.) {
+            Self::Symbol
+        } else if width >= px(360.) {
+            Self::Folder
+        } else if width >= px(240.) {
+            Self::Arrows
+        } else {
+            Self::File
+        }
+    }
+}
+
+struct Active {
+    pane: WeakEntity<Pane>,
+    item: Option<EntityId>,
+    focus: WeakFocusHandle,
+    name: SharedString,
+    folder: Option<SharedString>,
+    symbol: Option<SharedString>,
+    actions: Option<AnyWeakView>,
+    history: Option<History>,
+    symbols: Option<Entity<Symbols>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(PartialEq)]
+struct History {
+    back: bool,
+    forward: bool,
+}
+
+impl History {
+    fn of(pane: &Pane) -> Self {
+        Self {
+            back: pane.can_navigate_backward(),
+            forward: pane.can_navigate_forward(),
+        }
+    }
+}
+
+impl Location {
+    pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let handle = workspace.weak_handle();
+        let mut title = workspace.titlebar_item().map(|item| item.entity_id());
+        if let Some(workspace) = handle.upgrade() {
+            cx.observe_in(&workspace, window, move |this, workspace, window, cx| {
+                let next = workspace
+                    .read(cx)
+                    .titlebar_item()
+                    .map(|item| item.entity_id());
+                if next != title {
+                    title = next;
+                    this.refresh(window, cx);
+                }
+            })
+            .detach();
+            cx.subscribe_in(
+                &workspace,
+                window,
+                |this, workspace, event: &Event, window, cx| {
+                    if matches!(
+                        event,
+                        Event::ActiveItemChanged | Event::PaneRemoved | Event::PaneAdded(_)
+                    ) {
+                        let pane = workspace.read(cx).active_pane().clone();
+                        this.update_name(&pane, window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
+        for dock in workspace.all_docks() {
+            cx.observe_in(dock, window, Self::dock_changed).detach();
+        }
+        if let Some(root) = workspace.multi_workspace().and_then(WeakEntity::upgrade) {
+            cx.subscribe_in(
+                &root,
+                window,
+                |this, _, event: &MultiWorkspaceEvent, window, cx| {
+                    if matches!(event, MultiWorkspaceEvent::ActiveWorkspaceChanged { .. }) {
+                        this.refresh(window, cx);
+                    }
+                },
+            )
+            .detach();
+        }
+        cx.observe_global_in::<SettingsStore>(window, Self::refresh)
+            .detach();
+        cx.defer_in(window, Self::refresh);
+        Self {
+            workspace: handle,
+            shared: HashMap::new(),
+            active: None,
+            space: Space::File,
+            #[cfg(test)]
+            draws: 0,
+        }
+    }
+
+    // Neither consumer owns a cache. The last visible reference cancels the task.
+    pub(crate) fn symbols_for(
+        &mut self,
+        item: &dyn ItemHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Symbols>> {
+        if let Some(symbols) = self
+            .shared
+            .get(&item.item_id())
+            .and_then(WeakEntity::upgrade)
+        {
+            return Some(symbols);
+        }
+        self.shared.retain(|_, weak| weak.is_upgradable());
+        let symbols = Symbols::of(item, window, cx)?;
+        self.shared.insert(item.item_id(), symbols.downgrade());
+        Some(symbols)
+    }
+
+    fn dock_changed(
+        &mut self,
+        _: Entity<workspace::dock::Dock>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(workspace) = self.workspace.upgrade()
+            && self.active.is_some() != self.mounted(workspace.read(cx), cx)
+        {
+            self.refresh(window, cx);
+        }
+    }
+
+    fn mounted(&self, workspace: &Workspace, cx: &App) -> bool {
+        cx.try_global::<TitleItems>().is_some_and(|items| {
+            workspace
+                .titlebar_item()
+                .is_some_and(|title| title.entity_type() == items.host)
+        }) && Mode::current(workspace, cx) != Some(Mode::Ai)
+            && workspace.multi_workspace().is_none_or(|root| {
+                root.upgrade()
+                    .is_some_and(|root| root.read(cx).workspace() == &self.workspace)
+            })
+    }
+
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let workspace = workspace.read(cx);
+        let pane = self
+            .mounted(workspace, cx)
+            .then(|| workspace.active_pane().clone());
+        let title = workspace.titlebar_item();
+        let previous = self.active.take();
+        if let Some(old) = previous.as_ref()
+            && let Some(old_pane) = old.pane.upgrade()
+            && Some(&old_pane) != pane.as_ref()
+        {
+            Self::place_controls(&old_pane, Vec::new(), None, old.history.as_ref(), cx);
+        }
+        if let Some(pane) = pane {
+            let old_arrows = previous
+                .as_ref()
+                .filter(|old| old.pane == pane)
+                .and_then(|old| old.history.as_ref());
+            self.active = Some(self.bind(pane, old_arrows, window, cx));
+        }
+        if previous.is_some() != self.active.is_some()
+            && let Some(title) = title
+        {
+            App::notify(cx, title.entity_id());
+        }
+        if previous.is_some() || self.active.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn bind(
+        &mut self,
+        pane: Entity<Pane>,
+        old_arrows: Option<&History>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Active {
+        let toolbar = pane.read(cx).toolbar().clone();
+        let item = pane.read(cx).active_item();
+        let history = (item.is_some()
+            && self.space >= Space::Arrows
+            && TabBarSettings::get_global(cx).show_nav_history_buttons)
+            .then(|| History::of(pane.read(cx)));
+        let mut subscriptions = Vec::new();
+        if history.is_some() {
+            subscriptions.push(cx.observe(&toolbar, |this, _, cx| this.history_changed(cx)));
+        }
+        let mut active = Active {
+            pane: pane.downgrade(),
+            focus: item
+                .as_ref()
+                .map_or_else(|| pane.focus_handle(cx), |item| item.item_focus_handle(cx))
+                .downgrade(),
+            item: item.as_ref().map(|item| item.item_id()),
+            name: item
+                .as_ref()
+                .map_or_else(|| "Find a file".into(), |item| item.tab_content_text(0, cx)),
+            folder: None,
+            symbol: None,
+            actions: None,
+            history,
+            symbols: None,
+            _subscriptions: Vec::new(),
+        };
+        let mut moved = Vec::new();
+        if let Some(item) = item.as_deref()
+            && ordinary_file(item, cx)
+        {
+            let items = cx.global::<TitleItems>();
+            let settings = &EditorSettings::get_global(cx).toolbar;
+            if let Some(id) = (items.breadcrumbs)(toolbar.read(cx)) {
+                moved.push(id);
+            }
+            if settings.quick_actions
+                && let Some(view) = (items.actions)(toolbar.read(cx))
+            {
+                moved.push(view.entity_id());
+                active.actions = Some(view.downgrade());
+            }
+            if settings.breadcrumbs {
+                active.folder = folder(item, self.space, cx);
+                if self.space >= Space::Symbol
+                    && let Some(symbols) = self.symbols_for(item, window, cx)
+                {
+                    active.symbol = current(&symbols, cx);
+                    subscriptions.push(cx.subscribe(
+                        &symbols,
+                        |this, symbols, _: &OutlineChanged, cx| {
+                            if let Some(active) = &mut this.active
+                                && active.symbols.as_ref() == Some(&symbols)
+                            {
+                                let symbol = current(&symbols, cx);
+                                if active.symbol != symbol {
+                                    active.symbol = symbol;
+                                    cx.notify();
+                                }
+                            }
+                        },
+                    ));
+                    active.symbols = Some(symbols);
+                }
+            }
+        }
+        Self::place_controls(&pane, moved, active.history.as_ref(), old_arrows, cx);
+        active._subscriptions = subscriptions;
+        active
+    }
+
+    fn place_controls(
+        pane: &Entity<Pane>,
+        moved: Vec<EntityId>,
+        history: Option<&History>,
+        old_arrows: Option<&History>,
+        cx: &mut App,
+    ) {
+        let toolbar = pane.read(cx).toolbar().clone();
+        toolbar.update(cx, |toolbar, cx| toolbar.set_items_in_title(moved, cx));
+        if old_arrows.is_some() != history.is_some() {
+            pane.update(cx, |pane, cx| {
+                pane.display_nav_history_buttons(
+                    history
+                        .is_none()
+                        .then(|| TabBarSettings::get_global(cx).show_nav_history_buttons),
+                );
+                cx.notify();
+            });
+        }
+    }
+
+    fn update_name(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = &self.active else { return };
+        let item = pane.read(cx).active_item();
+        if pane != &active.pane
+            || active.item != item.as_ref().map(|item| item.item_id())
+            || item.as_ref().is_some_and(|item| {
+                active.name != item.tab_content_text(0, cx)
+                    || EditorSettings::get_global(cx).toolbar.breadcrumbs
+                        && ordinary_file(item.as_ref(), cx)
+                        && active.folder != folder(item.as_ref(), self.space, cx)
+            })
+        {
+            self.refresh(window, cx);
+        }
+    }
+
+    fn history_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &mut self.active
+            && let Some(pane) = active.pane.upgrade()
+            && let Some(history) = &mut active.history
+        {
+            let next = History::of(pane.read(cx));
+            if *history != next {
+                *history = next;
+                cx.notify();
+            }
+        }
+    }
+}
+
+fn ordinary_file(item: &dyn ItemHandle, cx: &App) -> bool {
+    item.show_toolbar(cx) && Symbols::source(item, cx).is_some()
+}
+
+fn folder(item: &dyn ItemHandle, space: Space, cx: &App) -> Option<SharedString> {
+    if space < Space::Folder {
+        return None;
+    }
+    let path = item.single_file_project_path(cx)?;
+    let (parent, _) = path.path.as_unix_str().rsplit_once('/')?;
+    Some(parent.replace('/', " / ").into())
+}
+
+fn current(symbols: &Entity<Symbols>, cx: &App) -> Option<SharedString> {
+    let Outline::Ready {
+        rows,
+        current: Some(index),
+    } = symbols.read(cx).outline()
+    else {
+        return None;
+    };
+    let row = rows.get(index)?;
+    Some(
+        row.name_ranges
+            .first()
+            .and_then(|range| row.text.get(range.clone()))
+            .map_or_else(|| row.text.clone(), |name| name.to_owned().into()),
+    )
+}

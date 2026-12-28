@@ -215,6 +215,9 @@ members = [
     "crates/sqlez_macros",
     "crates/streaming_diff",
     "crates/intendo_disk_changes",
+    # INTENDO: begin. Editor mode owns the open files column.
+    "crates/intendo_editor_mode",
+    # INTENDO: end
     "crates/intendo_migration",
     "crates/intendo_modes",
     "crates/intendo_recent_files",
@@ -501,6 +504,9 @@ sqlez = { path = "crates/sqlez" }
 sqlez_macros = { path = "crates/sqlez_macros" }
 streaming_diff = { path = "crates/streaming_diff" }
 intendo_disk_changes = { path = "crates/intendo_disk_changes" }
+# INTENDO: begin. Editor mode owns the open files column.
+intendo_editor_mode = { path = "crates/intendo_editor_mode" }
+# INTENDO: end
 intendo_migration = { path = "crates/intendo_migration" }
 intendo_modes = { path = "crates/intendo_modes" }
 intendo_recent_files = { path = "crates/intendo_recent_files" }

@@ -45,6 +45,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             ],
         }),
         MenuItem::separator(),
+        // INTENDO: begin. Show the outline for the focused file.
+        MenuItem::action("Open Files", intendo_editor_mode::ShowOpenFiles),
+        // INTENDO: end
         MenuItem::action("Project Panel", project_panel::ToggleFocus),
         MenuItem::action("Outline Panel", outline_panel::ToggleFocus),
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),

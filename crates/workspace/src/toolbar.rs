@@ -61,46 +61,54 @@ pub enum ToolbarItemLocation {
     Secondary,
 }
 
+// INTENDO: An item that the title shows counts as hidden here, wherever the toolbar asks.
+type ToolbarEntry = (Box<dyn ToolbarItemViewHandle>, ToolbarItemLocation);
+
 pub struct Toolbar {
     active_item: Option<Box<dyn ItemHandle>>,
     hidden: bool,
-    items: Vec<(Box<dyn ToolbarItemViewHandle>, ToolbarItemLocation)>,
+    items: Vec<ToolbarEntry>,
+    in_title: Vec<EntityId>,
 }
 
 impl Toolbar {
+    // INTENDO: Items can change their own location while the title is showing them.
+    pub fn set_items_in_title(&mut self, ids: Vec<EntityId>, cx: &mut Context<Self>) {
+        if self.in_title != ids {
+            self.in_title = ids;
+            cx.notify();
+        }
+    }
+
+    fn location(&self, (item, location): &ToolbarEntry) -> ToolbarItemLocation {
+        if self.in_title.contains(&item.id()) {
+            ToolbarItemLocation::Hidden
+        } else {
+            *location
+        }
+    }
+
     fn has_any_visible_items(&self) -> bool {
         self.items
             .iter()
-            .any(|(_item, location)| *location != ToolbarItemLocation::Hidden)
+            .any(|entry| self.location(entry) != ToolbarItemLocation::Hidden)
     }
 
     fn left_items(&self) -> impl Iterator<Item = &dyn ToolbarItemViewHandle> {
-        self.items.iter().filter_map(|(item, location)| {
-            if *location == ToolbarItemLocation::PrimaryLeft {
-                Some(item.as_ref())
-            } else {
-                None
-            }
+        self.items.iter().filter_map(|entry| {
+            (self.location(entry) == ToolbarItemLocation::PrimaryLeft).then_some(entry.0.as_ref())
         })
     }
 
     fn right_items(&self) -> impl Iterator<Item = &dyn ToolbarItemViewHandle> {
-        self.items.iter().filter_map(|(item, location)| {
-            if *location == ToolbarItemLocation::PrimaryRight {
-                Some(item.as_ref())
-            } else {
-                None
-            }
+        self.items.iter().filter_map(|entry| {
+            (self.location(entry) == ToolbarItemLocation::PrimaryRight).then_some(entry.0.as_ref())
         })
     }
 
     fn secondary_items(&self) -> impl Iterator<Item = &dyn ToolbarItemViewHandle> {
-        self.items.iter().rev().filter_map(|(item, location)| {
-            if *location == ToolbarItemLocation::Secondary {
-                Some(item.as_ref())
-            } else {
-                None
-            }
+        self.items.iter().rev().filter_map(|entry| {
+            (self.location(entry) == ToolbarItemLocation::Secondary).then_some(entry.0.as_ref())
         })
     }
 }
@@ -170,6 +178,7 @@ impl Toolbar {
         Self {
             active_item: None,
             items: Default::default(),
+            in_title: Vec::new(),
             hidden: false,
         }
     }
@@ -239,9 +248,9 @@ impl Toolbar {
     }
 
     pub fn contribute_context(&self, context: &mut KeyContext, cx: &App) {
-        for (item, location) in &self.items {
-            if *location != ToolbarItemLocation::Hidden {
-                item.contribute_context(context, cx);
+        for entry in &self.items {
+            if self.location(entry) != ToolbarItemLocation::Hidden {
+                entry.0.contribute_context(context, cx);
             }
         }
     }

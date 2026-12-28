@@ -186,6 +186,10 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    // INTENDO: Give every workspace the Open action.
+    intendo_editor_mode::init(cx);
+    // INTENDO: Supply the actual pane controls and the title type without a dependency on the app.
+    intendo_editor_mode::register_title::<title_bar::TitleBar, Breadcrumbs, QuickActionBar>(cx);
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &Hide, cx| cx.hide());
     #[cfg(target_os = "macos")]
@@ -803,7 +807,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
 
-        workspace_handle.update(cx, |workspace, cx| {
+        // INTENDO: The saved left panel may be Open.
+        workspace_handle.update_in(cx, |workspace, window, cx| {
+            intendo_editor_mode::install(workspace, window, cx);
             workspace.finish_dock_restoration(cx);
         })?;
 
