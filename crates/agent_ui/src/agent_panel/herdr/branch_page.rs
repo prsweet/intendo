@@ -200,7 +200,9 @@ impl AgentPanel {
             .project
             .as_ref()
             .and_then(|project| project.branch_panels.0.get(&(plan, branch.clone())));
-        let actions = panel.map(|panel| panel.actions.clone());
+        let actions = panel
+            .map(|panel| panel.actions.clone())
+            .filter(|actions| actions.read(cx).has_run(cx));
         let finished = self.branch(plan, branch, cx).is_some_and(|it| {
             let project = self.herdr.project_state(cx);
             let has_employees =
@@ -228,7 +230,7 @@ impl AgentPanel {
                 .children(actions);
             (result.into_any_element(), None)
         } else {
-            (employees, Some(actions))
+            (employees, actions)
         };
         // A finished branch has a side only for its manager.
         let side = (side_actions.is_some() || leader.is_some()).then(|| {
@@ -256,6 +258,7 @@ impl AgentPanel {
                 .children(side_actions.map(|actions| {
                     div()
                         .id("branch-actions")
+                        .debug_selector(|| "branch-actions".into())
                         .px_3()
                         .py_2()
                         .when(leader.is_some(), |this| {
@@ -273,7 +276,7 @@ impl AgentPanel {
                         })
                         .when(leader.is_none(), |this| this.size_full())
                         .overflow_y_scroll()
-                        .children(actions)
+                        .child(actions)
                 }))
                 .children(leader.map(|leader| {
                     div()
@@ -596,12 +599,19 @@ mod tests {
     async fn a_finished_branch_fills_the_page_with_its_result(cx: &mut TestAppContext) {
         let (test, mut cx) = TestPanel::open(cx).await;
         let mut state = project_with_branches(&["api"]);
-        state.plans[0].state = PlanState::Running;
         let page = Page::Branch(state.plans[0].id, BranchId("api".into()));
         // Somebody's program, so it is known what runs.
         state.agents = vec![test.run_agent("t1", &mut cx)];
         test.set(state.clone(), &mut cx);
         test.show(page.clone(), &mut cx);
+        assert!(cx.debug_bounds("nobody-works").is_some());
+        // There is nothing to decide here before the plan is approved.
+        assert!(cx.debug_bounds("branch-actions").is_none());
+
+        state.plans[0].state = PlanState::Running;
+        test.set(state.clone(), &mut cx);
+        test.show(page.clone(), &mut cx);
+        assert!(cx.debug_bounds("branch-actions").is_some());
         assert!(cx.debug_bounds("finished-branch").is_none());
 
         state.plans[0].branches[0].state = BranchState::Merged {

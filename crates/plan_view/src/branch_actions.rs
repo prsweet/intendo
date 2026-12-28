@@ -3,7 +3,7 @@ mod results;
 
 use agent_hub_client::{
     AgentStatus, Branch, BranchDecision, BranchId, BranchPlace, BranchState, DecideBranch, Merging,
-    Plan, PlanId, RunCommand, SaveRunCommand,
+    Plan, PlanId, PlanState, RunCommand, SaveRunCommand,
 };
 use agent_hub_store::{
     BranchTerminal, ProjectAgents, Unfinished, UnfinishedWork, branch_terminals, end_terminals,
@@ -236,6 +236,13 @@ impl BranchActions {
 
     fn plan<'a>(&self, cx: &'a App) -> Option<&'a Plan> {
         self.project.read(cx).plan(self.plan)
+    }
+
+    /// Whether there is anything to say or decide. Once a plan is done, its branches
+    /// can still say how they ended.
+    pub fn has_run(&self, cx: &App) -> bool {
+        self.plan(cx)
+            .is_some_and(|plan| matches!(plan.state, PlanState::Running | PlanState::Done))
     }
 
     /// As it really is, also while a change to the plan waits.

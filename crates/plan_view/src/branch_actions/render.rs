@@ -1,8 +1,6 @@
 //! What is shown of a branch, and its buttons.
 
-use agent_hub_client::{
-    Branch, BranchDecision, BranchPlace, BranchState, Merging, PlanState, Standing,
-};
+use agent_hub_client::{Branch, BranchDecision, BranchPlace, BranchState, Merging, Standing};
 use ui::{Tooltip, WithScrollbar, prelude::*};
 
 use super::{Asks, BranchActions, Decides, ToolbarOf};
@@ -14,10 +12,7 @@ use crate::{PlanViewEvent, StandingIcon};
 
 impl Render for BranchActions {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Once a plan is done, its branches can still say how they ended.
-        let has_run = self
-            .plan(cx)
-            .is_some_and(|plan| matches!(plan.state, PlanState::Running | PlanState::Done));
+        let has_run = self.has_run(cx);
         let tree = self.tree(cx);
         let Some((tree, branch)) = tree
             .as_ref()
