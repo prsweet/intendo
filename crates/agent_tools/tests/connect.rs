@@ -84,6 +84,59 @@ os.execv(sys.argv[2], sys.argv[2:])
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "a test may wait for a program")]
+fn the_hub_can_be_stopped_when_the_window_blocks_all_signals() -> anyhow::Result<()> {
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir()?;
+    let directory = temp.path().join("hub");
+    let mut command = util::command::new_std_command("python3");
+    command
+        .env_clear()
+        .env("HOME", temp.path())
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            r#"
+import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+os.execv(sys.argv[1], sys.argv[1:])
+"#,
+        ])
+        .arg(env!("CARGO_BIN_EXE_intendo-agents"))
+        .arg("hub")
+        .arg("--herdr-socket")
+        .arg(temp.path().join("no-herdr.sock"))
+        .arg("--directory")
+        .arg(&directory);
+    let mut hub = command.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !directory.join("hub.sock").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let is_running = directory.join("hub.sock").exists();
+    // SAFETY: this only sends a signal, to the hub of this test.
+    unsafe { libc::kill(hub.id() as libc::pid_t, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        match hub.try_wait()? {
+            Some(status) => break Some(status),
+            None if Instant::now() >= deadline => break None,
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    if status.is_none() {
+        hub.kill()?;
+        hub.wait()?;
+    }
+    assert!(is_running, "the hub did not start");
+    assert_eq!(status.and_then(|it| it.signal()), Some(libc::SIGTERM));
+    Ok(())
+}
+
+#[test]
 fn cli_status_connect_idempotent_and_disconnect_with_isolated_home() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path();

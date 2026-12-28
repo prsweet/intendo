@@ -25,17 +25,17 @@ use agent_hub_client::HubLocation;
 use anyhow::{Context as _, Result, anyhow, bail};
 
 fn main() {
-    // A macOS dispatch worker can start the hub with SIGCHLD blocked.
-    // async-process needs it to wake waits for git and other children.
+    // A macOS dispatch worker blocks all signals, and a program that the window starts from
+    // one begins that way. async-process needs SIGCHLD to wake waits for git and other
+    // children, and without SIGTERM the hub holds up whoever shuts the Mac down.
     #[cfg(target_os = "macos")]
     unsafe {
         let mut set = 0;
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGCHLD);
+        libc::sigfillset(&mut set);
         let error = libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
         if error != 0 {
             eprintln!(
-                "intendo-agents: could not unblock SIGCHLD: {}",
+                "intendo-agents: could not unblock the signals: {}",
                 std::io::Error::from_raw_os_error(error)
             );
             std::process::exit(1);
