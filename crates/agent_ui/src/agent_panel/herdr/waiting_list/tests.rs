@@ -1,8 +1,7 @@
 use agent_hub_client::{
-    Agent, AgentChoice, AgentStatus, BranchId, BranchState, BranchWait, FileProblem, Need,
-    OpenPoint, Party, Permission, PlanChange, PlanId, PlanState, PointAuthor, PointId, PointState,
-    ProjectState, Seat, Step, StepDraft, StepId, StepKind, StepState, Tool, Waiting, WaitingItem,
-    WaitsFor,
+    Agent, AgentChoice, AgentStatus, BranchState, BranchWait, FileProblem, Need, OpenPoint, Party,
+    Permission, PlanChange, PlanId, PlanState, PointAuthor, PointId, PointState, ProjectState,
+    Seat, Step, StepDraft, StepId, StepKind, StepState, Tool, Waiting, WaitingItem, WaitsFor,
 };
 use gpui::{Focusable, Modifiers, TestAppContext, UpdateGlobal, VisualTestContext};
 use intendo_modes::Mode;
