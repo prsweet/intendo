@@ -7,6 +7,7 @@ use std::{
 use file_icons::FileIcons;
 use gpui::{App, Entity, EntityId, SharedString, Subscription, WeakEntity, Window};
 use language::Buffer;
+use project::Project;
 use settings::Settings as _;
 use ui::{Icon, IconName};
 use workspace::{ItemHandle, Pane, WeakItemHandle, Workspace, item::ItemEvent, pane};
@@ -123,23 +124,26 @@ pub(super) struct Order {
 }
 
 impl Files {
-    fn folder(item: &dyn ItemHandle, workspace: &Workspace, cx: &App) -> SharedString {
+    fn folder(item: &dyn ItemHandle, project: &Project, cx: &App) -> SharedString {
         let Some(path) = item.single_file_project_path(cx) else {
             return SharedString::default();
         };
-        let Some(tree) = workspace
-            .project()
-            .read(cx)
-            .worktree_for_id(path.worktree_id, cx)
-        else {
+        let Some(full) = project.short_full_path_for_project_path(&path, cx) else {
             return SharedString::default();
         };
-        let full = tree.read(cx).root_name().join(&path.path);
-        full.as_unix_str()
-            .rsplit_once('/')
-            .map_or("", |(folder, _)| folder)
-            .to_owned()
-            .into()
+        let separator = project.path_style(cx).primary_separator();
+        full.rsplit_once(separator)
+            .map(|(folder, _)| folder.replace(separator, "/").into())
+            .unwrap_or_default()
+    }
+
+    pub fn refresh_folders(&mut self, project: &Project, cx: &App) {
+        for file in self.entries.values_mut() {
+            if let Some(item) = file.item.upgrade() {
+                file.folder = Self::folder(item.as_ref(), project, cx);
+                file.search = File::search_text(&file.name, &file.folder);
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -174,7 +178,8 @@ impl Files {
                 };
                 let file = previous.remove(&key).unwrap_or_else(|| {
                     let name = self.name(item.as_ref(), cx);
-                    let folder = Self::folder(item.as_ref(), workspace.read(cx), cx);
+                    let folder =
+                        Self::folder(item.as_ref(), workspace.read(cx).project().read(cx), cx);
                     let buffer =
                         Symbols::source(item.as_ref(), cx).map(|(_, buffer)| buffer.downgrade());
                     let changed = changed.clone();
@@ -223,7 +228,7 @@ impl Files {
     ) -> Option<Change> {
         let item = self.entries.get(key)?.item.upgrade()?;
         let name = self.name(item.as_ref(), cx);
-        let folder = Self::folder(item.as_ref(), workspace, cx);
+        let folder = Self::folder(item.as_ref(), workspace.project().read(cx), cx);
         let file = self.entries.get_mut(key)?;
         let mark = Mark::of(item.as_ref(), cx);
         let previous = std::mem::replace(&mut file.mark, mark);

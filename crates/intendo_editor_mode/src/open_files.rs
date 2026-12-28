@@ -110,6 +110,25 @@ impl OpenFiles {
             )
             .detach();
         }
+        cx.subscribe(
+            workspace.project(),
+            |this, project, event: &project::Event, cx| {
+                if this.visible
+                    && matches!(
+                        event,
+                        project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_)
+                    )
+                {
+                    this.files.refresh_folders(project.read(cx), cx);
+                    if this.all.is_some() {
+                        this.filter(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
         if let Some(root) = workspace.multi_workspace().and_then(WeakEntity::upgrade) {
             cx.subscribe_in(
                 &root,

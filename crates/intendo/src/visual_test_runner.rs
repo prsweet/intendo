@@ -190,10 +190,10 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     // INTENDO: begin. Settings and other secondary windows must be hidden too.
     let platform = gpui_platform::current_platform(false);
     #[cfg(not(test))]
-    let platform = by_hand::platform(platform);
+    let (platform, windows) = by_hand::platform(platform);
     let mut cx = VisualTestAppContext::with_asset_source(platform, Arc::new(Assets));
     #[cfg(not(test))]
-    if by_hand::requested() {
+    if windows.is_some() {
         cx.set_global(db::AppDatabase::test_new());
     }
     // INTENDO: end
@@ -290,8 +290,8 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
 
     // INTENDO: the interactive trial supplies the full set of bundled grammars.
     #[cfg(not(test))]
-    if by_hand::requested() {
-        return by_hand::try_by_hand(app_state, &mut cx);
+    if let Some(windows) = windows {
+        return by_hand::try_by_hand(app_state, &windows, &mut cx);
     }
 
     // The citation pipeline test renders live preview, which needs both real

@@ -19,15 +19,26 @@ struct Title {
     after_menu: FocusHandle,
 }
 
+fn set_interface_size(font_size: f32, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(font_size.into());
+            });
+        });
+        cx.refresh_windows();
+    });
+}
+
 impl Render for Title {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let center = self
             .workspace
             .upgrade()
             .and_then(|workspace| (cx.global::<TitleBarCenter>().0)(workspace.read(cx), cx));
         h_flex()
             .w_full()
-            .h(px(34.))
+            .h(ui::utils::platform_title_bar_height(window))
             .child(
                 div()
                     .flex_none()
@@ -80,6 +91,8 @@ impl<const RIGHT: bool> Render for Control<RIGHT> {
 
 impl Folder {
     pub(super) fn install_title(&self, cx: &mut VisualTestContext) {
+        // As in the app. Tests have a smaller one by default.
+        set_interface_size(16., cx);
         cx.simulate_resize(size(px(1400.), px(800.)));
         cx.update(|window, cx| {
             register_title::<Title, Control<false>, Control<true>>(
@@ -413,10 +426,82 @@ async fn an_empty_pane_rename_close_and_unsaved_buffer_use_the_tab_title(cx: &mu
 }
 
 #[gpui::test]
-async fn the_symbol_folder_and_arrows_give_way_before_the_file(cx: &mut TestAppContext) {
+async fn the_symbol_arrow_follows_a_short_filename(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder
+        .fs
+        .insert_file("/garden/red/a.rs", b"fn one() {}\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    folder.choose("red/a.rs", Choice::Open, cx).await;
+    let name = cx.debug_bounds("Title filename").unwrap();
+    let symbol = cx.debug_bounds("Title symbol one").unwrap();
+    assert!(name.size.width < px(56.));
+    assert!((px(0.)..=px(6.)).contains(&(symbol.left() - name.right())));
+}
+
+#[gpui::test]
+async fn a_short_filename_leaves_its_folder_whole(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    let contest = Path::new("/garden/contest");
+    folder.fs.create_dir(contest).await.unwrap();
+    let mut widths = Vec::new();
+    for name in ["a.rs", "a_much_longer_name.rs"] {
+        let path = format!("/garden/contest/{name}");
+        folder.fs.insert_file(path, Vec::new()).await;
+        cx.run_until_parked();
+        let path = format!("contest/{name}");
+        folder.choose(&path, Choice::Open, cx).await;
+        widths.push(cx.debug_bounds("Title folder contest").unwrap().size.width);
+    }
+    assert_eq!(widths[0], widths[1]);
+}
+
+#[gpui::test]
+async fn the_field_fits_the_title_at_small_and_large_interface_sizes(cx: &mut TestAppContext) {
     let (folder, cx) = folder(cx).await;
     folder.install_title(cx);
     folder.choose("red/main.rs", Choice::Open, cx).await;
+    for font_size in [13_f32, 20.] {
+        set_interface_size(font_size, cx);
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("Empty title space").unwrap();
+        let field = cx.debug_bounds("Title field").unwrap();
+        assert!(title.top() <= field.top() && field.bottom() <= title.bottom());
+        let height = rems_from_px(24_f32).to_pixels(px(font_size));
+        let width = rems_from_px(560_f32).to_pixels(px(font_size));
+        assert!((field.size.height - height).abs() <= px(1.));
+        assert!((field.size.width - width).abs() <= px(1.));
+
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("Title symbol one").is_some(),
+            font_size == 13.
+        );
+        assert_eq!(
+            cx.debug_bounds("Title folder red").is_some(),
+            font_size == 13.
+        );
+        assert!(cx.debug_bounds("Title Back").is_some());
+    }
+}
+
+#[gpui::test]
+async fn the_symbol_folder_and_arrows_give_way_before_the_file(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install_title(cx);
+    folder
+        .fs
+        .insert_file("/garden/red/long_file_name.rs", b"fn one() {}\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    folder
+        .choose("red/long_file_name.rs", Choice::Open, cx)
+        .await;
     for (width, symbol, folder, arrows) in [
         (1400., true, true, true),
         (900., false, true, true),
@@ -458,7 +543,7 @@ async fn the_symbol_folder_and_arrows_give_way_before_the_file(cx: &mut TestAppC
         })
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("Title file main.rs").is_some());
+    assert!(cx.debug_bounds("Title file long_file_name.rs").is_some());
     assert!(cx.debug_bounds("Title symbol one").is_none());
     assert!(cx.debug_bounds("Title folder red").is_none());
 }
@@ -657,7 +742,9 @@ async fn editor_controls_reach_the_editor_after_the_submenu_takes_focus(cx: &mut
     cx.dispatch_action(menu::SelectLast);
     cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("MENU_ITEM-Line numbers").is_some());
+    let wrap = cx.debug_bounds("MENU_ITEM-Wrap lines").unwrap();
+    let numbers = cx.debug_bounds("MENU_ITEM-Line numbers").unwrap();
+    assert_eq!(wrap.left(), numbers.left());
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert_ne!(

@@ -10,7 +10,7 @@ use gpui::{App, AppContext as _, Context, Window, actions};
 use workspace::Workspace;
 
 use crate::{header::Header, location::Location, open_files::OpenFiles};
-pub use location::register_title;
+pub use location::{editor_toggle, register_title};
 
 actions!(
     editor_mode,

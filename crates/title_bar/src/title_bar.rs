@@ -381,7 +381,7 @@ impl Render for TitleBar {
             h_flex()
                 .flex_1()
                 .h_full()
-                .min_w(px(156.))
+                .min_w(rems_from_px(156_f32))
                 .child(div().flex_none().max_w(relative(0.25)).child(collaborators))
                 .child(center.cached(gpui::StyleRefinement::default().flex_1().h_full().min_w_0()))
                 .into_any_element()

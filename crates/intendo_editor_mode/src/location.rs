@@ -1,10 +1,13 @@
 use std::{any::TypeId, collections::HashMap};
 
 use editor::{Editor, EditorSettings};
-use gpui::{Entity, EntityId, Focusable, Global, Subscription, WeakEntity, WeakFocusHandle};
+use gpui::{
+    Action, Entity, EntityId, FocusHandle, Focusable, Global, Subscription, WeakEntity,
+    WeakFocusHandle,
+};
 use intendo_modes::{Mode, TitleBarCenter};
 use settings::{Settings, SettingsStore};
-use ui::{ContextMenu, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use workspace::{
     Event, MultiWorkspaceEvent, Pane, TabBarSettings, Toolbar, ToolbarItemView, Workspace,
     item::{ItemEvent, ItemHandle},
@@ -52,6 +55,23 @@ pub fn register_title<Title: Render, Path: ToolbarItemView, Actions: ToolbarItem
     }));
 }
 
+/// Reserve the tick column even when the option is off.
+pub fn editor_toggle(
+    focus: &FocusHandle,
+    label: &'static str,
+    action: impl Action,
+    checked: bool,
+) -> ContextMenuEntry {
+    let focus = focus.clone();
+    ContextMenuEntry::new(label)
+        .toggleable(IconPosition::Start, checked)
+        .action(action.boxed_clone())
+        .handler(move |window, cx| {
+            window.focus(&focus, cx);
+            window.dispatch_action(action.boxed_clone(), cx);
+        })
+}
+
 pub(crate) struct Location {
     workspace: WeakEntity<Workspace>,
     shared: HashMap<EntityId, WeakEntity<Symbols>>,
@@ -73,12 +93,13 @@ enum Space {
 }
 
 impl Space {
-    fn for_width(width: Pixels) -> Self {
-        if width >= px(480.) {
+    fn for_width(width: Pixels, rem_size: Pixels) -> Self {
+        let threshold = |width: f32| rems_from_px(width).to_pixels(rem_size);
+        if width >= threshold(480.) {
             Self::Symbol
-        } else if width >= px(360.) {
+        } else if width >= threshold(360.) {
             Self::Folder
-        } else if width >= px(240.) {
+        } else if width >= threshold(240.) {
             Self::Arrows
         } else {
             Self::File

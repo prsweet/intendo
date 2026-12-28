@@ -7655,12 +7655,14 @@ impl GitPanel {
                         h_flex()
                             .id("commit-footer")
                             .w_full()
+                            // INTENDO: Keep the commit button whole when the model and button need separate rows.
+                            .flex_none()
+                            .flex_wrap()
                             .p_1p5()
                             .border_t_1()
                             .when(editor_is_long, |el| {
                                 el.border_color(cx.theme().colors().border_variant)
                             })
-                            .justify_between()
                             .child(
                                 h_flex()
                                     .gap_0p5()
@@ -7669,6 +7671,7 @@ impl GitPanel {
                             )
                             .child(
                                 h_flex()
+                                    .ml_auto()
                                     .gap_0p5()
                                     .children(enable_coauthors)
                                     .child(self.render_commit_button(cx)),

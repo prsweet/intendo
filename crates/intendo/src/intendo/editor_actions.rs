@@ -1,5 +1,6 @@
 use editor::{Editor, actions::ToggleCodeActions};
-use gpui::{App, Entity};
+use gpui::{App, Entity, Focusable as _};
+use intendo_editor_mode::editor_toggle;
 use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use project::ProjectItem as _;
 use repl::{JupyterSettings, SessionSupport};
@@ -56,6 +57,7 @@ pub(super) fn file_actions(
 }
 
 pub(super) fn extra_controls(editor: &Editor, mut menu: ContextMenu, cx: &App) -> ContextMenu {
+    let focus = editor.focus_handle(cx);
     if let Some(project) = editor.project()
         && let Some(buffer) = editor.buffer().read(cx).as_singleton()
         && let Some(path) = buffer.read(cx).project_path(cx)
@@ -66,21 +68,23 @@ pub(super) fn extra_controls(editor: &Editor, mut menu: ContextMenu, cx: &App) -
             .repository_and_path_for_project_path(&path, cx)
             .is_some()
     {
-        menu = menu
-            .action_checked(
-                "Blame in the line",
-                Box::new(editor::actions::ToggleGitBlameInline),
-                editor.git_blame_inline_enabled(),
-            )
-            .action_checked(
-                "Blame beside the lines",
-                Box::new(git::Blame),
-                editor.show_git_blame_gutter(),
-            );
+        menu.push_item(editor_toggle(
+            &focus,
+            "Blame in the line",
+            editor::actions::ToggleGitBlameInline,
+            editor.git_blame_inline_enabled(),
+        ));
+        menu.push_item(editor_toggle(
+            &focus,
+            "Blame beside the lines",
+            git::Blame,
+            editor.show_git_blame_gutter(),
+        ));
     }
-    menu.action_checked(
+    menu.item(editor_toggle(
+        &focus,
         "Vim mode",
-        Box::new(vim::ToggleVimMode),
+        vim::ToggleVimMode,
         VimModeSetting::is_enabled(cx),
-    )
+    ))
 }

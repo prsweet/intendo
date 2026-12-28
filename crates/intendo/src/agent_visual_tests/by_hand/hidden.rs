@@ -15,11 +15,20 @@ use gpui::{
     px,
 };
 
-pub(crate) fn platform(native: Rc<dyn Platform>) -> Rc<dyn Platform> {
+use super::window::Windows;
+
+pub(crate) fn platform(native: Rc<dyn Platform>) -> (Rc<dyn Platform>, Option<Rc<Windows>>) {
     if super::requested() {
-        Rc::new(Hidden(native))
+        let windows = Rc::new(Windows::default());
+        (
+            Rc::new(Hidden {
+                native,
+                windows: windows.clone(),
+            }),
+            Some(windows),
+        )
     } else {
-        native
+        (native, None)
     }
 }
 
@@ -55,9 +64,10 @@ pub(super) fn resize(
     }
 }
 
-// VisualTestPlatform forwards window creation to macOS unchanged. Settings requests
-// a focused, visible second window, and can activate it again after creation.
-struct Hidden(Rc<dyn Platform>);
+struct Hidden {
+    native: Rc<dyn Platform>,
+    windows: Rc<Windows>,
+}
 
 impl Platform for Hidden {
     fn open_window(
@@ -70,44 +80,45 @@ impl Platform for Hidden {
         let mut bounds = options.window_bounds.get_bounds();
         bounds.origin = point(px(-10000.), px(-10000.));
         options.window_bounds = WindowBounds::Windowed(bounds);
-        self.0.open_window(handle, options)
+        let native = self.native.open_window(handle, options)?;
+        Ok(self.windows.open(handle, native))
     }
 
     fn platform_info(&self) -> PlatformInfo {
-        self.0.platform_info()
+        self.native.platform_info()
     }
     fn foreground_executor(&self) -> ForegroundExecutor {
-        self.0.foreground_executor()
+        self.native.foreground_executor()
     }
     fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
-        self.0.text_system()
+        self.native.text_system()
     }
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
-        self.0.displays()
+        self.native.displays()
     }
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        self.0.primary_display()
+        self.native.primary_display()
     }
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
-        self.0.on_displays_changed(callback)
+        self.native.on_displays_changed(callback)
     }
     fn active_window(&self) -> Option<AnyWindowHandle> {
-        None
+        self.windows.front().map(|input| input.handle)
     }
     fn window_appearance(&self) -> WindowAppearance {
-        self.0.window_appearance()
+        self.native.window_appearance()
     }
     fn app_path(&self) -> Result<PathBuf> {
-        self.0.app_path()
+        self.native.app_path()
     }
     fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf> {
-        self.0.path_for_auxiliary_executable(name)
+        self.native.path_for_auxiliary_executable(name)
     }
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
-        self.0.keyboard_layout()
+        self.native.keyboard_layout()
     }
     fn should_auto_hide_scrollbars(&self) -> bool {
-        self.0.should_auto_hide_scrollbars()
+        self.native.should_auto_hide_scrollbars()
     }
 
     fn run(&self, _: Box<dyn FnOnce()>) {}

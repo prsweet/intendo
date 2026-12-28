@@ -3,6 +3,7 @@
 mod hidden;
 mod startup;
 mod trial;
+mod window;
 
 use std::io::BufRead as _;
 use std::sync::mpsc::{TryRecvError, channel};
@@ -13,6 +14,7 @@ use util::paths::PathWithPosition;
 
 use super::*;
 use crate::intendo;
+use window::Windows;
 
 pub(crate) use hidden::platform;
 pub(crate) use trial::{prepare, requested};
@@ -44,7 +46,11 @@ pub(crate) async fn restore_or_create_workspace(
     anyhow::bail!("workspace restoration is disabled in the trial")
 }
 
-pub(crate) fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContext) -> Result<()> {
+pub(crate) fn try_by_hand(
+    app_state: Arc<AppState>,
+    windows: &Windows,
+    cx: &mut VisualTestAppContext,
+) -> Result<()> {
     cx.background_executor.allow_parking();
     let app = startup::open(app_state, cx)?;
     cx.background_executor.forbid_parking();
@@ -62,7 +68,7 @@ pub(crate) fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContex
     loop {
         match lines.try_recv() {
             Ok(line) if line.trim() == "quit" => return Ok(()),
-            Ok(line) => match app.obey(&line, cx) {
+            Ok(line) => match app.obey(&line, windows, cx) {
                 Ok(()) => println!("ok {line}"),
                 Err(error) => println!("error {error:#}"),
             },
@@ -71,14 +77,15 @@ pub(crate) fn try_by_hand(app_state: Arc<AppState>, cx: &mut VisualTestAppContex
         }
         let passed = last.elapsed();
         last = Instant::now();
-        pass_frame(Duration::from_millis(10), passed, cx);
+        pass_frame(Duration::from_millis(10), passed, windows, cx);
     }
 }
 
 /// Nothing asks the hidden window for frames, so what waits for its next one is run here.
 /// A menu takes the keyboard that way.
-fn pass_frame(real: Duration, shown: Duration, cx: &mut VisualTestAppContext) {
+fn pass_frame(real: Duration, shown: Duration, windows: &Windows, cx: &mut VisualTestAppContext) {
     pass_time(real, shown, cx);
+    windows.sync_focus();
     for window in cx.read(|cx| cx.windows()) {
         cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
             .log_err();
@@ -130,13 +137,9 @@ impl Trial {
         Ok(())
     }
 
-    fn obey(&self, line: &str, cx: &mut VisualTestAppContext) -> Result<()> {
-        let window = cx.read(|cx| {
-            cx.windows()
-                .into_iter()
-                .find(|window| window.downcast::<SettingsWindow>().is_some())
-                .unwrap_or_else(|| self.window.into())
-        });
+    fn obey(&self, line: &str, windows: &Windows, cx: &mut VisualTestAppContext) -> Result<()> {
+        let input = windows.front().context("no open trial window")?;
+        let window = input.handle;
         let (command, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         let numbers = || {
             let numbers = rest.split_whitespace().map(str::parse::<f32>);
@@ -168,24 +171,25 @@ impl Trial {
                     theme_settings::reload_icon_theme(cx);
                 });
             }
-            "click" => {
+            "click" | "move" => {
                 let position = position(&numbers()?)?;
+                input.mouse.set(position);
                 cx.simulate_mouse_move(window, position, None, Modifiers::default());
-                cx.simulate_click(window, position, Modifiers::default());
-            }
-            "move" => {
-                let position = position(&numbers()?)?;
-                cx.simulate_mouse_move(window, position, None, Modifiers::default());
+                if command == "click" {
+                    cx.simulate_click(window, position, Modifiers::default());
+                }
             }
             "drag" => {
                 let numbers = numbers()?;
                 let from = position(&numbers)?;
                 let to = position(numbers.get(2..).context(HELP)?)?;
                 let button = MouseButton::Left;
+                input.mouse.set(from);
                 cx.simulate_mouse_move(window, from, None, Modifiers::default());
                 cx.simulate_mouse_down(window, from, button, Modifiers::default());
                 // The first move begins to drag, and only the next one is where to.
                 for position in [(from + to) * 0.5, to] {
+                    input.mouse.set(position);
                     cx.simulate_mouse_move(window, position, button, Modifiers::default());
                 }
                 cx.simulate_mouse_up(window, to, button, Modifiers::default());
@@ -193,10 +197,12 @@ impl Trial {
             "pinch" => {
                 let numbers = numbers()?;
                 let by = *numbers.get(2).context(HELP)?;
+                let position = position(&numbers)?;
+                input.mouse.set(position);
                 cx.simulate_event(
                     window,
                     PinchEvent {
-                        position: position(&numbers)?,
+                        position,
                         delta: by,
                         phase: TouchPhase::Moved,
                         ..Default::default()
@@ -206,10 +212,12 @@ impl Trial {
             "scroll" => {
                 let numbers = numbers()?;
                 let by = numbers.get(2).context(HELP)?;
+                let position = position(&numbers)?;
+                input.mouse.set(position);
                 cx.simulate_event(
                     window,
                     ScrollEvent {
-                        position: position(&numbers)?,
+                        position,
                         delta: ScrollDelta::Pixels(point(px(0.), px(*by))),
                         ..Default::default()
                     },
@@ -218,11 +226,13 @@ impl Trial {
             "key" => cx.simulate_keystrokes(window, rest),
             "type" => cx.simulate_input(window, rest),
             "wait" => {
+                // A window that closes during the wait must leave the focus order.
+                drop(input);
                 let seconds = *numbers()?.first().context(HELP)?;
                 let end = Instant::now() + Duration::try_from_secs_f32(seconds)?;
                 let step = Duration::from_millis(20);
                 while Instant::now() < end {
-                    pass_frame(step, step, cx);
+                    pass_frame(step, step, windows, cx);
                 }
             }
             "picture" => {

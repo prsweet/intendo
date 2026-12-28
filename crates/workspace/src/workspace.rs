@@ -21063,8 +21063,9 @@ mod tests {
             parsed["theme"],
             serde_json::json!({
                 "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
+                // INTENDO: A static theme has no saved pair for system mode.
+                "light": "Intendo Light",
+                "dark": "Intendo Dark"
             })
         );
 

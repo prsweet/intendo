@@ -11,7 +11,8 @@
   "buffer_font_size": 15,
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark",
+    // INTENDO: The first settings edit must keep the colours in default.json.
+    "light": "Intendo Light",
+    "dark": "Intendo Dark",
   },
 }

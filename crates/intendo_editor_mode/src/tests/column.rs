@@ -123,22 +123,36 @@ async fn enter_follows_the_selected_symbol_when_another_is_inserted_above_it(
 }
 
 #[gpui::test]
-async fn adding_a_second_root_prefixes_the_title_of_the_open_file(cx: &mut TestAppContext) {
+async fn the_title_and_all_files_show_and_search_the_root_only_with_several_folders(
+    cx: &mut TestAppContext,
+) {
     let (folder, cx) = folder(cx).await;
     folder.install_title(cx);
     folder.choose("red/main.rs", Choice::Open, cx).await;
     assert!(cx.debug_bounds("Title folder red").is_some());
+    click("All open files", cx);
+    assert!(cx.debug_bounds("File detail red").is_some());
+    cx.simulate_input("garden/red");
+    assert!(cx.debug_bounds("File main.rs").is_none());
     let other = Path::new("/other");
     folder.fs.create_dir(other).await.unwrap();
     let project = folder
         .workspace
         .read_with(cx, |workspace, _| workspace.project().clone());
-    project
+    let tree = project
         .update(cx, |project, cx| project.create_worktree(other, true, cx))
         .await
         .unwrap();
     cx.run_until_parked();
     assert!(cx.debug_bounds("Title folder garden / red").is_some());
+    assert!(cx.debug_bounds("File detail garden/red").is_some());
+    assert!(cx.debug_bounds("File main.rs").is_some());
+    project.update(cx, |project, cx| {
+        project.remove_worktree(tree.read(cx).id(), cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("Title folder red").is_some());
+    assert!(cx.debug_bounds("File main.rs").is_none());
 }
 
 #[gpui::test]

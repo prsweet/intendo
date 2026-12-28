@@ -27,6 +27,8 @@ test-support = [
     "title_bar/test-support",
 ]
 visual-tests = [
+    # INTENDO: The off-screen window forwards GPUI's native handles.
+    "dep:raw-window-handle",
     "agent_connect/test-support",
     "gpui/test-support",
     "gpui_platform/test-support",
@@ -267,6 +269,7 @@ ztracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { workspace = true, features = ["user"] }
+raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 etw_tracing.workspace = true

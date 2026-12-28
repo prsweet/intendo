@@ -1903,6 +1903,20 @@ mod tests {
         );
     }
 
+    // INTENDO: Writing an unrelated setting used to change both theme names.
+    #[test]
+    fn the_first_settings_file_keeps_the_default_themes() {
+        let defaults: serde_json::Value =
+            crate::parse_json_with_comments(&default_settings()).unwrap();
+        let initial: serde_json::Value =
+            crate::parse_json_with_comments(&crate::initial_user_settings_content()).unwrap();
+        assert_eq!(initial["theme"], defaults["theme"]);
+        assert_eq!(
+            defaults["theme"],
+            serde_json::to_value(crate::ThemeSelection::default()).unwrap()
+        );
+    }
+
     #[gpui::test]
     fn test_default_settings_release_channel_overrides(cx: &mut App) {
         // The test deals with overrides and should ignore the other set-ups (Preview and Stable runs)

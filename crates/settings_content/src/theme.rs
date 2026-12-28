@@ -341,8 +341,9 @@ pub enum ThemeSelection {
     },
 }
 
-pub const DEFAULT_LIGHT_THEME: &'static str = "One Light";
-pub const DEFAULT_DARK_THEME: &'static str = "One Dark";
+// INTENDO: Switching appearance without a saved theme uses the same pair as default.json.
+pub const DEFAULT_LIGHT_THEME: &'static str = "Intendo Light";
+pub const DEFAULT_DARK_THEME: &'static str = "Intendo Dark";
 
 impl Default for ThemeSelection {
     fn default() -> Self {

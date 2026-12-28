@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use editor::{Editor, SoftWrap, actions};
 use gpui::{
     Anchor, DismissEvent, Entity, EntityId, FocusHandle, Focusable, FontWeight, MouseButton, Role,
@@ -11,7 +13,7 @@ use workspace::{
     DeploySearch, Pane, TabBarSettings, ToggleAllDocks, ToggleFileFinder, Workspace, pane,
 };
 
-use super::{Active, Location, Space, TitleItems};
+use super::{Active, Location, Space, TitleItems, editor_toggle};
 use crate::open_files::OpenFiles;
 
 #[derive(Clone)]
@@ -152,7 +154,7 @@ impl Render for Location {
             .size_full()
             .on_children_prepainted(move |bounds, window, cx| {
                 let Some(bounds) = bounds.first() else { return };
-                let next = Space::for_width(bounds.size.width);
+                let next = Space::for_width(bounds.size.width, window.rem_size());
                 if next != space {
                     let location = location.clone();
                     window.defer(cx, move |window, cx| {
@@ -190,6 +192,18 @@ impl Active {
         let binding = KeyBinding::for_action_in(&finder, &focus, cx);
         let path_target = target.clone();
         let colors = cx.theme().colors();
+        let mut style = window.text_style();
+        style.font_weight = FontWeight::SEMIBOLD;
+        let name = match ui::utils::replace_control_characters(&self.name) {
+            Cow::Borrowed(_) => self.name.clone(),
+            Cow::Owned(text) => text.into(),
+        };
+        let layout = window.text_system().layout_line(
+            name.clone(),
+            TextSize::Small.rems(cx).to_pixels(window.rem_size()),
+            &[style.to_run(name.len())],
+            None,
+        );
         let path = h_flex()
             .id("title-file")
             .debug_selector(|| format!("Title file {}", self.name))
@@ -211,7 +225,9 @@ impl Active {
                 path.child(
                     div()
                         .debug_selector(|| format!("Title folder {folder}"))
-                        .max_w(relative(0.45))
+                        // The folder gives up its room before the name does.
+                        .flex_shrink(1000.)
+                        .min_w_0()
                         .overflow_x_hidden()
                         .child(
                             Label::new(format!("{folder} /"))
@@ -224,10 +240,14 @@ impl Active {
             .child(
                 div()
                     .debug_selector(|| "Title filename".into())
-                    .min_w(px(56.))
+                    .min_w(
+                        layout
+                            .width
+                            .min(rems_from_px(56_f32).to_pixels(window.rem_size())),
+                    )
                     .overflow_x_hidden()
                     .child(
-                        Label::new(self.name.clone())
+                        Label::new(name)
                             .size(LabelSize::Small)
                             .weight(FontWeight::SEMIBOLD)
                             .truncate_middle(),
@@ -242,9 +262,9 @@ impl Active {
         let target = target.clone();
         h_flex()
             .w_full()
-            .max_w(px(560.))
+            .max_w(rems_from_px(560_f32))
             .min_w_0()
-            .h(px(24.))
+            .h(rems_from_px(24_f32))
             .debug_selector(|| "Title field".into())
             .px_2()
             .rounded_md()
@@ -426,55 +446,62 @@ fn selection_menu(editor: &Editor, menu: ContextMenu, cx: &App) -> ContextMenu {
 
 fn editor_controls(editor: &Editor, menu: ContextMenu, cx: &mut App) -> ContextMenu {
     let wrap = editor.soft_wrap_mode(cx);
-    let menu = menu
-        .context(editor.focus_handle(cx))
-        .when(wrap != SoftWrap::GitDiff, |menu| {
-            menu.action_checked(
-                "Wrap lines",
-                Box::new(actions::ToggleSoftWrap),
-                wrap != SoftWrap::None,
-            )
-        })
-        .action_checked(
-            "Line numbers",
-            Box::new(actions::ToggleLineNumbers),
-            editor.line_numbers_enabled(cx),
-        )
-        .when(editor.supports_minimap(cx), |menu| {
-            menu.action_checked(
-                "Minimap",
-                Box::new(actions::ToggleMinimap),
-                editor.minimap().is_some(),
-            )
-        })
-        .when(editor.supports_inlay_hints(cx), |menu| {
-            menu.action_checked(
-                "Inlay hints",
-                Box::new(actions::ToggleInlayHints),
-                editor.inlay_hints_enabled(),
-            )
-        })
-        .when(editor.supports_code_lens(cx), |menu| {
-            menu.action_checked(
-                "Code lens",
-                Box::new(actions::ToggleCodeLens),
-                editor.code_lens_enabled(),
-            )
-        })
-        .when(editor.supports_semantic_tokens(cx), |menu| {
-            menu.action_checked(
-                "Semantic highlights",
-                Box::new(actions::ToggleSemanticHighlights),
-                editor.semantic_highlights_enabled(),
-            )
-        })
-        .when(editor.lsp_data_enabled(), |menu| {
-            menu.action_checked(
-                "Diagnostics",
-                Box::new(actions::ToggleDiagnostics),
-                editor.diagnostics_enabled()
-                    && editor.diagnostics_max_severity != DiagnosticSeverity::Off,
-            )
-        });
+    let focus = editor.focus_handle(cx);
+    let mut menu = menu.context(focus.clone());
+    if wrap != SoftWrap::GitDiff {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Wrap lines",
+            actions::ToggleSoftWrap,
+            wrap != SoftWrap::None,
+        ));
+    }
+    menu.push_item(editor_toggle(
+        &focus,
+        "Line numbers",
+        actions::ToggleLineNumbers,
+        editor.line_numbers_enabled(cx),
+    ));
+    if editor.supports_minimap(cx) {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Minimap",
+            actions::ToggleMinimap,
+            editor.minimap().is_some(),
+        ));
+    }
+    if editor.supports_inlay_hints(cx) {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Inlay hints",
+            actions::ToggleInlayHints,
+            editor.inlay_hints_enabled(),
+        ));
+    }
+    if editor.supports_code_lens(cx) {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Code lens",
+            actions::ToggleCodeLens,
+            editor.code_lens_enabled(),
+        ));
+    }
+    if editor.supports_semantic_tokens(cx) {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Semantic highlights",
+            actions::ToggleSemanticHighlights,
+            editor.semantic_highlights_enabled(),
+        ));
+    }
+    if editor.lsp_data_enabled() {
+        menu.push_item(editor_toggle(
+            &focus,
+            "Diagnostics",
+            actions::ToggleDiagnostics,
+            editor.diagnostics_enabled()
+                && editor.diagnostics_max_severity != DiagnosticSeverity::Off,
+        ));
+    }
     (cx.global::<TitleItems>().extra_controls)(editor, menu, cx)
 }
