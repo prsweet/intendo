@@ -6,7 +6,7 @@ is different now.
 
 | Decision | What we gave up |
 | --- | --- |
-| [Real CLIs in terminals](#real-clis-in-terminals-not-our-own-chat) | A chat box of our own |
+| [Real CLIs in terminals](#real-clis-in-terminals) | One look for all of them, except in the chat with managers |
 | [Herdr keeps the agents running](#herdr-keeps-the-agents-running) | Being independent of another project |
 | [One place decides](#one-place-decides) | One process less |
 | [Three levels, and managers never write](#three-levels-and-managers-never-write) | Tokens and speed for small jobs |
@@ -24,7 +24,7 @@ is different now.
 
 ## The agents
 
-### Real CLIs in terminals, not our own chat
+### Real CLIs in terminals
 
 Every agent is the real `claude`, `codex` or `agy` in a terminal. The other way would have been ACP, a protocol
 through which an editor talks to an agent and draws the chat itself.
@@ -40,6 +40,12 @@ real, unmodified CLI. Conversations are in the CLI's own history. And agents can
   break something. Everything that differs between CLIs is therefore in one file for each.
 - A message to an agent is typed into its terminal. That needs care, so that it never lands in a question or in
   something you are writing.
+
+**A chat of our own, for managers only.** Decided on 27 December 2026. You talk with the project manager and the branch
+managers in a chat that Intendo draws. The manager is still the real CLI in its terminal. It answers with our tool
+`tell_user`, which is the same in every CLI, so nothing reads the CLI's files or its screen for it, and there is no ACP. What it
+costs: a manager has to remember to use the tool. If it ends its turn without it, the chat says so and offers the
+terminal. Nothing that is written in the chat counts as an approval.
 
 **Tried and dropped.** The first Manager used ACP. Its conversations mostly did not show up in the CLI's
 history, and it stopped with the window.
@@ -234,7 +240,7 @@ of 8 MB for each terminal, calculated, not measured).
 
 | What | Why it went |
 | --- | --- |
-| A Manager through ACP | See [above](#real-clis-in-terminals-not-our-own-chat) |
+| A Manager through ACP | See [above](#real-clis-in-terminals) |
 | Agents that ask each other directly, as equals | Nobody was responsible, and nobody saw the whole |
 | One flat list of steps | It did not match how work splits up: into branches, and then into steps |
 | Agents working in the project's own folder | Two of them could change the same file at the same time |
