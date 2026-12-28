@@ -85,6 +85,11 @@ As of 27 December 2026.
 - **Newest:** What you sent as comments is still listed after Intendo was closed, until the branch is.
 - **Newest:** A helper that a chat starts in its own shell, such as `claude -p`, no longer counts as that chat. Fetching a pull
   request doesn't hold up other branches any more.
+- **Newest:** Your own chats in Codex and OpenCode are known by their name as soon as they have answered one request, without
+  a question to you. Before, all chats of such a CLI were one and the same for Intendo when they asked something. An old chat
+  that comes to a new project is asked to pass on what you decided there.
+- **Newest:** If an agent in OpenCode or Antigravity can't go on because its model's limit is used up, Intendo says so. It
+  used to say that the agent asks something.
 
 ## What a real job takes
 
@@ -183,8 +188,8 @@ lost, and no sentence in it may ever count as an approval.
   for you, or you hand its step over to another agent.
 - **The lock for agents without a sandbox needs macOS.** Elsewhere OpenCode is not offered for plans. Inside of the lock, programs
   that bring a sandbox themselves don't start, for example the builds of Swift packages.
-- **OpenCode doesn't say what is left of your limits.** If one is used up it opens a dialog. The app then says that the
-  agent asks something, and you decide there.
+- **OpenCode doesn't say what is left of your limits**, only that one is used up. The app then says so, but it can't go on by
+  itself when there is something left again.
 - **A plan needs a Git repository.**
 - **An old conversation in Codex.** If you open one from before in an agent of a plan, Codex doesn't get the rules
   of that agent, and may not ask for them. What it may do is held to all the same. How Antigravity takes it is
