@@ -303,6 +303,13 @@ impl World {
         self.core.rpc_call("terminal.send", message);
     }
 
+    /// The user answers a question that is open in the terminal. Herdr keeps anything else out
+    /// of it, as text could pick an answer.
+    pub fn answer(&self, address: &str, text: &str) {
+        let message = json!({ "terminal": address, "text": text, "force": true });
+        self.core.rpc_call("terminal.send", message);
+    }
+
     /// The user tells a fresh project manager to propose this plan.
     pub fn propose(&mut self, plan: Value) -> Plan {
         let manager = self.start_manager();

@@ -247,7 +247,7 @@ fn a_live_plan_its_question_and_two_requests_continue_after_the_update() {
     world.wait("the other answer arrives", |world| {
         (deliveries(world, &asker, 2) > 0).then_some(())
     });
-    world.say(&writer, "blue");
+    world.answer(&writer, "blue");
     world.release("frame");
     world.wait_ready("colour");
     assert_eq!(world.answers("writer", "question Which colour?"), ["blue"]);
