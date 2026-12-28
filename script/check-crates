@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Checks only some crates: format, clippy with warnings as errors, and tests. Prints
+# Checks only some crates: format, clippy with warnings as errors, a build as it ships, and tests. Prints
 # what needs attention and nothing else. `./script/clippy` checks everything.
 #
 #   ./script/check-crates agent_hub agent_tools
 #   ./script/check-crates -t a_step_waits agent_hub    only tests with this in their name
 #   ./script/check-crates --agents                     all of ours without a window, a minute
 #   ./script/check-crates --app                        all others of ours, builds most of the app
-#   ./script/check-crates --no-tests --agents          only format and clippy
+#   ./script/check-crates --no-tests --agents          everything but the tests
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -66,6 +66,11 @@ else
     echo "== clippy"
     cargo clippy "${packages[@]}" --all-targets -- --deny warnings 2>&1 | findings
     [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(clippy)
+    # With --all-targets the crates below are built for tests, so a function that only tests have is
+    # found there and missing in the app.
+    echo "== as it ships"
+    cargo check "${packages[@]}" 2>&1 | findings
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || failed+=(shipping)
 fi
 if [[ -z $filter && $has_tests == true ]]; then
     echo "== tests"
