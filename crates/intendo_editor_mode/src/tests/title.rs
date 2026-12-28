@@ -84,7 +84,7 @@ impl<const RIGHT: bool> Render for Control<RIGHT> {
 }
 
 impl Folder {
-    fn install_title(&self, cx: &mut VisualTestContext) {
+    pub(super) fn install_title(&self, cx: &mut VisualTestContext) {
         cx.simulate_resize(size(px(1400.), px(800.)));
         cx.update(|_, cx| register_title::<Title, Control<false>, Control<true>>(cx));
         self.install(cx);
@@ -109,7 +109,7 @@ impl Folder {
         cx.run_until_parked();
     }
 
-    fn pane(&self, cx: &VisualTestContext) -> Entity<Pane> {
+    pub(super) fn pane(&self, cx: &VisualTestContext) -> Entity<Pane> {
         self.workspace
             .read_with(cx, |workspace, _| workspace.active_pane().clone())
     }
@@ -190,7 +190,7 @@ fn open_actions(cx: &mut VisualTestContext) {
     }
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();
@@ -300,7 +300,7 @@ fn move_caret(editor: &Entity<Editor>, column: u32, cx: &mut VisualTestContext) 
     cx.run_until_parked();
 }
 
-fn caret(editor: &Entity<Editor>, cx: &VisualTestContext) -> Point {
+pub(super) fn caret(editor: &Entity<Editor>, cx: &VisualTestContext) -> Point {
     editor.read_with(cx, |editor, cx| {
         editor
             .selections

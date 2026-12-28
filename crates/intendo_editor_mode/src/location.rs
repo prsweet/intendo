@@ -10,7 +10,7 @@ use settings::{Settings, SettingsStore};
 use ui::prelude::*;
 use workspace::{
     Event, MultiWorkspaceEvent, Pane, TabBarSettings, Toolbar, ToolbarItemView, Workspace,
-    item::ItemHandle,
+    item::{ItemEvent, ItemHandle},
 };
 
 use crate::{
@@ -52,6 +52,8 @@ pub(crate) struct Location {
     space: Space,
     #[cfg(test)]
     pub(crate) draws: usize,
+    #[cfg(test)]
+    pub(crate) name_lookups: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,13 +130,33 @@ impl Location {
                         event,
                         Event::ActiveItemChanged | Event::PaneRemoved | Event::PaneAdded(_)
                     ) {
-                        let pane = workspace.read(cx).active_pane().clone();
-                        this.update_name(&pane, window, cx);
+                        let pane = workspace.read(cx).active_pane();
+                        // ActiveItemChanged also fires on every breadcrumb and caret move.
+                        if let Some(active) = &this.active
+                            && (pane != &active.pane
+                                || active.item
+                                    != pane.read(cx).active_item().map(|item| item.item_id()))
+                        {
+                            this.refresh(window, cx);
+                        }
                     }
                 },
             )
             .detach();
         }
+        cx.subscribe_in(
+            workspace.project(),
+            window,
+            |this, _, event: &project::Event, _, cx| {
+                if matches!(
+                    event,
+                    project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_)
+                ) {
+                    this.update_name(cx);
+                }
+            },
+        )
+        .detach();
         for dock in workspace.all_docks() {
             cx.observe_in(dock, window, Self::dock_changed).detach();
         }
@@ -160,6 +182,8 @@ impl Location {
             space: Space::File,
             #[cfg(test)]
             draws: 0,
+            #[cfg(test)]
+            name_lookups: 0,
         }
     }
 
@@ -258,6 +282,24 @@ impl Location {
         if history.is_some() {
             subscriptions.push(cx.observe(&toolbar, |this, _, cx| this.history_changed(cx)));
         }
+        if let Some(item) = &item {
+            #[cfg(test)]
+            {
+                self.name_lookups += 1;
+            }
+            let location = cx.weak_entity();
+            subscriptions.push(item.subscribe_to_item_events(
+                window,
+                cx,
+                Box::new(move |event, _, cx| {
+                    if matches!(event, ItemEvent::UpdateTab)
+                        && let Some(location) = location.upgrade()
+                    {
+                        location.update(cx, |this, cx| this.update_name(cx));
+                    }
+                }),
+            ));
+        }
         let mut active = Active {
             pane: pane.downgrade(),
             focus: item
@@ -340,19 +382,29 @@ impl Location {
         }
     }
 
-    fn update_name(&mut self, pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = &self.active else { return };
-        let item = pane.read(cx).active_item();
-        if pane != &active.pane
-            || active.item != item.as_ref().map(|item| item.item_id())
-            || item.as_ref().is_some_and(|item| {
-                active.name != item.tab_content_text(0, cx)
-                    || EditorSettings::get_global(cx).toolbar.breadcrumbs
-                        && ordinary_file(item.as_ref(), cx)
-                        && active.folder != folder(item.as_ref(), self.space, cx)
-            })
+    fn update_name(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        let Some(pane) = active.pane.upgrade() else {
+            return;
+        };
+        let Some(item) = pane.read(cx).active_item() else {
+            return;
+        };
+        if Some(item.item_id()) != active.item {
+            return;
+        }
+        #[cfg(test)]
         {
-            self.refresh(window, cx);
+            self.name_lookups += 1;
+        }
+        let name = item.tab_content_text(0, cx);
+        let folder = folder(item.as_ref(), self.space, cx);
+        if active.name != name || active.folder != folder {
+            active.name = name;
+            active.folder = folder;
+            cx.notify();
         }
     }
 
@@ -375,12 +427,19 @@ fn ordinary_file(item: &dyn ItemHandle, cx: &App) -> bool {
 }
 
 fn folder(item: &dyn ItemHandle, space: Space, cx: &App) -> Option<SharedString> {
-    if space < Space::Folder {
+    if space < Space::Folder
+        || !EditorSettings::get_global(cx).toolbar.breadcrumbs
+        || !ordinary_file(item, cx)
+    {
         return None;
     }
     let path = item.single_file_project_path(cx)?;
-    let (parent, _) = path.path.as_unix_str().rsplit_once('/')?;
-    Some(parent.replace('/', " / ").into())
+    let editor = item.downcast::<editor::Editor>()?;
+    let project = editor.read(cx).project()?.read(cx);
+    let path = project.short_full_path_for_project_path(&path, cx)?;
+    let separator = project.path_style(cx).primary_separator();
+    let (parent, _) = path.rsplit_once(separator)?;
+    Some(parent.replace(separator, " / ").into())
 }
 
 fn current(symbols: &Entity<Symbols>, cx: &App) -> Option<SharedString> {

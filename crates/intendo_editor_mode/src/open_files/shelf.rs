@@ -96,15 +96,21 @@ impl Shelf {
         }
     }
 
-    pub(super) fn resize(&mut self, start: usize, count: usize) -> Option<usize> {
-        let index = self
+    pub(super) fn resize(&mut self, start: usize, count: usize) {
+        let Ok(index) = self
             .sections
             .binary_search_by_key(&start, |section| section.start)
-            .ok()?;
-        let section = self.sections.get_mut(index)?;
-        let previous = section.symbols?;
+        else {
+            return;
+        };
+        let Some(section) = self.sections.get_mut(index) else {
+            return;
+        };
+        let Some(previous) = section.symbols else {
+            return;
+        };
         if previous == count {
-            return None;
+            return;
         }
         section.symbols = Some(count);
         // Loading and empty outlines both reserve one line for a hint.
@@ -114,6 +120,5 @@ impl Shelf {
         for section in self.sections.iter_mut().skip(index + 1) {
             section.start = section.start - previous + count;
         }
-        Some(previous)
     }
 }

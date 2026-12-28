@@ -17,6 +17,8 @@ use workspace::{
 use super::*;
 
 #[cfg(debug_assertions)]
+mod column;
+#[cfg(debug_assertions)]
 mod title;
 
 struct Tree(FocusHandle);
@@ -387,13 +389,7 @@ async fn unpinning_the_other_splits_active_tab_preserves_focus(cx: &mut TestAppC
 }
 
 #[cfg(debug_assertions)]
-#[gpui::test]
-async fn hidden_tabs_show_all_files_and_renames(cx: &mut TestAppContext) {
-    let (folder, cx) = folder(cx).await;
-    folder.install(cx);
-    folder.choose("lib.rs", Choice::Open, cx).await;
-    folder.choose("apple.rs", Choice::Open, cx).await;
-    assert!(cx.debug_bounds("File lib.rs").is_none());
+fn hide_tabs(cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         SettingsStore::update_global(cx, |settings, cx| {
             settings.update_user_settings(cx, |content| {
@@ -402,6 +398,17 @@ async fn hidden_tabs_show_all_files_and_renames(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn hidden_tabs_show_all_files_and_renames(cx: &mut TestAppContext) {
+    let (folder, cx) = folder(cx).await;
+    folder.install(cx);
+    folder.choose("lib.rs", Choice::Open, cx).await;
+    folder.choose("apple.rs", Choice::Open, cx).await;
+    assert!(cx.debug_bounds("File lib.rs").is_none());
+    hide_tabs(cx);
     assert!(cx.debug_bounds("File lib.rs").is_some());
     folder
         .fs
@@ -440,6 +447,9 @@ async fn both_views_of_one_file_are_reachable_and_the_header_returns_to_the_tree
     cx.run_until_parked();
     let second = folder.active(cx);
     assert_ne!(first, second);
+    hide_tabs(cx);
+    assert!(cx.debug_bounds("File detail Pane 1").is_some());
+    assert!(cx.debug_bounds("File detail Pane 2").is_some());
     click("All open files", cx);
     cx.simulate_keystrokes("enter");
     assert_eq!(folder.active(cx), first);

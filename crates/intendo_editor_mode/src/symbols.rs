@@ -46,7 +46,10 @@ pub(crate) enum Outline<'a> {
     },
 }
 
-pub(crate) struct OutlineChanged;
+pub(crate) enum OutlineChanged {
+    Caret,
+    Rows,
+}
 
 impl EventEmitter<OutlineChanged> for Symbols {}
 
@@ -158,7 +161,7 @@ impl Symbols {
                 if let Some(answer) = &mut self.answer
                     && answer.update_current(editor.read(cx), cx)
                 {
-                    cx.emit(OutlineChanged);
+                    cx.emit(OutlineChanged::Caret);
                 }
             }
             _ => {}
@@ -237,7 +240,7 @@ impl Symbols {
                     };
                     answer.update_current(editor.read(cx), cx);
                     this.answer = Some(answer);
-                    cx.emit(OutlineChanged);
+                    cx.emit(OutlineChanged::Rows);
                 });
                 return;
             }

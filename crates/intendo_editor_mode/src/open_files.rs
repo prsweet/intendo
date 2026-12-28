@@ -15,7 +15,7 @@ use workspace::{
 
 use crate::{
     ShowOpenFiles,
-    files::{Files, Key},
+    files::{Change, Files, Key},
     header::PROJECT,
     location::Location,
     symbols::{Outline, OutlineChanged, Symbols},
@@ -25,6 +25,7 @@ mod kinds;
 mod navigation;
 mod rows;
 mod shelf;
+use navigation::Selection;
 use shelf::{Row, Shelf};
 
 pub(crate) struct OpenFiles {
@@ -38,13 +39,15 @@ pub(crate) struct OpenFiles {
     main: Shelf,
     priority: Shelf,
     heading: &'static str,
-    selection: usize,
+    selection: Selection,
     all: Option<AllFiles>,
     panes: Vec<Subscription>,
     first_choice: bool,
     visible: bool,
     #[cfg(test)]
     kind_lookups: usize,
+    #[cfg(test)]
+    orderings: usize,
 }
 
 struct Expanded {
@@ -71,6 +74,15 @@ enum Intent {
 }
 
 impl OpenFiles {
+    #[cfg(test)]
+    pub(crate) fn lookup_counts(&self, cx: &App) -> (usize, usize, usize) {
+        (
+            self.files.name_lookups,
+            self.location.read(cx).name_lookups,
+            self.orderings,
+        )
+    }
+
     pub(crate) fn new(
         workspace: &Workspace,
         location: Entity<Location>,
@@ -142,14 +154,23 @@ impl OpenFiles {
             main: Shelf::new(),
             priority: Shelf::new(),
             heading: "",
-            selection: 0,
+            selection: Selection::Follow,
             all: None,
             panes: Vec::new(),
             first_choice,
             visible: false,
             #[cfg(test)]
             kind_lookups: 0,
+            #[cfg(test)]
+            orderings: 0,
         };
+        cx.on_focus_out(&panel.focus, window, |this, _, _, cx| {
+            if this.all.is_none() && this.selection != Selection::Follow {
+                this.selection = Selection::Follow;
+                cx.notify();
+            }
+        })
+        .detach();
         panel.bind_panes(workspace.panes(), window, cx);
         // Dock restoration may activate us while Workspace is still leased.
         cx.defer_in(window, |this, window, cx| this.visibility(window, cx));
@@ -204,15 +225,6 @@ impl OpenFiles {
             pane::Event::ItemPinned | pane::Event::ItemUnpinned => {
                 // Pane queues its move after the pin count changes.
                 cx.defer_in(window, |this, window, cx| this.refresh(window, cx));
-            }
-            pane::Event::ChangeItemTitle if self.visible => {
-                if let Some(workspace) = self.workspace.upgrade()
-                    && self.files.titles_changed(pane, workspace.read(cx), cx)
-                {
-                    self.rebuild(window, cx);
-                } else {
-                    self.refresh(window, cx);
-                }
             }
             pane::Event::AddItem { .. } | pane::Event::RemovedItem { .. } => {
                 self.rebuild(window, cx)
@@ -290,7 +302,8 @@ impl OpenFiles {
             self.rebuild(window, cx);
         } else {
             self.outlines.clear();
-            self.files.entries.clear();
+            self.files.clear();
+            self.selection = Selection::Follow;
             self.all = None;
         }
     }
@@ -302,10 +315,37 @@ impl OpenFiles {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        self.files.rebuild(workspace.read(cx), window, cx);
+        let changed = cx.listener(Self::item_changed);
+        self.files.rebuild(&workspace, window, cx, changed);
         self.expanded
             .retain(|key| self.files.entries.contains_key(key));
         self.refresh(window, cx);
+    }
+
+    fn item_changed(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let query = self
+            .all
+            .as_ref()
+            .map(|all| all.filter.read(cx).text(cx).trim().to_lowercase())
+            .unwrap_or_default();
+        match self
+            .files
+            .update(key, &query, workspace.read(cx), window, cx)
+        {
+            Some(Change::Matches) => self.filter(cx),
+            Some(Change::Order)
+                if self.all.is_none()
+                    && self.active.as_ref() != Some(key)
+                    && TabBarSettings::get_global(cx).show =>
+            {
+                self.refresh(window, cx);
+            }
+            Some(_) => cx.notify(),
+            None => {}
+        }
     }
 
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,6 +359,9 @@ impl OpenFiles {
         let active = Key::active(workspace, cx);
         let switched = active != self.active;
         if switched {
+            if !self.focus.contains_focused(window, cx) {
+                self.selection = Selection::Follow;
+            }
             if let Some(previous) = self.active.take() {
                 self.expanded.remove(&previous);
             }
@@ -329,6 +372,10 @@ impl OpenFiles {
             self.outlines.clear();
             self.filter(cx);
             return;
+        }
+        #[cfg(test)]
+        {
+            self.orderings += 1;
         }
         let order = self.files.order(workspace, self.active.as_ref(), cx);
         let visible = order
@@ -358,8 +405,8 @@ impl OpenFiles {
                 let changes = cx.subscribe_in(
                     &symbols,
                     window,
-                    move |this, symbols, _: &OutlineChanged, window, cx| {
-                        this.symbols_changed(&changed, symbols, window, cx);
+                    move |this, symbols, change: &OutlineChanged, window, cx| {
+                        this.symbols_changed(&changed, symbols, change, window, cx);
                     },
                 );
                 self.outlines.insert(
@@ -375,125 +422,68 @@ impl OpenFiles {
         self.heading = order.heading;
         self.main.replace(order.main, &self.outlines, cx);
         self.priority.replace(order.priority, &self.outlines, cx);
-        if switched {
-            self.selection = self
-                .active
-                .as_ref()
-                .and_then(|key| self.main.position(key))
-                .unwrap_or_default();
-            self.main.scroll.scroll_to_reveal_item(self.selection);
+        self.restore_selection(cx);
+        if switched
+            && self.selection == Selection::Follow
+            && let Some(index) = self.active.as_ref().and_then(|key| self.main.position(key))
+        {
+            self.main.scroll.scroll_to_reveal_item(index);
         }
-        self.selection = self.selection.min(self.len().saturating_sub(1));
+        self.reveal_current(window, cx);
         cx.notify();
+    }
+
+    fn reveal_current(&mut self, window: &Window, cx: &App) {
+        let Some(key) = &self.active else { return };
+        let Some(expanded) = self.outlines.get_mut(key) else {
+            return;
+        };
+        let Outline::Ready { current, .. } = expanded.symbols.read(cx).outline() else {
+            return;
+        };
+        if expanded.revealed != current
+            && let Some(row) = current
+            && (self.selection == Selection::Follow || !self.focus.contains_focused(window, cx))
+            && let Some(index) = self.main.position(key)
+        {
+            self.main.scroll.scroll_to_reveal_item(index + 1 + row);
+        }
+        expanded.revealed = current;
     }
 
     fn symbols_changed(
         &mut self,
         key: &Key,
         symbols: &Entity<Symbols>,
+        change: &OutlineChanged,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(expanded) = self.outlines.get_mut(key) else {
-            return;
-        };
-        if &expanded.symbols != symbols {
+        if self
+            .outlines
+            .get(key)
+            .is_none_or(|expanded| &expanded.symbols != symbols)
+        {
             return;
         }
         let active = self.active.as_ref() == Some(key);
-        let (shelf, offset) = if active || !TabBarSettings::get_global(cx).show {
-            (&mut self.main, 0)
-        } else {
-            (&mut self.priority, self.main.len())
-        };
-        let Some(index) = shelf.position(key) else {
-            return;
-        };
-        let start = index + 1;
-        if let Outline::Ready { rows, current } = symbols.read(cx).outline() {
-            if let Some(previous) = shelf.resize(index, rows.len()) {
-                let end = start + previous;
-                let count = rows.len().max(1);
-                if self.selection >= offset + end {
-                    self.selection = self.selection - end + start + count;
-                } else if self.selection >= offset + start {
-                    self.selection = if rows.is_empty() {
-                        offset + index
-                    } else {
-                        self.selection.min(offset + start + count - 1)
-                    };
-                }
+        if matches!(change, OutlineChanged::Rows)
+            && let Outline::Ready { rows, .. } = symbols.read(cx).outline()
+        {
+            let shelf = if active || !TabBarSettings::get_global(cx).show {
+                &mut self.main
+            } else {
+                &mut self.priority
+            };
+            if let Some(index) = shelf.position(key) {
+                shelf.resize(index, rows.len());
             }
-            if active
-                && expanded.revealed != current
-                && let Some(current) = current
-                && !self.focus.contains_focused(window, cx)
-            {
-                shelf.scroll.scroll_to_reveal_item(start + current);
-            }
-            expanded.revealed = current;
+            self.restore_selection(cx);
+        }
+        if active {
+            self.reveal_current(window, cx);
         }
         cx.notify();
-    }
-
-    fn len(&self) -> usize {
-        self.all.as_ref().map_or_else(
-            || self.main.len() + self.priority.len(),
-            |all| all.matches.len(),
-        )
-    }
-
-    fn filter(&mut self, cx: &mut Context<Self>) {
-        let Some(all) = self.all.as_mut() else { return };
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let query = all.filter.read(cx).text(cx).trim().to_lowercase();
-        all.matches.clear();
-        for (number, pane) in workspace.read(cx).panes().iter().enumerate() {
-            for item in pane.read(cx).items() {
-                let key = Key {
-                    pane: pane.downgrade(),
-                    item: item.item_id(),
-                };
-                if self
-                    .files
-                    .entries
-                    .get(&key)
-                    .is_some_and(|file| file.matches(&query))
-                {
-                    all.matches.push((key, number + 1));
-                }
-            }
-        }
-        self.selection = self.selection.min(all.matches.len().saturating_sub(1));
-        all.scroll
-            .scroll_to_item(self.selection, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let filter = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter by file or folder", window, cx);
-            editor
-        });
-        let edits = cx.subscribe(&filter, |this, _, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::BufferEdited) {
-                this.selection = 0;
-                this.filter(cx);
-            }
-        });
-        window.focus(&filter.focus_handle(cx), cx);
-        self.all = Some(AllFiles {
-            filter,
-            matches: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
-            _edits: edits,
-        });
-        self.selection = 0;
-        self.outlines.clear();
-        self.filter(cx);
     }
 
     fn run(&mut self, key: &Key, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,7 +541,7 @@ impl OpenFiles {
                     symbols.update(cx, |symbols, cx| symbols.jump(row, window, cx));
                 }
                 if self.all.take().is_some() {
-                    self.selection = 0;
+                    self.selection = Selection::Follow;
                     self.refresh(window, cx);
                 }
             }

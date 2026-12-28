@@ -33,10 +33,21 @@ impl OpenFiles {
         let item = file.item.upgrade()?;
         let pane = key.pane.upgrade()?;
         let pane = pane.read(cx);
-        let pinned = pane.index_for_item(item.as_ref())? < pane.pinned_count();
         let preview = pane.preview_item_id() == Some(key.item);
         let active = self.active.as_ref() == Some(key);
-        let selected = self.selection == index && self.focus.contains_focused(window, cx);
+        let pinned = if active {
+            pane.is_active_item_pinned()
+        } else {
+            pane.items()
+                .take(pane.pinned_count())
+                .any(|item| item.item_id() == key.item)
+        };
+        let selected = self.focus.contains_focused(window, cx)
+            && match &self.selection {
+                Selection::Follow => active || (self.active.is_none() && index == 0),
+                Selection::File(selected) => selected == key,
+                _ => false,
+            };
         let expanded = self.outlines.contains_key(key);
         let colors = cx.theme().colors();
         let height = if self.all.is_some() {
@@ -68,41 +79,43 @@ impl OpenFiles {
             .when(active, |name| name.font_weight(FontWeight::SEMIBOLD))
             .when(preview, |name| name.italic())
             .child(file.name.clone());
-        let caption = if let Some(all) = &self.all {
+        let number = if let Some(all) = &self.all {
             let (_, number) = all.matches.get(index)?;
-            let folder = if self.workspace.upgrade()?.read(cx).panes().len() > 1 {
-                title.push_str(&format!(", pane {number}"));
-                if file.folder.is_empty() {
-                    format!("Pane {number}")
-                } else {
-                    format!("Pane {number} · {}", file.folder)
-                }
-            } else {
-                file.folder.to_string()
-            };
-            v_flex().child(name).when(!folder.is_empty(), |caption| {
-                caption.child(
-                    div()
-                        .truncate()
-                        .text_color(colors.text_muted)
-                        .text_size(rems_from_px(11_f32))
-                        .child(folder),
-                )
-            })
+            (self.workspace.upgrade()?.read(cx).panes().len() > 1).then_some(*number)
+        } else if !TabBarSettings::get_global(cx).show {
+            file.split
         } else {
-            h_flex()
-                .gap_1p5()
-                .child(name)
-                .when_some(file.detail.clone(), |caption, detail| {
-                    caption.child(
-                        div()
-                            .truncate()
-                            .text_color(colors.text_muted)
-                            .text_size(rems_from_px(11_f32))
-                            .child(detail),
-                    )
-                })
+            None
+        };
+        if let Some(number) = number {
+            title.push_str(&format!(", pane {number}"));
         }
+        let detail = if self.all.is_some() {
+            (!file.folder.is_empty()).then(|| file.folder.clone())
+        } else {
+            file.detail.clone()
+        };
+        let detail = match (number, detail) {
+            (Some(number), Some(path)) => Some(format!("Pane {number} · {path}").into()),
+            (Some(number), None) => Some(format!("Pane {number}").into()),
+            (None, detail) => detail,
+        };
+        let caption = if self.all.is_some() {
+            v_flex()
+        } else {
+            h_flex().gap_1p5()
+        }
+        .child(name)
+        .when_some(detail, |caption, detail| {
+            caption.child(
+                div()
+                    .truncate()
+                    .text_color(colors.text_muted)
+                    .text_size(rems_from_px(11_f32))
+                    .debug_selector(|| format!("File detail {detail}"))
+                    .child(detail),
+            )
+        })
         .flex_1()
         .min_w_0();
         let open = key.clone();
@@ -300,7 +313,8 @@ impl OpenFiles {
         } else {
             format!("{word}{name}")
         };
-        let selected = self.selection == index && self.focus.contains_focused(window, cx);
+        let selected = self.focus.contains_focused(window, cx)
+            && matches!(&self.selection, Selection::Symbol(selected, anchor) if selected == key && *anchor == target);
         let key = key.clone();
         let intent = Intent::Jump(*position, target);
         Some(
@@ -422,8 +436,8 @@ impl Render for OpenFiles {
         if let Some(all) = &self.all {
             return view.child(self.all_files(all, cx));
         }
-        let footer_selected =
-            self.selection == self.len() && self.focus.contains_focused(window, cx);
+        let footer_selected = (self.selection == Selection::All || self.len() == 0)
+            && self.focus.contains_focused(window, cx);
         view.child(
             v_flex()
                 .min_h_0()
