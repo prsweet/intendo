@@ -73,6 +73,16 @@ test bundle must be able to run beside the installed app. The Windows installer'
 `Intendo-Editor-Dev-Instance-Mutex`. Upstream's names for the other channels do not match
 their runtime names, so do not copy theirs back in a merge.
 
+## The icon of the app
+
+`crates/intendo/resources/AppIcon.icon` is the original. Open it with Apple's Icon Composer. After a change:
+
+1. Compile it to `AppIcon.car`, with the command in `script/bundle-mac`. macOS 26 and later draw the icon from that.
+2. Export the macOS picture in 1024 pt @2x. Scale it to 824 pixels in the middle of an empty 1024 pixel picture: that is
+   `app-icon-intendo@2x.png`. Make `app-icon-intendo.png` (512) and `windows/app-icon-intendo.ico` (16, 32, 48, 256) the same way.
+
+Don't leave exports in `assets/images`: everything in there becomes part of the program.
+
 ## Crash recovery
 
 The dev channel installs no crash handler (`should_install_crash_handler` is false), so

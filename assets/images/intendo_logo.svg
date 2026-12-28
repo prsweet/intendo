@@ -7,11 +7,7 @@
   Palette: ink black #17130F / vermilion #C0472B (accent, sparingly) /
   paper cream #EFE6D5.
 
-  Derived assets to regenerate when this changes:
-  - crates/intendo/resources/app-icon-intendo.svg (pebble on cream tile), then the
-    app-icon-intendo.png + @2x and windows/app-icon-intendo.ico rendered from it
-  - crates/intendo/resources/AppIcon.icon/Assets/pebble.svg (macOS 26), then
-    AppIcon.car compiled from it (command in script/bundle-mac)
+  The icon of the app is another one: crates/intendo/resources/AppIcon.icon.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" color="#17130F" role="img" aria-labelledby="sm-t sm-d">
   <title id="sm-t">Intendo</title>
