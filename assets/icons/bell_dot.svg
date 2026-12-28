@@ -1,5 +1,1 @@
-<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M4.86142 8.6961C4.47786 9.66547 4 9.99997 4 9.99997H12C12 9.99997 10.6667 9.06664 10.6667 5.79997C10.6667 5.05737 10.3857 4.34518 9.88562 3.82007C9.52389 3.44026 9.06893 3.18083 8.57722 3.06635" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M6 12.5C6.19692 12.8028 6.48641 13.0554 6.83822 13.2313C7.19004 13.4072 7.59127 13.5 8 13.5C8.40873 13.5 8.80996 13.4072 9.16178 13.2313C9.51359 13.0554 9.80308 12.8028 10 12.5" stroke="black" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="4.5" cy="4.5" r="2.5" fill="black"/>
-</svg>
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><g transform="translate(-0.4 0)"><defs><clipPath id="bell-dot"><path d="M0 0H8.5A4 4 0 0 0 14 7.5H16V16H0Z"/></clipPath></defs><g clip-path="url(#bell-dot)"><path d="M8 1.5A4.4 4.4 0 0 0 3.6 5.9c0 2.05-.5 3.1-1.17 3.9-.63.75-.13 1.95.87 1.95h9.4c1 0 1.5-1.2.87-1.95-.67-.8-1.17-1.85-1.17-3.9A4.4 4.4 0 0 0 8 1.5z" fill="black"/><path d="M5.9 13h4.2a2.12 2.12 0 0 1-4.2 0z" fill="black" opacity="0.46"/></g><circle cx="12" cy="4" r="2.7" fill="black"/></g></svg>
